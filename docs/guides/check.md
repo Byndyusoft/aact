@@ -7,16 +7,21 @@
 
 ## Анатомия нарушения
 
+Вывод `npx aact check` на стартовой модели, которую создаёт `aact init`:
+
 ```text
-  architecture.puml:11:1  error  crud          orders: directly accesses database orders_db — add a repo or relay
-                          ↳ database: orders_db: architecture.puml:7:3
-  architecture.puml:7:3   error  dbPerService  orders_db: shared between orders, orders_repo — each database should have a single owner
-                          ↳ accessor: orders: architecture.puml:11:1
-                          ↳ accessor: orders_repo: architecture.puml:10:1
+  architecture.puml:23:1  error  crud          orders: directly accesses database orders_db — add a repo or relay
+                          ↳ database: orders_db: architecture.puml:19:3
+  architecture.puml:19:3  error  dbPerService  orders_db: shared between orders, orders_repo — each database should have a single owner
+                          ↳ accessor: orders: architecture.puml:23:1
+                          ↳ accessor: orders_repo: architecture.puml:22:1
+
 
  ╭───────────────✗ check──────────────────╮
+ │                                        │
  │  2 violations in 2 rules               │
  │  1 rule has auto-fix — run with --fix  │
+ │                                        │
  ╰────────────────────────────────────────╯
 ```
 
@@ -31,22 +36,28 @@ iTerm2 / Ghostty / WezTerm / Kitty): прыжок прямо к строке.
 `--dry-run` — план без записи на диск:
 
 ```text
-  architecture.puml:11:1  error  crud  orders: directly accesses database orders_db — add a repo or relay
-                            ↳ database: orders_db: architecture.puml:7:3
-     → would Add repo intermediary for orders → orders_db
-       replace architecture.puml:6:3  →  Container(orders_repo, "Orders Repo", "", "", $tags="repo")
-       replace architecture.puml:11:1  →  Rel(orders, orders_repo, "PostgreSQL")
+  architecture.puml:23:1  error  crud  orders: directly accesses database orders_db — add a repo or relay
+                            ↳ database: orders_db: architecture.puml:19:3
+     → would Route orders → orders_db via orders_repo
+       replace architecture.puml:18:3  →  Container(orders_repo, "Orders Repo", "PostgreSQL driver", $t…
+       replace architecture.puml:23:1  →  Rel(orders, orders_repo, "reads orders")
 
-  architecture.puml:7:3  error  dbPerService  orders_db: shared between orders, orders_repo — each database should have a single owner
+  architecture.puml:19:3  error  dbPerService  orders_db: shared between orders, orders_repo — each database should have a single owner
+                            ↳ accessor: orders: architecture.puml:23:1
+                            ↳ accessor: orders_repo: architecture.puml:22:1
      → resolved together with crud fix
 
+
  ╭────✗ check (dry-run)───────╮
+ │                            │
  │  2 violations · 2 fixable  │
  │  run --fix to apply        │
+ │                            │
  ╰────────────────────────────╯
 ```
 
-Здесь видно ключевое: фиксы **range-based** (каждый — `replace <file:line:col>`),
+Здесь видно ключевое: фиксы **range-based** (каждый — `replace <file:line:col>`;
+длинная замена в превью обрезается на `…`),
 и одна правка закрывает **два** нарушения — фикс `crud` (вынести связь через
 `orders_repo`) заодно решает `dbPerService` (`→ resolved together with crud
 fix`). aact дедуплицирует правки, а не плодит их.
@@ -54,11 +65,14 @@ fix`). aact дедуплицирует правки, а не плодит их.
 `--fix` применяет план и пишет в источник:
 
 ```text
-  ✓  crud  Add repo intermediary for orders → orders_db  (also resolves: dbPerService)
+  ✓  crud  Route orders → orders_db via orders_repo  (also resolves: dbPerService)
+
 
  ╭─────────────✓ check --fix───────────────╮
+ │                                         │
  │  1 fix applied · 2 violations resolved  │
  │  wrote architecture.puml                │
+ │                                         │
  ╰─────────────────────────────────────────╯
 ```
 

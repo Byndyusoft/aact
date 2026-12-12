@@ -31,8 +31,8 @@ System_Boundary(checkout, "Checkout") {
   ContainerDb(orders_db, "Orders DB")
 }
 
-Rel(orders_repo, orders_db, "PostgreSQL")
-Rel(orders, orders_db, "PostgreSQL")   ' ← orders лезет в БД мимо репозитория
+Rel(orders_repo, orders_db, "reads/writes", "PostgreSQL")
+Rel(orders, orders_db, "reads orders", "PostgreSQL")   ' ← orders лезет в БД мимо репозитория
 ```
 
 ## 2. Найти нарушения: `aact check`
@@ -48,9 +48,12 @@ npx aact check
                           ↳ accessor: orders: architecture.puml:23:1
                           ↳ accessor: orders_repo: architecture.puml:22:1
 
+
  ╭───────────────✗ check──────────────────╮
+ │                                        │
  │  2 violations in 2 rules               │
  │  1 rule has auto-fix — run with --fix  │
+ │                                        │
  ╰────────────────────────────────────────╯
 ```
 
@@ -68,16 +71,20 @@ npx aact check --fix
 ```
 
 ```text
-  ✓  crud  Add repo intermediary for orders → orders_db  (also resolves: dbPerService)
+  ✓  crud  Route orders → orders_db via orders_repo  (also resolves: dbPerService)
+
 
  ╭─────────────✓ check --fix───────────────╮
+ │                                         │
  │  1 fix applied · 2 violations resolved  │
  │  wrote architecture.puml                │
+ │                                         │
  ╰─────────────────────────────────────────╯
 ```
 
 Фикс **range-based**: aact переписывает связь `orders → orders_db` так, чтобы она
-шла через уже существующий `orders_repo` (не плодит новый контейнер). Одна правка
+шла через уже существующий `orders_repo` (не плодит новый контейнер), и
+помечает `orders_repo` тегом `$tags="repo"`. Одна правка
 закрывает **оба** нарушения. После записи `check` сам перепроверяет результат — в
 CI не будет ложного «зелёного».
 
@@ -89,7 +96,9 @@ npx aact check
 
 ```text
  ╭───────✓ check──────────╮
+ │                        │
  │  No violations found.  │
+ │                        │
  ╰────────────────────────╯
 ```
 

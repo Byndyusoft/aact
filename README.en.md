@@ -32,14 +32,16 @@ aact can be used two ways: as a **CLI** (`npx aact check`, auto-fix, artefact ge
 In an empty directory:
 
 ```bash
-# Creates aact.config.ts and a starter architecture.puml with one
-# deliberate violation so there's something to fix
+# Creates aact.config.ts and a starter architecture.puml with a
+# deliberate direct database access so there's something to fix
 npx aact init
 
-# Shows one CRUD-rule violation (orders → orders_db directly)
+# Shows two violations caused by one relation, orders → orders_db:
+# crud (database access bypasses the repository) and dbPerService (two owners)
 npx aact check
 
-# Apply auto-fix: insert orders_repo as an intermediary to the DB
+# Apply auto-fix: route orders → orders_db through the existing
+# orders_repo — one edit resolves both violations
 npx aact check --fix
 
 # Clean again
@@ -68,7 +70,7 @@ npx aact generate --format compose
 Two files side by side:
 
 - **`aact.config.ts`** — source settings and the set of enabled rules. Uses `import type { AactConfig }` — no runtime package resolution, so `npx aact check` works without `npm install aact`.
-- **`architecture.puml`** — a starter C4 diagram with one service, one DB, and a deliberate CRUD-rule violation. Replace with your own.
+- **`architecture.puml`** — a starter C4 diagram with one service, one repository, one DB, and a deliberate direct database access. Replace with your own.
 
 ```ts
 // aact.config.ts (excerpt)
@@ -86,7 +88,7 @@ const config: AactConfig = {
     crud: true,
     dbPerService: true,
     cohesion: true,
-    stableDependencies: true,
+    stableDependencies: false,
     commonReuse: true,
   },
 };
