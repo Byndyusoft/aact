@@ -147,6 +147,16 @@ Three notable design choices:
    candidates. `disableRenameDetection: true` skips the heuristic
    entirely and surfaces pure add/remove pairs.
 
+   Scoring is pairwise, so it is bounded: when a kind's
+   removed × added count exceeds `renamePairBudget` (default
+   `250_000`, about 500 × 500), only pairs whose name or label is the
+   same identifier after normalisation are scored and matched
+   greedily, and `DiffData.notes[]` gets a `renameDetectionLimited`
+   entry (the CLI shows it as an `info` diagnostic,
+   `diff.renameDetectionLimited`). The fixed-point loop re-runs the
+   full matcher once the leftovers fit the budget. A 20 000-element
+   model with 2 000 renamed ids diffs in seconds instead of minutes.
+
 2. **Multiset relation matching.** Relations match on the triple
    `(from, to, technology)` — supports modeling the same pair with
    different transports (`web → api [HTTP]` AND `web → api [gRPC]`

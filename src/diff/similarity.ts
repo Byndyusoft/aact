@@ -124,18 +124,33 @@ const sameKindFamily = (a: string, b: string): boolean => {
 
 // ─── String similarity (Levenshtein-based, length-normalised) ─────────
 
+// Scratch rows reused across calls: rename detection scores every
+// removed × added pair, so per-call allocation dominated the profile.
+let rowA = new Int32Array(64);
+let rowB = new Int32Array(64);
+let codesB = new Int32Array(64);
+
 const levenshtein = (a: string, b: string): number => {
   if (a.length === 0) return b.length;
   if (b.length === 0) return a.length;
-  let prev: number[] = Array.from({ length: b.length + 1 }, (_, i) => i);
-  let curr: number[] = Array.from({ length: b.length + 1 }, () => 0);
+  const width = b.length + 1;
+  if (rowA.length < width) {
+    rowA = new Int32Array(width * 2);
+    rowB = new Int32Array(width * 2);
+    codesB = new Int32Array(width * 2);
+  }
+  // `codePointAt` per code-unit index — the comparison the algorithm
+  // has always used, kept so scores stay identical.
+  for (let j = 0; j < b.length; j++) codesB[j] = b.codePointAt(j) ?? 0;
+  let prev = rowA;
+  let curr = rowB;
+  for (let j = 0; j < width; j++) prev[j] = j;
   for (let i = 1; i <= a.length; i++) {
     curr[0] = i;
-    for (let j = 1; j <= b.length; j++) {
-      const aChar = a.codePointAt(i - 1);
-      const bChar = b.codePointAt(j - 1);
-      const cost = aChar === bChar ? 0 : 1;
-      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    const aChar = a.codePointAt(i - 1);
+    for (let j = 1; j < width; j++) {
+      const cost = aChar === codesB[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
     }
     [prev, curr] = [curr, prev];
   }
@@ -154,8 +169,18 @@ export const stringSimilarity = (a: string, b: string): number => {
  * spelling transforms (`order-db` / `orderDb` / `Order DB`) still
  * count as the same identifier.
  */
-const normalizeIdentifier = (s: string): string =>
-  s.toLowerCase().replaceAll(/[^\p{L}\p{N}]/gu, "");
+const normalizedCache = new Map<string, string>();
+/** Bound on `normalizedCache`, so a long-lived host (`aact view`) can't grow it unbounded. */
+const NORMALIZED_CACHE_LIMIT = 50_000;
+
+export const normalizeIdentifier = (s: string): string => {
+  const cached = normalizedCache.get(s);
+  if (cached !== undefined) return cached;
+  const normalized = s.toLowerCase().replaceAll(/[^\p{L}\p{N}]/gu, "");
+  if (normalizedCache.size >= NORMALIZED_CACHE_LIMIT) normalizedCache.clear();
+  normalizedCache.set(s, normalized);
+  return normalized;
+};
 
 /**
  * Minimum name-or-label similarity a pair needs before it can be a

@@ -116,3 +116,33 @@ describe("aact diff — configured source options reach the baseline", () => {
     expect(result.exitCode).toBe(0);
   });
 });
+
+describe("aact diff — bounded rename detection", () => {
+  it("surfaces the limit as an info diagnostic", async () => {
+    // 501 × 501 renamed Containers exceed the 250 000-pair default budget.
+    const model = (prefix: string): string =>
+      `@startuml\n${Array.from(
+        { length: 501 },
+        (_, i) => `Container(${prefix}${i}, "Service ${i}", "Go")`,
+      ).join("\n")}\n@enduml\n`;
+    const base = path.join(workDir, "base.puml");
+    const curr = path.join(workDir, "curr.puml");
+    await fs.writeFile(base, model("old"));
+    await fs.writeFile(curr, model("new"));
+    await runCommand(diff, { rawArgs: [base, curr, "--json"] });
+    const out = stdoutSpy.mock.calls
+      .map((c: unknown[]) => String(c[0]))
+      .join("");
+    const env = JSON.parse(out) as {
+      diagnostics: { kind: string; severity: string }[];
+      data: { summary: { byAction: { renamed: number } } };
+    };
+    expect(env.data.summary.byAction.renamed).toBe(501);
+    expect(env.diagnostics).toEqual([
+      expect.objectContaining({
+        kind: "diff.renameDetectionLimited",
+        severity: "info",
+      }),
+    ]);
+  });
+});

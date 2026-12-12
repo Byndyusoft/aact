@@ -256,6 +256,12 @@ export const diff = defineCommand({
         command: "diff",
         exitCode,
         data,
+        diagnostics: (data.notes ?? []).map((note) => ({
+          kind: "diff.renameDetectionLimited" as const,
+          message: note.message,
+          severity: "info" as const,
+          ...(note.context ? { context: note.context } : {}),
+        })),
         meta: {
           durationMs: Date.now() - startedAt,
           configPath: resolvedConfigPath,

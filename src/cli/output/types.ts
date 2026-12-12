@@ -51,6 +51,8 @@ export type DiagnosticKind =
   | "fix.editConflict"
   | "fix.skipped"
   | "fix.rolledBack"
+  // Structural diff (informational)
+  | "diff.renameDetectionLimited"
   // Skill installer
   | "skill.unmanagedDir"
   | "skill.repoMismatch"
