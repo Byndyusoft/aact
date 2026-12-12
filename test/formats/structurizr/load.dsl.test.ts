@@ -93,6 +93,66 @@ describe("structurizrFormat.load — .dsl dispatch", () => {
     );
   });
 
+  it("substitutes !const values from a parent file in a nested !include path", async () => {
+    // Mirrors the official big-bank-plc sample: the entry file sets a
+    // constant, an included file uses it to pick the next include.
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-struct-const-inc-"));
+    await mkdir(path.join(dir, "model", "parts"), { recursive: true });
+    await writeFile(
+      path.join(dir, "model", "systems.dsl"),
+      'sys = softwareSystem "Sys" {\n  !include "parts/${PART}"\n}\n',
+      "utf8",
+    );
+    await writeFile(
+      path.join(dir, "model", "parts", "details.dsl"),
+      '!var NEXT "extra.dsl"\napi = container "API"\n',
+      "utf8",
+    );
+    await writeFile(
+      path.join(dir, "model", "parts", "extra.dsl"),
+      'db = container "DB" "" "PostgreSQL"\n',
+      "utf8",
+    );
+    const main = path.join(dir, "workspace.dsl");
+    await writeFile(
+      main,
+      `!const PART details.dsl
+workspace {
+  model {
+    !include model/systems.dsl
+    sys {
+      !include model/parts/\${NEXT}
+    }
+  }
+}
+`,
+      "utf8",
+    );
+
+    const result = await load(main);
+
+    expect(Object.keys(result.model.elements).sort()).toEqual(["api", "db"]);
+    expect(result.model.elements.api?.sourceLocation?.file).toBe(
+      path.join(dir, "model", "parts", "details.dsl"),
+    );
+    expect(result.model.elements.db?.sourceLocation?.start.line).toBe(1);
+  });
+
+  it("names an !include whose ${CONST} is never declared", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-struct-const-miss-"));
+    const main = path.join(dir, "workspace.dsl");
+    await writeFile(
+      main,
+      'workspace {\n  model {\n    !include "${NOPE}.dsl"\n  }\n}\n',
+      "utf8",
+    );
+
+    const error = await load(main).catch((error_: unknown) => error_);
+
+    expect(error).toBeInstanceOf(IncludeNotFoundError);
+    expect((error as IncludeNotFoundError).site.target).toBe("${NOPE}.dsl");
+  });
+
   it("expands local !include directories in stable filename order", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "aact-struct-dir-include-"));
     const modelDir = path.join(dir, "model");

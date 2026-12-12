@@ -254,6 +254,35 @@ const parseLocalIncludeTarget = (line: string): string | undefined => {
   return target;
 };
 
+/** `!const NAME value` / `!var NAME value` on one line — quoted or bare
+ * value. Text-block values (`"""`) never name an include path. */
+const CONST_DECLARATION =
+  /^\s*!(?:const|var)\s+([a-zA-Z0-9_.-]+)\s+("(?:[^"\\]|\\.)*"|[^\s"]\S*)\s*$/u;
+const SUBSTITUTION = /\$\{([a-zA-Z0-9_.-]+)\}/gu;
+
+/**
+ * Constants seen so far while expanding includes. Structurizr inlines
+ * `!include`d files, so a `!const` declared above an `!include` — in
+ * the same file or in a parent — is visible inside the included file,
+ * including in its own `!include` paths.
+ */
+type IncludeConstants = Map<string, string>;
+
+const substituteConstants = (
+  text: string,
+  constants: IncludeConstants,
+): string =>
+  text.replaceAll(
+    SUBSTITUTION,
+    (raw, name: string) => constants.get(name) ?? raw,
+  );
+
+const recordConstant = (line: string, constants: IncludeConstants): void => {
+  const m = CONST_DECLARATION.exec(line);
+  if (!m) return;
+  constants.set(m[1], substituteConstants(stripQuoted(m[2]), constants));
+};
+
 /**
  * Read `file` as UTF-8. A UTF-16 file decodes to garbage that fails
  * with a confusing lexer or JSON error, so name the real problem.
@@ -270,6 +299,7 @@ const readUtf8 = async (file: string): Promise<string> => {
 const expandDslIncludePath = async (
   includePath: string,
   stack: Set<string>,
+  constants: IncludeConstants,
 ): Promise<IncludePiece[]> => {
   const stat = await fs.stat(includePath);
   if (stat.isDirectory()) {
@@ -281,17 +311,22 @@ const expandDslIncludePath = async (
       .entries()) {
       if (i > 0) parts.push({ text: "\n" });
       parts.push(
-        ...(await expandDslIncludes(path.join(includePath, entry.name), stack)),
+        ...(await expandDslIncludes(
+          path.join(includePath, entry.name),
+          stack,
+          constants,
+        )),
       );
     }
     return parts;
   }
-  return expandDslIncludes(includePath, stack);
+  return expandDslIncludes(includePath, stack, constants);
 };
 
 const expandDslIncludes = async (
   filepath: string,
   stack = new Set<string>(),
+  constants: IncludeConstants = new Map(),
 ): Promise<IncludePiece[]> => {
   const absPath = path.resolve(filepath);
   if (stack.has(absPath)) {
@@ -322,16 +357,18 @@ const expandDslIncludes = async (
         newline = "\n";
       }
       const content = newline ? line.slice(0, -newline.length) : line;
-      const target = parseLocalIncludeTarget(content);
-      if (target === undefined) {
+      const rawTarget = parseLocalIncludeTarget(content);
+      if (rawTarget === undefined) {
+        recordConstant(content, constants);
         out.push(piece);
         continue;
       }
+      const target = substituteConstants(rawTarget, constants);
 
       const includePath = path.resolve(path.dirname(absPath), target);
       let expanded: IncludePiece[];
       try {
-        expanded = await expandDslIncludePath(includePath, stack);
+        expanded = await expandDslIncludePath(includePath, stack, constants);
       } catch (error) {
         // Name the missing include, not the workspace file that
         // references it — the latter is the one file that does exist.
