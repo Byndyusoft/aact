@@ -33,10 +33,13 @@
   "files": [
     "dist"
   ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "pnpm run clean && pnpm run build:ui && pnpm run build:server",
     "build:server": "tsc -p tsconfig.json",
-    "build:ui": "vite build",
+    "build:ui": "vite build && node scripts/copy-licenses.mjs",
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "lint": "pnpm run typecheck",
     "typecheck": "pnpm run typecheck:server && pnpm run typecheck:ui",
@@ -49,15 +52,15 @@
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
     "@tsconfig/svelte": "^5.0.9",
+    "@xyflow/svelte": "^1.7.1",
     "aact": "workspace:^",
+    "elkjs": "^0.11.1",
     "svelte": "^5.57.3",
     "typescript": "5.9.3",
     "vite": "^8.3.8"
   },
   "dependencies": {
-    "@xyflow/svelte": "^1.7.1",
     "chokidar": "^5.0.0",
-    "elkjs": "^0.11.1",
     "h3": "^2.0.8",
     "listhen": "^1.10.1"
   }

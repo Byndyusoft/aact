@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
 
 import type { AactConfig, DiffData, Model } from "aact";
 import { analyzeArchitecture, computeDiff, loadBaseline } from "aact";
@@ -65,6 +68,37 @@ interface CachedBaseline {
   readonly source: string;
   readonly format: string;
 }
+
+/**
+ * Version of the installed `aact`, for the envelope `meta`. aact does
+ * not export it, so walk up from the resolved entry point to its
+ * package.json. Informational only: "unknown" on any failure.
+ */
+const readAactVersion = async (): Promise<string> => {
+  try {
+    const require = createRequire(import.meta.url);
+    let dir = path.dirname(require.resolve("aact"));
+    for (;;) {
+      const manifest = path.join(dir, "package.json");
+      try {
+        const pkg = JSON.parse(await readFile(manifest, "utf8")) as {
+          name?: unknown;
+          version?: unknown;
+        };
+        if (pkg.name === "aact" && typeof pkg.version === "string") {
+          return pkg.version;
+        }
+      } catch {
+        // no manifest at this level — keep walking up
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) return "unknown";
+      dir = parent;
+    }
+  } catch {
+    return "unknown";
+  }
+};
 
 const loadDiffBaseline = async (
   options: RunWorkbenchOptions,
@@ -187,13 +221,7 @@ export const runWorkbench = async (
   // Resolve aact version lazily — it's only surfaced on the
   // envelope `meta`, no need to crash the boot if the workspace
   // is mid-rebuild. Falls back to "unknown".
-  let aactVersion = "unknown";
-  try {
-    const mod = (await import("aact")) as Record<string, unknown>;
-    if (typeof mod.aactVersion === "string") aactVersion = mod.aactVersion;
-  } catch {
-    // ignore — version is informational only
-  }
+  const aactVersion = await readAactVersion();
 
   let server: ServerHandle | undefined;
 

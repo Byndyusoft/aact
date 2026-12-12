@@ -20,7 +20,7 @@ export default defineConfig({
   build: {
     outDir: "../dist/ui",
     emptyOutDir: true,
-    sourcemap: true,
+    sourcemap: false,
     target: "es2022",
     // ELK ships as one prebundled layout engine chunk. We isolate it
     // via manualChunks below; keep the warning threshold just above

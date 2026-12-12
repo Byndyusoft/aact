@@ -147,15 +147,9 @@ importers:
 
   packages/view:
     dependencies:
-      '@xyflow/svelte':
-        specifier: ^1.7.1
-        version: 1.7.1(svelte@5.57.3(@typescript-eslint/types@8.72.2))
       chokidar:
         specifier: ^5.0.0
         version: 5.0.0
-      elkjs:
-        specifier: ^0.11.1
-        version: 0.11.1
       h3:
         specifier: ^2.0.8
         version: 2.0.8(crossws@0.4.17(srvx@1.0.8))
@@ -169,9 +163,15 @@ importers:
       '@tsconfig/svelte':
         specifier: ^5.0.9
         version: 5.0.9
+      '@xyflow/svelte':
+        specifier: ^1.7.1
+        version: 1.7.1(svelte@5.57.3(@typescript-eslint/types@8.72.2))
       aact:
         specifier: workspace:^
         version: link:../..
+      elkjs:
+        specifier: ^0.11.1
+        version: 0.11.1
       svelte:
         specifier: ^5.57.3
         version: 5.57.3(@typescript-eslint/types@8.72.2)
