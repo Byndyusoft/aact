@@ -11,6 +11,7 @@ import { findFreePort } from "../portProbe";
 import type { ExecuteResult } from "../run";
 import { cliCommandWithConfig } from "../run";
 import { configArg } from "../sharedArgs";
+import { sourceArg } from "../sourceArg";
 
 /**
  * Public `data` envelope for `aact view`. Stays minimal — the
@@ -358,6 +359,7 @@ export const view = cliCommandWithConfig({
       "Open the local architecture workbench in a browser (requires @aact/view)",
   },
   args: {
+    ...sourceArg,
     ...configArg,
     port: {
       type: "string",

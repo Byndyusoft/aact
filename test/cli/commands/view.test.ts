@@ -353,6 +353,25 @@ describe("view (citty CommandDef) — renderViewText path", () => {
     );
   });
 
+  it("a positional SOURCE replaces the config source, like model / check", async () => {
+    const runWorkbench = vi.fn().mockResolvedValue({ exitCode: 0, url: null });
+    companionState.runWorkbench = runWorkbench;
+
+    const { view } = await loadView();
+    await runCommand(view, { rawArgs: ["other.puml", "--no-open"] });
+
+    expect(runWorkbench).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({
+          source: expect.objectContaining({
+            path: "other.puml",
+            type: "plantuml",
+          }),
+        }),
+      }),
+    );
+  });
+
   it("opens the browser by default (noOpen: false)", async () => {
     const runWorkbench = vi.fn().mockResolvedValue({ exitCode: 0, url: null });
     companionState.runWorkbench = runWorkbench;

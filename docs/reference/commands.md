@@ -82,6 +82,7 @@ Open the local architecture workbench in a browser (requires @aact/view)
 
 | Argument | Type | Description |
 | --- | --- | --- |
+| `<source>` | positional, optional | Architecture source — file or directory. Overrides (or stands in for) aact.config.ts source; format auto-detected from the path. |
 | `--config` | string | Path to aact config file (defaults to c12 auto-discovery from cwd) |
 | `--port` | string | Port to bind the workbench server (default: auto-pick) |
 | `--open` | boolean | Auto-open the workbench in a browser (default) |
