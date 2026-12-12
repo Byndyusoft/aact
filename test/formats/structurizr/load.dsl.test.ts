@@ -154,13 +154,13 @@ describe("structurizrFormat.load — .dsl edge cases", () => {
   });
 
   it("leaves a mismatched-quote !include target unstripped", async () => {
-    // Value starts with `'` but does not end with `'` (it ends with
-    // `"`), so stripQuoted's quote-pair check fails and it returns the
-    // trimmed value verbatim (load.ts:215). The literal — including the
-    // mismatched quotes — is then used as the include path, so we name
-    // the included file to match exactly.
+    // Value starts with `'` but has no closing `'`, so stripQuoted's
+    // quote-pair check fails and it returns the trimmed value verbatim.
+    // The literal — including the stray quote — is then used as the
+    // include path, so we name the included file to match exactly. No
+    // `"` in the name: Windows forbids it in file names.
     const dir = await mkdtemp(path.join(tmpdir(), "aact-struct-mismatch-"));
-    const oddName = `'inc.dsl"`;
+    const oddName = `'inc.dsl`;
     await writeFile(path.join(dir, oddName), 'user = person "User"\n', "utf8");
     const main = path.join(dir, "workspace.dsl");
     await writeFile(

@@ -824,12 +824,16 @@ describe("aact skill", () => {
 });
 
 describe("built CLI binary", () => {
-  it("is executable, so `npx aact` works inside a clone", async () => {
-    // npm sets +x when installing a tarball, but in a clone npx resolves
-    // `aact` to the repo itself and runs dist/ in place.
-    const { mode } = await fs.stat(CLI_PATH);
-    expect(mode & 0o111).not.toBe(0);
-  });
+  // Windows has no execute bit: stat reports 0o666 for every file.
+  it.skipIf(process.platform === "win32")(
+    "is executable, so `npx aact` works inside a clone",
+    async () => {
+      // npm sets +x when installing a tarball, but in a clone npx resolves
+      // `aact` to the repo itself and runs dist/ in place.
+      const { mode } = await fs.stat(CLI_PATH);
+      expect(mode & 0o111).not.toBe(0);
+    },
+  );
 });
 
 describe("aact --help / --version", () => {
