@@ -118,7 +118,7 @@ acl:  { namePatterns: ["*_ext", "*{Acl,Facade}"] },
 
 ## Метрики: блок `analyze`
 
-`aact analyze` (и правило `cohesion`) настраиваются отдельным блоком:
+`aact analyze` настраивается отдельным блоком (на правила он не влияет):
 
 ```ts
 analyze: {

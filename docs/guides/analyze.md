@@ -54,11 +54,13 @@ Cycles: 1
   берётся по порядку: тег `sync` / `async` на связи, иначе подстрока в поле
   technology (списки `analyze.syncTechnologies` / `asyncTechnologies`), иначе
   `unspecified`. Много `unspecified` — стоит проставить теги или настроить списки.
-- **Boundaries: cohesion / coupling / ratio** — `cohesion` это связи **внутри**
-  boundary, `coupling` — связи, **пересекающие** границу (с разбивкой sync/async).
+- **Boundaries: cohesion / coupling / ratio** — `cohesion` это связи, оба конца
+  которых лежат **внутри** boundary (вложенные boundary считаются частью
+  родителя), `coupling` — связи, **уходящие** из неё наружу (с разбивкой sync/async).
   `ratio = cohesion / (cohesion + coupling)`: чем выше, тем boundary
   самодостаточнее. Здесь Orders `0.67` (2 внутренних / 1 внешняя), Billing `0.50`.
-  Правило `cohesion` срабатывает, когда ratio проседает. Под каждым boundary —
+  Правило `cohesion` срабатывает, когда coupling строго больше cohesion
+  (ratio ниже 0.50); пустые boundary оно пропускает. Под каждым boundary —
   список именно coupling-связей, чтобы видеть, кто тянет наружу.
 - **Fan-out / fan-in hotspots** — кто больше всех **зовёт** (fan-out) и кого
   больше всех **зовут** (fan-in). Кандидаты на god-object и узкие места. Размер

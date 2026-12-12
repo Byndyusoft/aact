@@ -108,7 +108,8 @@ aact перенаправляет `orders → orders_db` через уже су�
 
 ## Связи: sync / async
 
-`analyze` и правило `cohesion` различают синхронные и асинхронные связи. Признак
+`aact analyze` различает синхронные и асинхронные связи (правило `cohesion` считает
+все связи одинаково). Признак
 берётся в таком порядке: явный тег `sync` / `async` на связи, иначе — подстрока в
 поле technology, сверяемая со списками `analyze.syncTechnologies` /
 `analyze.asyncTechnologies`.
