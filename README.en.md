@@ -53,15 +53,19 @@ After that, edit `architecture.puml` to describe your own system — the syntax 
 ### Other commands
 
 ```bash
-npx aact check --dry-run             # preview auto-fix without writing
-npx aact model                       # inspect the normalized C4 model
-npx aact analyze                     # coupling / cohesion metrics
-npx aact view                        # local live workbench in the browser
-npx aact generate --format plantuml  # generate .puml from the source
-npx aact generate --format model-json
-npx aact generate --format kubernetes
-npx aact generate --format compose
+npx aact check --dry-run               # preview auto-fix without writing
+npx aact model                         # inspect the normalized C4 model
+npx aact analyze                       # coupling / cohesion metrics
+npx aact view                          # local workbench in the browser (needs @aact/view)
+npx aact generate --format plantuml    # .puml from the source, to stdout
+npx aact generate --format model-json  # JSON model, to stdout
+npx aact generate --format kubernetes  # manifests into ./k8s/ (or --output <dir>)
+npx aact generate --format compose     # docker-compose file, to stdout
 ```
+
+`aact view` ships as a separate package: install it next to aact
+(`npm i -D aact @aact/view`) or run it once with
+`npx -p aact -p @aact/view aact view`.
 
 `--fix` writes edits back to `source.path`. v3 no longer has a separate `source.writePath`.
 

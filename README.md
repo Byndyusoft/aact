@@ -54,15 +54,19 @@ npx aact check
 ### Остальные команды
 
 ```bash
-npx aact check --dry-run             # preview auto-fix без записи
-npx aact model                       # inspect нормализованной C4-модели
-npx aact analyze                     # coupling/cohesion метрики
-npx aact view                        # локальный live-workbench в браузере
-npx aact generate --format plantuml  # сгенерировать .puml из источника
-npx aact generate --format model-json
-npx aact generate --format kubernetes
-npx aact generate --format compose
+npx aact check --dry-run               # план автофикса без записи на диск
+npx aact model                         # нормализованная C4-модель
+npx aact analyze                       # метрики связности и связанности
+npx aact view                          # локальный workbench в браузере (нужен @aact/view)
+npx aact generate --format plantuml    # .puml из источника — в stdout
+npx aact generate --format model-json  # JSON-модель — в stdout
+npx aact generate --format kubernetes  # манифесты в ./k8s/ (или --output <dir>)
+npx aact generate --format compose     # docker-compose — в stdout
 ```
+
+`aact view` живёт в отдельном пакете: поставьте его рядом с aact
+(`npm i -D aact @aact/view`) или запускайте разово —
+`npx -p aact -p @aact/view aact view`.
 
 `--fix` пишет правки обратно в `source.path`. Отдельного
 `source.writePath` в v3 нет.
