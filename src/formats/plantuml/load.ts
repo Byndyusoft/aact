@@ -21,6 +21,15 @@ const preParseIssueToModelIssue = (issue: PreParseIssue): ModelIssue => ({
 const HTTP_URL_RE = /^https?:\/\//iu;
 const INCLUDE_DIRECTIVES = ["!include_once", "!include_many", "!include"];
 
+/**
+ * Set key for include bookkeeping. Windows paths are case-insensitive,
+ * so `Common.puml` and `common.puml` are one file there: keyed
+ * verbatim, `!include_once` would inline it twice and a cycle through
+ * differently-cased spellings would recurse until the stack overflows.
+ */
+const includeKey = (absPath: string): string =>
+  process.platform === "win32" ? absPath.toLowerCase() : absPath;
+
 interface IncludeDirective {
   readonly kind: "include" | "include_once" | "include_many";
   readonly target: string;
@@ -84,11 +93,12 @@ const expandPlantumlIncludes = async (
   includedOnce = new Set<string>(),
 ): Promise<IncludePiece[]> => {
   const absPath = path.resolve(filepath);
-  if (stack.has(absPath)) {
+  const key = includeKey(absPath);
+  if (stack.has(key)) {
     throw new Error(`PlantUML include cycle detected: ${absPath}`);
   }
 
-  stack.add(absPath);
+  stack.add(key);
   try {
     const raw = await fs.readFile(absPath, "utf8");
     const out: IncludePiece[] = [];
@@ -115,11 +125,12 @@ const expandPlantumlIncludes = async (
       }
 
       const includePath = path.resolve(path.dirname(absPath), include.target);
-      if (include.kind === "include_once" && includedOnce.has(includePath)) {
+      const includeOnceKey = includeKey(includePath);
+      if (include.kind === "include_once" && includedOnce.has(includeOnceKey)) {
         if (newline) out.push({ text: newline });
         continue;
       }
-      if (include.kind === "include_once") includedOnce.add(includePath);
+      if (include.kind === "include_once") includedOnce.add(includeOnceKey);
 
       let expanded: IncludePiece[];
       try {
@@ -150,7 +161,7 @@ const expandPlantumlIncludes = async (
     }
     return out;
   } finally {
-    stack.delete(absPath);
+    stack.delete(key);
   }
 };
 
