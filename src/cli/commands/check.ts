@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 
 import consola from "consola";
@@ -28,6 +29,7 @@ import {
   formatLocationDisplay,
   linkSourceLocation,
 } from "../output/hyperlinks";
+import { ToolError } from "../output/toolError";
 import { adrHelpUri } from "../ruleHelpUri";
 import {
   assertNoUnknownRules,
@@ -160,6 +162,66 @@ const getRuleConfigValue = (
   ruleName: string,
 ): unknown => rules?.[ruleName];
 
+/**
+ * Run one of a rule's hooks so that a throw names the rule. A built-in
+ * rule throwing is an aact bug; a custom rule throwing is the config's.
+ * Either way it stays a tool error (exit 2).
+ */
+const callRule = <T>(
+  rule: RuleDefinition,
+  hook: "check" | "fix",
+  run: () => T,
+): T => {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof ToolError) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new ToolError(
+      isBuiltinRule(rule.name)
+        ? "internal.unexpected"
+        : "config.invalidCustomRule",
+      `Rule "${rule.name}" threw in ${hook}(): ${reason}`,
+      { rule: rule.name, hook },
+    );
+  }
+};
+
+/**
+ * Minimal shape check on what a rule returned — enough that the renderer
+ * and the envelope never print `undefined:`. Catches v2-style custom rules
+ * (`{ container, message }`) with a message that names the rule.
+ */
+const validateViolations = (
+  rule: RuleDefinition,
+  violations: unknown,
+): readonly Violation[] => {
+  const fail = (detail: string): never => {
+    throw new ToolError(
+      isBuiltinRule(rule.name)
+        ? "internal.unexpected"
+        : "config.invalidCustomRule",
+      `Rule "${rule.name}" returned ${detail} — check() must return an array of { target: string, targetKind: "element" | "boundary", message: string }`,
+      { rule: rule.name },
+    );
+  };
+  if (!Array.isArray(violations)) return fail("a non-array");
+  for (const [i, v] of (violations as unknown[]).entries()) {
+    const record =
+      typeof v === "object" && v !== null
+        ? (v as Record<string, unknown>)
+        : undefined;
+    if (
+      typeof record?.target !== "string" ||
+      typeof record.message !== "string"
+    ) {
+      const keys = record ? Object.keys(record).join(", ") : typeof v;
+      fail(`an invalid violation at index ${i} (got: ${keys || "{}"})`);
+    }
+  }
+  return violations as readonly Violation[];
+};
+
 const runRules = (
   model: Model,
   rules: AactConfig["rules"],
@@ -172,7 +234,13 @@ const runRules = (
     }
     const configValue = getRuleConfigValue(rules, rule.name);
     const options = typeof configValue === "object" ? configValue : undefined;
-    results.push({ name: rule.name, violations: rule.check(model, options) });
+    const violations = callRule(rule, "check", () =>
+      rule.check(model, options),
+    );
+    results.push({
+      name: rule.name,
+      violations: validateViolations(rule, violations),
+    });
   }
   return results;
 };
@@ -266,6 +334,18 @@ const generateFixes = (
   // One per run, shared by every rule: redirects planned by one fix are
   // visible to the next, so together they can't close a cycle.
   const plannedRelations = createPlannedRelations();
+  // Fixes that edit part of a declaration in place need the source text.
+  const sources = new Map<string, string | undefined>();
+  const readSource = (file: string): string | undefined => {
+    if (!sources.has(file)) {
+      try {
+        sources.set(file, readFileSync(file, "utf8"));
+      } catch {
+        sources.set(file, undefined);
+      }
+    }
+    return sources.get(file);
+  };
   for (const result of results) {
     if (result.violations.length === 0) continue;
     const ruleDef = ruleByName.get(result.name);
@@ -273,13 +353,19 @@ const generateFixes = (
     const configValue = getRuleConfigValue(rules, ruleDef.name);
     const options = typeof configValue === "object" ? configValue : undefined;
     fixes.push(
-      ...(ruleDef.fix?.({
-        model,
-        violations: result.violations,
-        syntax,
-        options,
-        plannedRelations,
-      }) ?? []),
+      ...callRule(
+        ruleDef,
+        "fix",
+        () =>
+          ruleDef.fix?.({
+            model,
+            violations: result.violations,
+            syntax,
+            options,
+            plannedRelations,
+            readSource,
+          }) ?? [],
+      ),
     );
   }
   return deduplicateIdenticalFixEdits(fixes);
@@ -398,6 +484,8 @@ const buildSummary = (results: readonly RuleResult[]): CheckSummary => {
 };
 
 interface ApplyFixesResult {
+  /** Fixes with at least one edit that landed (not dropped as a conflict). */
+  readonly applied: number;
   readonly remaining: number;
   readonly remainingViolations: readonly CheckViolation[];
   readonly remainingSummary: CheckSummary;
@@ -405,6 +493,12 @@ interface ApplyFixesResult {
   readonly writtenPaths: readonly string[];
   readonly conflictDiagnostics: readonly Diagnostic[];
 }
+
+/** `edit` with its inserted lines ending in CRLF when the file uses CRLF. */
+const withEol = (edit: SourceEdit, crlf: boolean): SourceEdit => {
+  if (!crlf || !("content" in edit)) return edit;
+  return { ...edit, content: edit.content.replaceAll(/\r?\n/g, "\r\n") };
+};
 
 const applyFixes = async (
   config: AactConfig,
@@ -432,13 +526,29 @@ const applyFixes = async (
   const conflicts: EditConflict[] = [];
   const written: [string, string][] = [];
   const originals = new Map<string, string>();
+  const landed = new Set<SourceEdit>();
   for (const [file, edits] of editsByFile) {
     const original = await readFile(file, "utf8");
     originals.set(file, original);
-    const result = applyEdits(original, edits);
-    conflicts.push(...result.conflicts);
+    // Rules frame their content with `\n`; a CRLF file gets CRLF lines.
+    const crlf = original.includes("\r\n");
+    const framed = new Map<SourceEdit, SourceEdit>(
+      edits.map((edit) => [withEol(edit, crlf), edit]),
+    );
+    const result = applyEdits(original, [...framed.keys()]);
+    const unframe = (edit: SourceEdit): SourceEdit => framed.get(edit) ?? edit;
+    for (const edit of result.applied) landed.add(unframe(edit));
+    conflicts.push(
+      ...result.conflicts.map((c) => ({
+        skipped: unframe(c.skipped),
+        conflictsWith: unframe(c.conflictsWith),
+      })),
+    );
     written.push([file, result.content]);
   }
+  const applied = fixes.filter((f) =>
+    f.edits.some((e) => landed.has(e)),
+  ).length;
 
   // Conflicts mean two fix edits wanted overlapping source ranges. The
   // applier kept the first one (deterministic), but the user needs
@@ -491,6 +601,7 @@ const applyFixes = async (
   const remainingViolations = flattenViolations(reResults, reModel);
   const remainingSummary = buildSummary(reResults);
   return {
+    applied,
     remaining: remainingViolations.length,
     remainingViolations,
     remainingSummary,
@@ -548,6 +659,9 @@ const captureFixWarnings = <T>(
   consola.setReporters([
     {
       log: (entry) => {
+        // Only warnings and errors mean a fix was withheld; info-level
+        // notes ("picked X as the owner") are not skips.
+        if (entry.level > 1) return;
         const message = entry.args.map(String).join(" ");
         const rule = /^fix (\S+):/u.exec(message)?.[1];
         warnings.push({
@@ -627,7 +741,7 @@ export const executeCheck = async (
       result.remainingViolations,
     );
     fixesApplied = {
-      count: suggestedFixes.length,
+      count: result.applied,
       remaining: result.remaining,
       resolved,
       introduced,

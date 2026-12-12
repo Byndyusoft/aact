@@ -1,0 +1,285 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import { executeCheck } from "../../src/cli/commands/check";
+import type { AactConfig } from "../../src/config";
+import { crudRule } from "../../src/rules";
+import type { RuleDefinition } from "../../src/rules/types";
+
+// Real loaders, real files: the fix pipeline end to end, minus the CLI shell.
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), "aact-fixpipe-"));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+// `.puml` bodies get the @startuml / @enduml frame (in the body's EOL).
+const source = async (name: string, text: string): Promise<string> => {
+  const file = path.join(dir, name);
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const framed =
+    name.endsWith(".puml") && !text.startsWith("@startuml")
+      ? `@startuml${eol}${text}@enduml${eol}`
+      : text;
+  await writeFile(file, framed);
+  return file;
+};
+
+const pumlConfig = (
+  file: string,
+  over: Partial<AactConfig> = {},
+): AactConfig => ({
+  source: { type: "plantuml", path: file },
+  ...over,
+});
+
+describe("check --fix — fixesApplied.count", () => {
+  it("does not count a fix whose every edit was dropped as a conflict", async () => {
+    const file = await source("a.puml", 'Container(svc, "Svc")\n');
+    const rewrite = (name: string, content: string): RuleDefinition => ({
+      name,
+      description: name,
+      check: () => [{ target: "svc", targetKind: "element", message: name }],
+      fix: ({ model }) => [
+        {
+          ruleId: name,
+          description: name,
+          edits: [
+            {
+              kind: "replace",
+              range: model.elements.svc.sourceLocation!,
+              content,
+            },
+          ],
+        },
+      ],
+    });
+    const result = await executeCheck(
+      pumlConfig(file, {
+        customRules: [
+          rewrite("rewriteA", 'Container(svc, "A")'),
+          rewrite("rewriteB", 'Container(svc, "B")'),
+        ],
+      }),
+      { fix: true },
+    );
+    expect(result.data.suggestedFixes).toHaveLength(2);
+    expect(result.data.fixesApplied?.count).toBe(1);
+    expect(
+      result.diagnostics?.filter((d) => d.kind === "fix.editConflict"),
+    ).toHaveLength(1);
+    expect(await readFile(file, "utf8")).toContain('Container(svc, "A")\n');
+  });
+});
+
+describe("check --fix — CRLF sources", () => {
+  it("inserts CRLF lines into a CRLF file", async () => {
+    const file = await source(
+      "a.puml",
+      [
+        "@startuml",
+        'Container(orders, "Orders")',
+        'ContainerDb(orders_db, "Orders DB")',
+        'Rel(orders, orders_db, "reads")',
+        "@enduml",
+        "",
+      ].join("\r\n"),
+    );
+    const result = await executeCheck(
+      pumlConfig(file, { rules: { crud: true } }),
+      { fix: true },
+    );
+    expect(result.exitCode).toBe(0);
+    const after = await readFile(file, "utf8");
+    expect(after).toContain("orders_repo");
+    expect(after.replaceAll("\r\n", "")).not.toContain("\n");
+  });
+
+  it("leaves LF files LF", async () => {
+    const file = await source(
+      "a.puml",
+      'Container(orders, "Orders")\nContainerDb(orders_db, "DB")\nRel(orders, orders_db, "")\n',
+    );
+    await executeCheck(pumlConfig(file, { rules: { crud: true } }), {
+      fix: true,
+    });
+    expect(await readFile(file, "utf8")).not.toContain("\r");
+  });
+});
+
+describe("check --fix — fix.skipped is only for withheld fixes", () => {
+  it("an owner picked by fallback is not reported as skipped", async () => {
+    const file = await source(
+      "a.puml",
+      [
+        'Container(alpha, "A")',
+        'Container(beta, "B")',
+        'ContainerDb(orders_db, "DB")',
+        'Rel(alpha, orders_db, "")',
+        'Rel(beta, orders_db, "")',
+        "",
+      ].join("\n"),
+    );
+    const result = await executeCheck(
+      pumlConfig(file, { rules: { dbPerService: true } }),
+      { "dry-run": true },
+    );
+    expect(result.data.suggestedFixes).toHaveLength(1);
+    expect(result.diagnostics?.some((d) => d.kind === "fix.skipped")).toBe(
+      false,
+    );
+  });
+
+  it("a co-owner left alone is reported as skipped", async () => {
+    const file = await source(
+      "a.puml",
+      [
+        'Container(repo_a, "A", $tags="repo")',
+        'Container(repo_b, "B", $tags="repo")',
+        'ContainerDb(orders_db, "DB")',
+        'Rel(repo_a, orders_db, "")',
+        'Rel(repo_b, orders_db, "")',
+        "",
+      ].join("\n"),
+    );
+    const result = await executeCheck(
+      pumlConfig(file, { rules: { dbPerService: true } }),
+      { "dry-run": true },
+    );
+    expect(result.data.suggestedFixes).toHaveLength(0);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        kind: "fix.skipped",
+        context: { rule: "dbPerService" },
+      }),
+    );
+  });
+});
+
+describe("check — a misbehaving rule names itself", () => {
+  const run = async (rule: RuleDefinition) => {
+    const file = await source("a.puml", 'Container(svc, "Svc")\n');
+    return executeCheck(pumlConfig(file, { customRules: [rule] }), {});
+  };
+
+  it("a custom rule that throws in check()", async () => {
+    await expect(
+      run({
+        name: "boom",
+        description: "x",
+        check: () => {
+          throw new Error("kaput");
+        },
+      }),
+    ).rejects.toMatchObject({
+      kind: "config.invalidCustomRule",
+      message: 'Rule "boom" threw in check(): kaput',
+      context: { rule: "boom", hook: "check" },
+    });
+  });
+
+  it("a custom rule that throws a non-Error in fix()", async () => {
+    await expect(
+      run({
+        name: "boomfix",
+        description: "x",
+        check: () => [{ target: "svc", targetKind: "element", message: "m" }],
+        fix: () => {
+          // eslint-disable-next-line @typescript-eslint/only-throw-error -- the case under test
+          throw "nope";
+        },
+      }),
+    ).rejects.toMatchObject({
+      kind: "config.invalidCustomRule",
+      message: 'Rule "boomfix" threw in fix(): nope',
+    });
+  });
+
+  it("a v2-style violation without `target`", async () => {
+    await expect(
+      run({
+        name: "v2style",
+        description: "x",
+        check: () =>
+          [{ container: "svc", message: "old shape" }] as unknown as ReturnType<
+            RuleDefinition["check"]
+          >,
+      }),
+    ).rejects.toMatchObject({
+      kind: "config.invalidCustomRule",
+      message: expect.stringMatching(
+        /^Rule "v2style" returned an invalid violation at index 0 \(got: container, message\)/,
+      ),
+    });
+  });
+
+  it.each([
+    ["a non-array", undefined],
+    ["an invalid violation at index 0 (got: string)", ["oops"]],
+    ["an invalid violation at index 0 (got: {})", [{}]],
+  ])("rejects %s", async (detail, returned) => {
+    await expect(
+      run({
+        name: "bad",
+        description: "x",
+        check: () => returned as unknown as ReturnType<RuleDefinition["check"]>,
+      }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(`Rule "bad" returned ${detail}`),
+    });
+  });
+
+  it("a built-in rule that throws is an internal error naming it", async () => {
+    vi.spyOn(crudRule, "check").mockImplementation(() => {
+      throw new Error("bug");
+    });
+    const file = await source("a.puml", 'Container(svc, "Svc")\n');
+    await expect(
+      executeCheck(pumlConfig(file, { rules: { crud: true } }), {}),
+    ).rejects.toMatchObject({
+      kind: "internal.unexpected",
+      message: 'Rule "crud" threw in check(): bug',
+    });
+  });
+});
+
+describe("check --fix — Structurizr", () => {
+  it("hierarchical identifiers: the new repo resolves after reload", async () => {
+    const file = await source(
+      "workspace.dsl",
+      [
+        "workspace {",
+        "  !identifiers hierarchical",
+        "  model {",
+        '    shop = softwareSystem "Shop" {',
+        '      api = container "API"',
+        '      ordersDb = container "Orders DB" "" "PostgreSQL"',
+        '      api -> ordersDb "reads" "SQL"',
+        "    }",
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const result = await executeCheck(
+      {
+        source: { type: "structurizr", path: file },
+        rules: { crud: true, dbPerService: true },
+      },
+      { fix: true },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.data.fixesApplied).toMatchObject({
+      count: 1,
+      remaining: 0,
+      resolved: 1,
+    });
+    expect(
+      result.diagnostics?.filter((d) => d.kind === "model.loaderWarning"),
+    ).toEqual([]);
+  });
+});
