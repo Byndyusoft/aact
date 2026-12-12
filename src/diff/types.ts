@@ -58,8 +58,14 @@ export type FieldKind =
 
 export interface FieldChange {
   readonly field: FieldKind;
-  readonly before: unknown;
-  readonly after: unknown;
+  /**
+   * Value on the baseline side. Absent (the key is omitted from JSON)
+   * when the field is unset there — e.g. a description added in the
+   * current model has only `after`. Never `null`.
+   */
+  readonly before?: unknown;
+  /** Value on the current side; absent when unset there, like `before`. */
+  readonly after?: unknown;
   /** Set delta for array-of-string fields (tags, elementNames, etc.) —
    *  computed once instead of forcing every consumer to diff before/after. */
   readonly added?: readonly string[];

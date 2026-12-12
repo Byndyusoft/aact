@@ -47,7 +47,10 @@ Each `Change` carries:
   Drives default rendering and CI gate behaviour.
 - **`fields`** — `FieldChange[]` with `before` / `after` / set
   delta for array fields (`added` + `removed` lists computed
-  once so consumers don't re-derive).
+  once so consumers don't re-derive). `before` / `after` are
+  optional: a side where the field is unset has no key at all
+  (a description added in the current model carries only
+  `after`), so test with `"before" in field`, not `=== null`.
 - **`confidence`** (on rename actions only) — similarity score
   from the rename detector. Agents gate on it to filter
   low-confidence guesses.
