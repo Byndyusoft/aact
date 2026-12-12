@@ -82,6 +82,7 @@ subsystem:
 | `fix.*`      | `fix.editConflict`                                                                            | `applyEdits` overlap detection                  |
 | `skill.*`    | `skill.unmanagedDir`, `skill.repoMismatch`                                                    | `aact skill install` safety guards              |
 | `view.*`     | `view.companionMissing`, `view.bootFailed`                                                    | `aact view` companion-package machinery         |
+| `cli.*`      | `cli.usage`                                                                                   | Missing required argument, unknown subcommand   |
 | `internal.*` | `internal.unexpected`                                                                         | Catchall for bugs that should never reach users |
 
 Adding a new diagnostic = one literal in the `DiagnosticKind` union

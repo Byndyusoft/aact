@@ -54,6 +54,8 @@ export type DiagnosticKind =
   // Architecture workbench (`aact view`)
   | "view.companionMissing"
   | "view.bootFailed"
+  // CLI invocation (missing required argument, unknown subcommand)
+  | "cli.usage"
   // Catchall for unexpected internal errors (should never appear in normal flow)
   | "internal.unexpected";
 

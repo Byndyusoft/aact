@@ -28,7 +28,9 @@ const flushStream = (
   return new Promise((resolve) => {
     // The callback also fires on error (EPIPE when the reader closed
     // early, e.g. `aact model --json | head -1`) — resolve either way,
-    // the exit code is decided by the caller, not by the pipe.
+    // the exit code is decided by the caller, not by the pipe. The
+    // stream's 'error' event itself is absorbed by `handleStdoutError`
+    // (src/cli/main.ts); without that listener Node crashes on it.
     stream.write("", () => {
       resolve();
     });
