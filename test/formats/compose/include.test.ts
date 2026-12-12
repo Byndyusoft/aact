@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 
 import { join } from "pathe";
 
-import { resolveIncludes } from "../../../src/formats/compose/include";
+import { YamlParseError } from "../../../src/formats/_shared/yamlSourceMap";
+import { pathKey, resolveIncludes } from "../../../src/formats/compose/include";
+import { load } from "../../../src/formats/compose/load";
 
 const makeDir = () => mkdtemp(join(tmpdir(), "aact-compose-include-"));
 
@@ -181,5 +183,84 @@ describe("resolveIncludes — error paths", () => {
     // `shared` should appear exactly once.
     const sharedCount = result.files.filter((f) => f.file === shared).length;
     expect(sharedCount).toBe(1);
+  });
+});
+
+describe("resolveIncludes — YAML errors and merge keys", () => {
+  it("throws YamlParseError for a broken entry file", async () => {
+    const dir = await makeDir();
+    const file = join(dir, "compose.yml");
+    await writeFile(
+      file,
+      "services:\n  api:\n    image: a\n   depends_on: [db]\n",
+      "utf8",
+    );
+    const error = await resolveIncludes(file).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(YamlParseError);
+    expect((error as Error).message).toContain(`${file}:4:`);
+  });
+
+  it("throws YamlParseError for a broken included file", async () => {
+    const dir = await makeDir();
+    const file = join(dir, "compose.yml");
+    await writeFile(file, "include:\n  - ./db.yml\nservices: {}\n", "utf8");
+    await writeFile(join(dir, "db.yml"), "services: [\n", "utf8");
+    await expect(resolveIncludes(file)).rejects.toBeInstanceOf(YamlParseError);
+  });
+
+  it("applies `<<: *anchor` so merged depends_on reach the model", async () => {
+    const dir = await makeDir();
+    const file = join(dir, "compose.yml");
+    await writeFile(
+      file,
+      [
+        "x-common: &common",
+        "  depends_on:",
+        "    db:",
+        "      condition: service_started",
+        "services:",
+        "  api:",
+        "    <<: *common",
+        "    image: api:1",
+        "  db:",
+        "    image: postgres:16",
+      ].join("\n"),
+      "utf8",
+    );
+    const { model } = await load(file);
+    const [relation] = model.elements.api.relations;
+    expect(relation.to).toBe("db");
+    // Located inside the anchor definition (the `db:` entry's value),
+    // where the dependency is actually written.
+    expect(relation.sourceLocation?.file).toBe(file);
+    expect(relation.sourceLocation?.start.line).toBe(4);
+  });
+});
+
+describe("pathKey", () => {
+  it("lower-cases on win32 only", () => {
+    expect(pathKey("C:/Repo/DB.yml", "win32")).toBe("c:/repo/db.yml");
+    expect(pathKey("/repo/DB.yml", "linux")).toBe("/repo/DB.yml");
+  });
+
+  it("dedupes case-variant includes on win32", async () => {
+    const dir = await makeDir();
+    const file = join(dir, "compose.yml");
+    await writeFile(
+      file,
+      "include:\n  - ./db.yml\n  - ./DB.yml\nservices: {}\n",
+      "utf8",
+    );
+    await writeFile(join(dir, "db.yml"), "services: {db: {image: x}}\n");
+    await writeFile(join(dir, "DB.yml"), "services: {db: {image: x}}\n");
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const result = await resolveIncludes(file);
+      expect(result.files).toHaveLength(2);
+      expect(result.issues).toEqual([]);
+    } finally {
+      if (platform) Object.defineProperty(process, "platform", platform);
+    }
   });
 });

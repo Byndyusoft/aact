@@ -4,6 +4,11 @@ import path from "pathe";
 import { parseDocument } from "yaml";
 
 import type { ModelIssue } from "../../model";
+import {
+  assertYamlParsed,
+  YAML_PARSE_OPTIONS,
+  YamlParseError,
+} from "../_shared/yamlSourceMap";
 import type { ParsedComposeFile, ParsedIncludeEntry } from "./types";
 
 /**
@@ -57,6 +62,15 @@ const normalizeIncludeEntry = (
   return undefined;
 };
 
+/**
+ * Dedupe / cycle key: Windows paths are case-insensitive, so `DB.yml` and
+ * `db.yml` are one file there and must not be merged twice.
+ */
+export const pathKey = (
+  absPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string => (platform === "win32" ? absPath.toLowerCase() : absPath);
+
 interface VisitorState {
   readonly visited: Set<string>;
   readonly stack: readonly string[];
@@ -66,9 +80,9 @@ interface VisitorState {
 
 const loadOne = async (absPath: string): Promise<IncludedFile> => {
   const source = await fs.readFile(absPath, "utf8");
-  const documentFactory = () =>
-    parseDocument(source, { keepSourceTokens: true });
+  const documentFactory = () => parseDocument(source, YAML_PARSE_OPTIONS);
   const doc = documentFactory();
+  assertYamlParsed(doc, absPath, "Compose");
   const parsed = (doc.toJSON() ?? {}) as ParsedComposeFile;
   return Object.freeze({
     file: absPath,
@@ -79,7 +93,8 @@ const loadOne = async (absPath: string): Promise<IncludedFile> => {
 };
 
 const visit = async (absPath: string, state: VisitorState): Promise<void> => {
-  if (state.stack.includes(absPath)) {
+  const key = pathKey(absPath);
+  if (state.stack.some((p) => pathKey(p) === key)) {
     const cycle = [...state.stack, absPath].join(" → ");
     state.issues.push({
       kind: "loader-warning",
@@ -89,18 +104,21 @@ const visit = async (absPath: string, state: VisitorState): Promise<void> => {
     });
     return;
   }
-  if (state.visited.has(absPath)) {
+  if (state.visited.has(key)) {
     // Уже видели — пропускаем, чтобы duplicate include просто
     // подмешивался один раз; merge всё равно last-write-wins
     // обеспечит current-wins.
     return;
   }
-  state.visited.add(absPath);
+  state.visited.add(key);
 
   let loaded: IncludedFile;
   try {
     loaded = await loadOne(absPath);
   } catch (error) {
+    // A file that exists but does not parse is a tool error (exit 2),
+    // like a PlantUML / Structurizr syntax error — not a skippable include.
+    if (error instanceof YamlParseError) throw error;
     state.issues.push({
       kind: "loader-warning",
       source: "compose",
