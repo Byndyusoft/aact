@@ -3,7 +3,7 @@ import { defineCommand } from "citty";
 import path from "pathe";
 
 import type { AactConfig } from "../config";
-import { loadAndValidateConfig } from "./loadConfig";
+import { configPathOfFailure, loadAndValidateConfig } from "./loadConfig";
 import type {
   CommandResult,
   Diagnostic,
@@ -21,6 +21,7 @@ import {
   JsonReporter,
   resolveOutputMode,
   SarifReporter,
+  ToolError,
 } from "./output";
 import { applyPositionalSource } from "./sourceArg";
 
@@ -218,7 +219,19 @@ export const cliCommandWithConfig = <TArgs extends ArgsDef, TData>(
         resolvedConfigPath = loaded.configPath ?? explicitConfigPath ?? null;
       } catch (error) {
         loadError = error;
+        resolvedConfigPath =
+          configPathOfFailure(error) ?? explicitConfigPath ?? null;
       }
+
+      // Only "no config anywhere" may be papered over by a positional
+      // source. A config that exists but is broken, or an explicit
+      // `--config` that points nowhere, is the user's real intent failing
+      // — dropping it would silently lint with defaults instead.
+      const mayFallBack =
+        loadError === null ||
+        (explicitConfigPath === undefined &&
+          loadError instanceof ToolError &&
+          loadError.kind === "config.missingSource");
 
       // A positional `source` arg (model / check / analyze) overrides
       // config.source, or stands in for the config entirely when none was
@@ -226,16 +239,18 @@ export const cliCommandWithConfig = <TArgs extends ArgsDef, TData>(
       // matching `aact diff`. `applyPositionalSource` returns the same
       // reference when no positional was given, so the missing-config
       // error below still fires for `aact model` with neither.
-      try {
-        const withSource = await applyPositionalSource(config, ctx.args);
-        if (withSource !== config) {
-          config = withSource;
-          loadError = null;
-          resolvedConfigPath = null;
+      if (mayFallBack) {
+        try {
+          const withSource = await applyPositionalSource(config, ctx.args);
+          if (withSource !== config) {
+            if (loadError !== null) resolvedConfigPath = null;
+            config = withSource;
+            loadError = null;
+          }
+        } catch (error) {
+          config = null;
+          loadError = error;
         }
-      } catch (error) {
-        config = null;
-        loadError = error;
       }
 
       const mode = resolveOutputMode({ cliJson, cliSarif, config });
