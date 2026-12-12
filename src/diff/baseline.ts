@@ -64,12 +64,24 @@ const splitGitRef = (arg: string): { ref: string; path: string } => {
   return { ref: arg.slice(0, idx), path: arg.slice(idx + 1) };
 };
 
+/**
+ * Path part of a `<ref>:<path>` argument as git expects it. Git object
+ * paths always use `/`; on Windows a user naturally types
+ * `HEAD:docs\arch.puml`, which `git show` would treat as one file name
+ * containing a backslash. Elsewhere `\` is a legal file-name character
+ * and is kept.
+ */
+export const toGitObjectPath = (
+  gitPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string => (platform === "win32" ? gitPath.replaceAll("\\", "/") : gitPath);
+
 const readGitRefBytes = (ref: string, path: string, cwd?: string): string => {
   try {
     return execFileSync(
       // eslint-disable-next-line sonarjs/no-os-command-from-path -- git is universally PATH-installed; aact is itself a CLI users invoke from a shell.
       "git",
-      ["show", `${ref}:${path}`],
+      ["show", `${ref}:${toGitObjectPath(path)}`],
       {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],

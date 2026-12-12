@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 
 import path from "pathe";
 
-import { loadBaseline } from "../../../../src/diff/baseline";
+import { loadBaseline, toGitObjectPath } from "../../../../src/diff/baseline";
 
 const makeTempPuml = (content: string, name = "arch.puml"): string => {
   const dir = mkdtempSync(path.join(tmpdir(), "aact-baseline-test-"));
@@ -432,5 +432,23 @@ describe("loadBaseline — options pass-through", () => {
     } finally {
       cleanupParent(file);
     }
+  });
+});
+
+describe("toGitObjectPath", () => {
+  it("turns Windows backslashes into git's forward slashes on win32", () => {
+    expect(toGitObjectPath(String.raw`docs\arch\main.puml`, "win32")).toBe(
+      "docs/arch/main.puml",
+    );
+  });
+
+  it("keeps backslashes elsewhere (a legal file-name character)", () => {
+    expect(toGitObjectPath(String.raw`docs\arch.puml`, "linux")).toBe(
+      String.raw`docs\arch.puml`,
+    );
+  });
+
+  it("defaults to the host platform", () => {
+    expect(toGitObjectPath("docs/arch.puml")).toBe("docs/arch.puml");
   });
 });
