@@ -281,7 +281,10 @@ export const executeGenerate = async (
         outputSink: "file",
         outputPath: path.resolve(sink.path),
         files: [
-          { path: sink.path, bytes: Buffer.byteLength(file.content, "utf8") },
+          {
+            path: path.resolve(sink.path),
+            bytes: Buffer.byteLength(file.content, "utf8"),
+          },
         ],
       },
       exitCode: 0,

@@ -106,6 +106,8 @@ describe("executeGenerate — plantuml (single-file)", () => {
 
     expect(result.data.outputSink).toBe("file");
     expect(result.data.outputPath).toBe(path.resolve("out.puml"));
+    // files[].path agrees with outputPath (both absolute), as for directories.
+    expect(result.data.files?.[0]?.path).toBe(path.resolve("out.puml"));
     expect(mockWriteFile).toHaveBeenCalledOnce();
     const [filePath, content] = mockWriteFile.mock.calls[0];
     expect(filePath).toBe("out.puml");
