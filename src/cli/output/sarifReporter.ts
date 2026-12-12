@@ -145,6 +145,10 @@ const emptySarifLog = (toolName = "aact", version?: string): SarifLog => ({
   runs: [{ ...baseRun(toolName, version), results: [] }],
 });
 
+const SEVERITY_TO_LEVEL: Readonly<
+  Record<CliEnvelope["diagnostics"][number]["severity"], SarifLevel>
+> = { error: "error", warning: "warning", info: "note" };
+
 const errorSarifLog = (
   envelope: CliEnvelope<unknown>,
   toolName = "aact",
@@ -160,7 +164,7 @@ const errorSarifLog = (
           executionSuccessful: false,
           exitCode: envelope.exitCode,
           toolExecutionNotifications: envelope.diagnostics.map((d) => ({
-            level: d.severity === "info" ? "note" : "error",
+            level: SEVERITY_TO_LEVEL[d.severity],
             descriptor: { id: d.kind },
             message: { text: d.message },
           })),

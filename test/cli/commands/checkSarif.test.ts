@@ -1,3 +1,5 @@
+import { pathToFileURL } from "node:url";
+
 import type {
   CheckData,
   CheckViolation,
@@ -101,7 +103,7 @@ describe("checkSarifAdapter — results mapping", () => {
     const log = checkSarifAdapter(envelopeWith([baseViolation]));
     expect(
       log.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri,
-    ).toBe("/abs/arch.puml");
+    ).toBe(pathToFileURL("/abs/arch.puml").href);
   });
 
   it("falls back to startLine=1 / uri='unknown' when violation has no sourceLocation", () => {
@@ -197,12 +199,12 @@ describe("checkSarifAdapter — repo-relative artifact URIs", () => {
     expect(artifact.uriBaseId).toBe("SRCROOT");
   });
 
-  it("keeps absolute paths absolute when source lives outside cwd (no uriBaseId)", () => {
+  it("emits a file: URL (never a raw path) when source lives outside the repo (no uriBaseId)", () => {
     // baseViolation.sourceLocation.file = "/abs/arch.puml" — outside cwd
     const log = checkSarifAdapter(envelopeWith([baseViolation]));
     const artifact =
       log.runs[0].results[0].locations[0].physicalLocation.artifactLocation;
-    expect(artifact.uri).toBe("/abs/arch.puml");
+    expect(artifact.uri).toBe(pathToFileURL("/abs/arch.puml").href);
     expect(artifact.uriBaseId).toBeUndefined();
   });
 
