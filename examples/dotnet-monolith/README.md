@@ -59,6 +59,16 @@ dotnet run --project tools/assembly-to-aact -- \
 npx aact diff as-built.aact.json compiled.aact.json  # where the two sources disagree
 ```
 
+Only your own projects become components. `assembly-to-aact` reads
+`*.deps.json` next to the assemblies and keeps the libraries marked
+`"type": "project"`, so pointing it at the `bin/` of an app or an ASP.NET
+service does not turn every NuGet package into a module. Without a
+`*.deps.json` (`GenerateDependencyFile=false`, or a hand-picked folder) it
+warns and takes every DLL.
+
+`dotnet-monolith.test.ts` covers both sources: the declared graph always,
+the compiled one whenever `dotnet` is on the PATH — CI runners have it.
+
 ## The .NET nuance — visible in this example
 
 Run both adapters and compare. The declared graph has three edges; the
@@ -94,3 +104,8 @@ module must not be reachable" guarantee wants the compiled one.
 `architecture.tags.json` is explicit on purpose: only the team knows which
 projects form one module. The adapters do not guess — they read the map, or
 emit untagged components.
+
+Element ids follow one rule in both adapters: lower-case the project name and
+collapse every run of other characters into one `_` (`Inventory.Contracts` →
+`inventory_contracts`, `Shop_.Core` → `shop_core`). Change it in one adapter
+and the two graphs stop matching.

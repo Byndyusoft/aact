@@ -10,12 +10,15 @@
 //   dotnet run --project tools/assembly-to-aact -- <assembly-dir> <output.aact.json>
 //                                                  [--boundary <label>] [--tags <file>]
 //
-// Assemblies are matched by file name inside <assembly-dir>: references to the
-// framework and to NuGet packages are ignored, only your own modules stay.
+// Your own modules are the projects `*.deps.json` in <assembly-dir> lists as
+// `"type": "project"`, matched to DLLs by file name. The bin/ of an app or a
+// web service also holds the framework bits and every NuGet package; those are
+// left out, and so are references to them.
 
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 if (args.Length < 2)
 {
@@ -37,13 +40,32 @@ for (var i = 2; i < args.Length - 1; i++)
             File.ReadAllText(args[++i])) ?? tagsByProject;
 }
 
-// Stable element id: `Inventory.Contracts` → `inventory_contracts`.
-// Must match csproj-to-aact.mjs, otherwise the two graphs cannot be compared.
-static string IdOf(string assemblyName)
+// Stable element id: `Inventory.Contracts` → `inventory_contracts`. A run of
+// separators collapses into one `_` (`Shop_.Core` → `shop_core`), exactly as
+// idOf in csproj-to-aact.mjs — otherwise the two graphs cannot be compared.
+static string IdOf(string assemblyName) =>
+    Regex.Replace(assemblyName.ToLowerInvariant(), "[^a-z0-9]+", "_").Trim('_');
+
+// Project names from every `*.deps.json` in the directory, or null when there
+// is none (GenerateDependencyFile=false, or a hand-picked folder of DLLs).
+static HashSet<string>? ProjectsFromDepsJson(string directory)
 {
-    var id = new string(assemblyName.ToLowerInvariant()
-        .Select(c => char.IsAsciiLetterOrDigit(c) ? c : '_').ToArray());
-    return id.Trim('_');
+    var depsFiles = Directory.GetFiles(directory, "*.deps.json");
+    if (depsFiles.Length == 0) return null;
+
+    var projects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var depsFile in depsFiles)
+    {
+        using var deps = JsonDocument.Parse(File.ReadAllText(depsFile));
+        if (!deps.RootElement.TryGetProperty("libraries", out var libraries)) continue;
+        foreach (var library in libraries.EnumerateObject())
+        {
+            // Keys look like "Inventory.Contracts/1.0.0".
+            if (library.Value.TryGetProperty("type", out var type) && type.GetString() == "project")
+                projects.Add(library.Name.Split('/')[0]);
+        }
+    }
+    return projects;
 }
 
 static string[] ReferencesOf(string assemblyPath)
@@ -56,7 +78,13 @@ static string[] ReferencesOf(string assemblyPath)
         .ToArray();
 }
 
+var projects = ProjectsFromDepsJson(assemblyDirectory);
+if (projects is null)
+    Console.Error.WriteLine(
+        $"warning: no *.deps.json in {assemblyDirectory} — every DLL becomes a module, NuGet packages included");
+
 var ownAssemblies = Directory.GetFiles(assemblyDirectory, "*.dll")
+    .Where(path => projects is null || projects.Contains(Path.GetFileNameWithoutExtension(path)))
     .ToDictionary(path => Path.GetFileNameWithoutExtension(path)!, path => path);
 
 var elements = new Dictionary<string, object>();
