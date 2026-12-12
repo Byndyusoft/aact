@@ -132,11 +132,11 @@ import {
   acyclicRule,
   crudRule,
   analyzeArchitecture,
-  validateModel,
 } from "aact";
 
-// Загрузка через format — возвращает Model + diagnostic issues
-const { model, issues } = await plantumlFormat.load("architecture.puml");
+// Загрузка через format — возвращает Model + diagnostic issues.
+// `load` у Format опционален, поэтому `!` (или проверка `canLoad(format)`)
+const { model, issues } = await plantumlFormat.load!("architecture.puml");
 for (const issue of issues) console.warn(`model:`, issue);
 
 // Проверка правил — uniform signature (model, options?) => Violation[]

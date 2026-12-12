@@ -121,17 +121,22 @@ const { changes, summary } = computeDiff(
   { source: "architecture-fixed.dsl", format: "structurizr" },
 );
 console.log(summary.headline);
-for (const c of changes) console.log(c.action, c.entity, c.name);
+for (const c of changes) console.log(" ", c.action, c.address);
 ```
 
 ```text
 +1 element, +2 relations, -1 relation [structural]
-  removed relation orders→orders-db
-  added element orders-repo
-  added relation orders-repo→orders-db
-  added relation orders→orders-repo
-  modified boundary shop
+  removed relation:orders→orders-db
+  added element:orders-repo
+  added relation:orders-repo→orders-db
+  added relation:orders→orders-repo
+  modified boundary:shop
 ```
+
+`Change` — размеченное объединение по `entity`: у `element` и `boundary` есть
+`name`, у `relation` — `from` / `to`. Общее поле у всех — `address`
+(`element:orders-repo`, `relation:orders→orders-db`); чтобы добраться до полей
+конкретного вида, сузьте тип проверкой `c.entity === "relation"`.
 
 `summary` несёт `bySeverity` (`structural` / `semantic` / `cosmetic`), `byAction`,
 `byEntity`; `changes` — плоский список; `groups` — распознанные «намерения» вроде
