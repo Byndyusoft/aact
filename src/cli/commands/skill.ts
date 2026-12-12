@@ -310,6 +310,7 @@ const cloneSkill = async (
       "1",
       "--branch",
       ref,
+      "--",
       repo,
       staging,
     ]);
@@ -431,12 +432,29 @@ const installOnePlan = async (
 // Pure executor
 // -----------------------------------------------------------------------------
 
+/**
+ * `--ref` and `--repo` reach git as positional arguments, so a value
+ * starting with `-` would be read as a git option
+ * (`--upload-pack=<cmd>` runs a command). An agent may build these from
+ * text it read; reject such values outright.
+ */
+const assertNotOption = (flag: string, value: string): void => {
+  if (!value.startsWith("-")) return;
+  throw new ToolError(
+    "config.invalidSchema",
+    `${flag} must not start with "-": ${value}`,
+    { [flag.slice(2)]: value },
+  );
+};
+
 export const executeSkill = async (
   args: SkillInstallArgs,
   runtime: InstallRuntime = defaultRuntime,
 ): Promise<ExecuteResult<SkillData>> => {
   const repo = args.repo ?? defaultRepo;
   const ref = args.ref ?? defaultRef;
+  assertNotOption("--repo", repo);
+  assertNotOption("--ref", ref);
   const dryRun = args["dry-run"] ?? false;
   const plans = createInstallPlans(args);
 

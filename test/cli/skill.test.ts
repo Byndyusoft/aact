@@ -160,6 +160,7 @@ describe("skill install command", () => {
       "1",
       "--branch",
       "main",
+      "--",
       defaultRepo,
     ]);
     expect(path.dirname(calls[0].args.at(-1) ?? "")).toBe(root);
@@ -649,5 +650,22 @@ describe("skill command (citty execute closure)", () => {
     } finally {
       await fs.rm(origin, { recursive: true, force: true });
     }
+  });
+});
+
+describe("executeSkill — git argument safety", () => {
+  it.each([
+    ["ref", "--upload-pack=touch PWNED"],
+    ["repo", "--upload-pack=touch PWNED"],
+  ])("rejects a --%s that git would read as an option", async (key, value) => {
+    const git = vi.fn();
+    await expect(
+      executeSkill({ [key]: value, target: "/nonexistent-aact-skill" }, {
+        git,
+        now: () => new Date(0),
+        homedir: () => "/nonexistent",
+      } as never),
+    ).rejects.toThrow(`--${key} must not start with "-"`);
+    expect(git).not.toHaveBeenCalled();
   });
 });
