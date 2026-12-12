@@ -85,8 +85,26 @@ interface GeneratedFile {
   readonly content: string;
 }
 
+/**
+ * Something in the Model the generator could not represent in its target
+ * format (a C4 concept the format has no counterpart for). Generation
+ * still succeeds; the caller decides whether to surface it.
+ */
+export interface GenerateIssue {
+  /** Format name (`"compose"`, …). */
+  readonly source: string;
+  /** Sub-classification within the format, e.g. `"external-elements-dropped"`. */
+  readonly code: string;
+  readonly message: string;
+  /** What was left out: element / boundary names, or `from -> to` relations. */
+  readonly subjects: readonly string[];
+}
+
 export interface FormatOutput {
   readonly files: readonly GeneratedFile[];
+  /** Model content the output does not represent. Absent or empty when the
+   *  output covers the whole Model. */
+  readonly issues?: readonly GenerateIssue[];
 }
 
 /** A deterministic generation failure that the CLI can expose as a
