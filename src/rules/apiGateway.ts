@@ -63,7 +63,13 @@ Rel(payment_acl, payment_api, "POST", "HTTPS via API Gateway")`,
   ],
 
   check(model, options) {
-    const gatewayPattern = options?.gatewayPattern ?? /gateway/i;
+    // A user RegExp with `g` / `y` is stateful: `test()` advances
+    // `lastIndex`, so the same technology string alternates between
+    // match and miss across relations. Rebuild without those flags.
+    const userPattern = options?.gatewayPattern;
+    const gatewayPattern = userPattern
+      ? new RegExp(userPattern.source, userPattern.flags.replaceAll(/[gy]/g, ""))
+      : /gateway/i;
     const violations: Violation[] = [];
 
     for (const element of allElements(model)) {
