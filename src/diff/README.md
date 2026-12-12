@@ -372,7 +372,14 @@ interface DiffOptions {
 `aact diff <baseline> [<current>]` accepts:
 
 - **File path** — `arch.puml` / `workspace.dsl`
-- **Git ref + path** — `main:architecture.puml`, `HEAD~3:workspace.dsl`
+- **Git ref + path** — `main:architecture.puml`, `HEAD~3:workspace.dsl`.
+  Only what the loader reads is fetched from the ref: the entry blob
+  (or the blobs of a directory source), then each include the load
+  misses, straight from the object database — no checkout, so no
+  smudge filters, eol conversion, or cost proportional to repository
+  size. Includes may climb with `../` anywhere inside the repository;
+  errors name `<ref>:<path>`, never the scratch directory. Refs
+  starting with `-` are rejected.
 - **Stdin** — `<stdin>` or `-`, content piped in
 
 Both inputs go through the standard format registry, so any format
