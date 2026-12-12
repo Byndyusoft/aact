@@ -160,11 +160,11 @@ const ordersService = model.elements["orders"];
 
 ## Примеры
 
-Запускаемые из коробки (склонируй репо, `cd examples/<name>`, `npx aact check`):
+Запускаются в клоне репозитория: `pnpm install`, затем `cd examples/<name>` и `npx aact check`. Конфиги и правила примеров импортируют `../../src`, чтобы работать на исходниках репозитория; в своём проекте поставьте `aact` и пишите `import { defineConfig } from "aact"`.
 
-- [`examples/ecommerce-structurizr/`](examples/ecommerce-structurizr/) — Structurizr-источник с `workspace.json` + `workspace.dsl`, полный цикл правил и auto-fix.
+- [`examples/ecommerce-structurizr/`](examples/ecommerce-structurizr/) — Structurizr-источник с `workspace.json` + `workspace.dsl`: архитектура, которая проходит включённые правила без нарушений (эталон «чистого» прогона).
 - [`examples/custom-rules/`](examples/custom-rules/) — PlantUML-источник + два своих правила (`bcIsolation`, `requireOwnerTag`) через `defineConfig` / `defineRule` — как писать и подключать кастомные правила.
-- [`examples/violations-demo/`](examples/violations-demo/) — мини-набор умышленных нарушений по каждому правилу — чтобы посмотреть, как выглядит вывод и какие правки предлагает `--fix`.
+- [`examples/violations-demo/`](examples/violations-demo/) — мини-набор умышленных нарушений (`acl`, `crud`, `dbPerService`) — чтобы посмотреть, как выглядит вывод и какие правки предлагает `--fix`.
 
 Тестовые сценарии (для разработчиков пакета, запускаются через `vitest`):
 

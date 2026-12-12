@@ -25,7 +25,11 @@ Kubernetes (самый богатый таргет); с Docker Compose всё р
 
 ## Пример
 
-[`examples/kubernetes-drift/`](../../examples/kubernetes-drift) — система `Shop`:
+[`examples/kubernetes-drift/`](../../examples/kubernetes-drift) — система `Shop`.
+Команды ниже запускаются из каталога примера; `aact.config.ts` в нём импортирует
+`../../src` и работает только внутри репозитория. В своём проекте импортируйте
+`defineConfig` из `"aact"` или передавайте источник позиционно
+(`npx aact check architecture.dsl`) — тогда конфиг не нужен.
 
 - `architecture.dsl` — намеренная архитектура (Structurizr DSL): ни один сервис
   не ходит в БД напрямую, всё через слой репозитория.

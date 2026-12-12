@@ -10,10 +10,15 @@ Two project-specific rules running alongside `aact`'s built-ins:
 ## Try it
 
 ```bash
-# From the example folder:
+# In a clone of this repository, after `pnpm install`:
 cd examples/custom-rules
 npx aact check
 ```
+
+The example files import from `../../src` (`../../../src` under `rules/`) so
+they run against the repository's own sources in its integration tests. When
+you copy them into your own project, install the package (`npm install -D aact`)
+and change those imports to `from "aact"`, as the snippets below do.
 
 Expected output: two violations — both from the custom rules. The config
 opts into the built-ins `acl` and `acyclic` (no violations there); built-ins
@@ -42,27 +47,37 @@ preserves the literal `name` so `defineConfig` can wire it into the typed
 `rules{}` shape for autocomplete.
 
 ```ts
-import { defineRule, type Model } from "aact";
+// rules/maxFanOut.ts
+import { allElements, defineRule, type Model, type Violation } from "aact";
 
-export interface MyOptions {
-  readonly threshold?: number;
+export interface MaxFanOutOptions {
+  /** Most outgoing relations a container may have. Default 3. */
+  readonly max?: number;
 }
 
-export const myRule = defineRule({
-  name: "myRule",
-  description: "Short, user-facing summary of the check",
+export const maxFanOutRule = defineRule({
+  name: "maxFanOut",
+  description: "A container must not call more than `max` other elements",
 
-  check(model: Model, options?: MyOptions) {
-    const threshold = options?.threshold ?? 0;
-    return Object.values(model.containers)
-      .filter(/* condition */)
-      .map((c) => ({
-        container: c.name,
-        message: "explanation of the violation",
+  check(model: Model, options?: MaxFanOutOptions): readonly Violation[] {
+    const max = options?.max ?? 3;
+    return allElements(model)
+      .filter((e) => e.kind === "Container" && e.relations.length > max)
+      .map((e) => ({
+        target: e.name,
+        targetKind: "element",
+        message: `calls ${e.relations.length} elements (max ${max})`,
       }));
   },
 });
 ```
+
+`model.elements` is a `Record` keyed by element name; `allElements(model)`
+returns the same elements as an array. Each element carries its outgoing
+`relations`. A `Violation` is `{ target, targetKind, message }`, where
+`targetKind` is `"element"` or `"boundary"`. You can omit `sourceLocation`:
+`aact check` falls back to the location of the target element or boundary, so
+the violation still prints with a clickable `file:line:col`.
 
 ### Optional `fix()`
 
@@ -83,24 +98,37 @@ rejected at startup. Prefix rule names per project (for example,
 
 ```ts
 import { defineConfig } from "aact";
-import { myRule } from "./rules/myRule";
+import { maxFanOutRule } from "./rules/maxFanOut";
 
 export default defineConfig({
   source: "./architecture.puml",
 
-  customRules: [myRule], // auto-enabled
+  customRules: [maxFanOutRule], // auto-enabled
 
   rules: {
     acl: true,
-    myRule: { threshold: 3 }, // configured exactly like built-ins
+    maxFanOut: { max: 2 }, // configured exactly like built-ins
   },
 });
+```
+
+Against this example's `architecture.puml`, `npx aact check` prints:
+
+```text
+  architecture.puml:8:5  error  maxFanOut  orders_svc: calls 3 elements (max 2)
+
+
+ ╭────────✗ check──────────╮
+ │                         │
+ │  1 violation in 1 rule  │
+ │                         │
+ ╰─────────────────────────╯
 ```
 
 `defineConfig` is generic over `customRules`. TypeScript autocompletes the
 rule's `name` as a valid key in `rules{}` and infers the option shape from
 the rule's `check` signature — typing
-`rules: { myRule: { ←tab } }` suggests `threshold`.
+`rules: { maxFanOut: { ←tab } }` suggests `max`.
 
 ## When to write a custom rule
 

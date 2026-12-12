@@ -154,11 +154,11 @@ Full API surface: [`Model`](./src/model/types.ts), [`Format`](./src/formats/type
 
 ## Examples
 
-Runnable out of the box (clone the repo, `cd examples/<name>`, `npx aact check`):
+Runnable in a clone of the repository: `pnpm install`, then `cd examples/<name>` and `npx aact check`. The example configs and rules import from `../../src` so they run against the repository sources; in your own project, install `aact` and write `import { defineConfig } from "aact"` instead.
 
-- [`examples/ecommerce-structurizr/`](examples/ecommerce-structurizr/) — Structurizr source with `workspace.json` + `workspace.dsl`, full rule cycle and auto-fix.
+- [`examples/ecommerce-structurizr/`](examples/ecommerce-structurizr/) — Structurizr source with `workspace.json` + `workspace.dsl`: an architecture that passes the enabled rules with no violations (a reference clean run).
 - [`examples/custom-rules/`](examples/custom-rules/) — PlantUML source + two project rules (`bcIsolation`, `requireOwnerTag`) via `defineConfig` / `defineRule` — how to write and wire your own rules.
-- [`examples/violations-demo/`](examples/violations-demo/) — a small set of deliberate violations across every rule, useful to see the output and the fixes `--fix` proposes.
+- [`examples/violations-demo/`](examples/violations-demo/) — a small set of deliberate violations (`acl`, `crud`, `dbPerService`), useful to see the output and the fixes `--fix` proposes.
 
 Integration test scenarios (for package developers, run via `vitest`):
 
