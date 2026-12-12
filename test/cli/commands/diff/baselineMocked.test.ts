@@ -1,4 +1,8 @@
+import { execFileSync } from "node:child_process";
 import * as realFs from "node:fs";
+import { tmpdir } from "node:os";
+
+import path from "pathe";
 
 import { DiffInputError, loadBaseline } from "../../../../src/diff/baseline";
 import { loadFormat } from "../../../../src/formats/registry";
@@ -134,5 +138,56 @@ describe("loadBaseline — format without load capability", () => {
     expect(error).toBeInstanceOf(DiffInputError);
     expect((error as DiffInputError).kind).toBe("model.parseError");
     expect((error as DiffInputError).message).toContain("loader exploded");
+  });
+});
+
+describe("loadBaseline — git ref scratch mirror contents", () => {
+  it("writes only the entry blob for a root-level source", async () => {
+    const repo = realFs.mkdtempSync(path.join(tmpdir(), "aact-git-mirror-"));
+    const git = (...args: string[]): string =>
+      // eslint-disable-next-line sonarjs/no-os-command-from-path -- the fixture builds a real repository with the git on PATH, as the code under test does.
+      execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    try {
+      git("init", "-q");
+      git("config", "user.email", "test@x");
+      git("config", "user.name", "T");
+      git("config", "commit.gpgsign", "false");
+      realFs.writeFileSync(path.join(repo, "architecture.puml"), SIMPLE_PUML);
+      realFs.mkdirSync(path.join(repo, "vendor"));
+      realFs.writeFileSync(
+        path.join(repo, "vendor", "big.bin"),
+        Buffer.alloc(4 * 1024 * 1024),
+      );
+      git("add", "-A");
+      git("commit", "-q", "-m", "init");
+
+      let seen: string[] = [];
+      mockedLoadFormat.mockResolvedValueOnce({
+        name: "plantuml",
+        load: (entry: string) => {
+          const root = path.dirname(entry);
+          seen = realFs
+            .readdirSync(root, { recursive: true })
+            .map(String)
+            .toSorted();
+          return Promise.resolve({
+            model: {
+              elements: {},
+              boundaries: {},
+              rootBoundaryNames: [],
+            } as never,
+            issues: [],
+          });
+        },
+      });
+      await loadBaseline({
+        arg: "HEAD:architecture.puml",
+        sideLabel: "baseline",
+        cwd: repo,
+      });
+      expect(seen).toEqual(["architecture.puml"]);
+    } finally {
+      realFs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 });

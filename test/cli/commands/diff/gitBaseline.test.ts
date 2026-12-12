@@ -1,11 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 
 import path from "pathe";
 
 import { computeDiff } from "../../../../src/diff";
-import { loadBaseline } from "../../../../src/diff/baseline";
+import { endOfOptions, loadBaseline } from "../../../../src/diff/baseline";
 
 // Real git repositories: a `<ref>:<path>` baseline must resolve relative
 // includes / directories against the ref's tree, never the working tree.
@@ -174,5 +180,253 @@ describe("loadBaseline — configured format defaults", () => {
       fallbackFormat: "plantuml",
     });
     expect(result.side.format).toBe("plantuml");
+  });
+});
+
+describe("loadBaseline — git ref materialises only what the load reads", () => {
+  const PEOPLE = `Person(user, "User")\n`;
+  const ENTRY = `@startuml
+!include <C4/C4_Container>
+!include ../common/people.puml
+Container(api, "API", "Go")
+Rel(user, api, "uses")
+@enduml
+`;
+
+  it("resolves a `../` include that leaves the source's directory", async () => {
+    write("docs/c4/arch.puml", ENTRY);
+    write("docs/common/people.puml", PEOPLE);
+    commitAll();
+    const result = await loadBaseline({
+      arg: "HEAD:docs/c4/arch.puml",
+      sideLabel: "baseline",
+      cwd: repo,
+    });
+    expect(Object.keys(result.model.elements).toSorted()).toEqual([
+      "api",
+      "user",
+    ]);
+  });
+
+  it("follows a nested include chain across directories", async () => {
+    write(
+      "docs/c4/arch.puml",
+      `@startuml\n!include <C4/C4_Container>\n!include ../common/people.puml\nContainer(api, "API")\n@enduml\n`,
+    );
+    write(
+      "docs/common/people.puml",
+      `!include ./deep/admins.puml\nPerson(user, "User")\n`,
+    );
+    write("docs/common/deep/admins.puml", `Person(admin, "Admin")\n`);
+    commitAll();
+    const result = await loadBaseline({
+      arg: "HEAD:docs/c4/arch.puml",
+      sideLabel: "baseline",
+      cwd: repo,
+    });
+    expect(Object.keys(result.model.elements).toSorted()).toEqual([
+      "admin",
+      "api",
+      "user",
+    ]);
+  });
+
+  it("resolves a Structurizr directory include lazily", async () => {
+    write(
+      "workspace.dsl",
+      `workspace {\n  model {\n    !include model\n  }\n}\n`,
+    );
+    write("model/a.dsl", `a = softwareSystem "A"\n`);
+    write("model/b.dsl", `b = softwareSystem "B"\n`);
+    commitAll();
+    const result = await loadBaseline({
+      arg: "HEAD:workspace.dsl",
+      sideLabel: "baseline",
+      cwd: repo,
+    });
+    expect(Object.keys(result.model.elements).toSorted()).toEqual(["a", "b"]);
+  });
+
+  it("resolves a compose include outside the source's directory", async () => {
+    write(
+      "deploy/compose.yml",
+      "include:\n  - ../shared/db.yml\nservices:\n  api:\n    image: acme/api:1\n",
+    );
+    write("shared/db.yml", "services:\n  db:\n    image: postgres:16\n");
+    commitAll();
+    const result = await loadBaseline({
+      arg: "HEAD:deploy/compose.yml",
+      sideLabel: "baseline",
+      cwd: repo,
+    });
+    expect(Object.keys(result.model.elements).toSorted()).toEqual([
+      "api",
+      "db",
+    ]);
+  });
+
+  it("names a compose include missing at the ref by its ref path", async () => {
+    write(
+      "deploy/compose.yml",
+      "include:\n  - ../shared/db.yml\nservices:\n  api:\n    image: acme/api:1\n",
+    );
+    commitAll();
+    const result = await loadBaseline({
+      arg: "HEAD:deploy/compose.yml",
+      sideLabel: "baseline",
+      cwd: repo,
+    });
+    const messages = result.issues.map((i) =>
+      "message" in i ? String(i.message) : "",
+    );
+    expect(messages.join("\n")).toContain("HEAD:shared/db.yml");
+    expect(messages.join("\n")).not.toContain(tmpdir());
+  });
+
+  it("loads a kustomize directory whose resources reach a sibling", async () => {
+    const deployment = (name: string): string =>
+      `apiVersion: apps/v1\nkind: Deployment\nmetadata: { name: ${name} }\nspec: { template: { spec: { containers: [{ image: nginx }] } } }\n`;
+    write("k8s/overlay/kustomization.yaml", "resources:\n  - ../base\n");
+    write("k8s/base/orders.yaml", deployment("orders"));
+    commitAll();
+    const result = await loadBaseline({
+      arg: "HEAD:k8s/overlay",
+      sideLabel: "baseline",
+      cwd: repo,
+    });
+    expect(Object.keys(result.model.elements)).toEqual(["orders"]);
+  });
+
+  it("reports an include missing at the ref by its ref path", async () => {
+    write("docs/c4/arch.puml", ENTRY);
+    commitAll();
+    // Present in the working tree only — must not leak into the ref read.
+    write("docs/common/people.puml", PEOPLE);
+    const error = await loadBaseline({
+      arg: "HEAD:docs/c4/arch.puml",
+      sideLabel: "baseline",
+      cwd: repo,
+    }).catch((error_: unknown) => error_);
+    expect(error).toMatchObject({
+      kind: "model.sourceNotFound",
+      context: {
+        missing: "HEAD:docs/common/people.puml",
+        includedFrom: "HEAD:docs/c4/arch.puml",
+      },
+    });
+    const { message } = error as Error;
+    expect(message).toContain("HEAD:docs/common/people.puml");
+    expect(message).not.toContain(tmpdir());
+    expect(message).not.toContain("aact-diff-");
+  });
+
+  it("rejects an include that climbs out of the repository", async () => {
+    write(
+      "arch.puml",
+      `@startuml\n!include ../outside.puml\nPerson(user, "User")\n@enduml\n`,
+    );
+    commitAll();
+    const error = await loadBaseline({
+      arg: "HEAD:arch.puml",
+      sideLabel: "baseline",
+      cwd: repo,
+    }).catch((error_: unknown) => error_);
+    expect(error).toMatchObject({ kind: "model.sourceNotFound" });
+    expect((error as Error).message).toMatch(
+      /include "\.\.\/outside\.puml" in HEAD:arch\.puml:2 points outside the repository/,
+    );
+  });
+
+  it("rewrites scratch paths in a parse error", async () => {
+    write("docs/arch.puml", `@startuml\n!include ./broken.puml\n@enduml\n`);
+    write("docs/broken.puml", `Container(api, "API"\n`);
+    commitAll();
+    const error = await loadBaseline({
+      arg: "HEAD:docs/arch.puml",
+      sideLabel: "baseline",
+      cwd: repo,
+    }).catch((error_: unknown) => error_);
+    expect(error).toMatchObject({ kind: "model.parseError" });
+    expect((error as Error).message).not.toContain("aact-diff-");
+  });
+
+  it("does not run checkout filters or touch unrelated files", async () => {
+    write("arch.puml", ARCH.replace("!include ./shared.puml\n", ""));
+    write(".gitattributes", "*.bin filter=boom\n");
+    write("vendor/big.bin", "x".repeat(1024 * 1024));
+    commitAll();
+    // A smudge filter that would leave a marker if anything checked the
+    // repository out (the 3.1.1 regression ran checkout-index --all).
+    const marker = path.join(repo, "smudged");
+    git("config", "filter.boom.smudge", `touch '${marker}'; cat`);
+    git("config", "filter.boom.required", "true");
+    const result = await loadBaseline({
+      arg: "HEAD:arch.puml",
+      sideLabel: "baseline",
+      cwd: repo,
+    });
+    expect(Object.keys(result.model.elements)).toEqual(["api"]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("rejects a ref that starts with `-`", async () => {
+    write("arch.puml", ARCH);
+    commitAll();
+    await expect(
+      loadBaseline({
+        arg: "--output=x:arch.puml",
+        sideLabel: "baseline",
+        cwd: repo,
+      }),
+    ).rejects.toMatchObject({
+      kind: "model.sourceNotFound",
+      message: expect.stringContaining('must not start with "-"') as string,
+    });
+  });
+});
+
+describe("endOfOptions", () => {
+  it.each([
+    ["git version 2.24.0", ["--end-of-options"]],
+    ["git version 2.54.0 (Apple Git-157)", ["--end-of-options"]],
+    ["git version 3.0.0", ["--end-of-options"]],
+    ["git version 2.23.4", []],
+    ["git version 1.99.0", []],
+    ["", []],
+  ])("%s → %j", (version, expected) => {
+    expect(endOfOptions(version)).toEqual(expected);
+  });
+
+  it("detects the installed git (cached)", () => {
+    expect(endOfOptions()).toEqual(endOfOptions());
+  });
+});
+
+describe("loadBaseline — formatFlag", () => {
+  it("names the caller's flag in the missing-format hint", async () => {
+    write("Archfile", ARCH);
+    commitAll();
+    await expect(
+      loadBaseline({
+        arg: "HEAD:Archfile",
+        sideLabel: "baseline",
+        cwd: repo,
+        formatFlag: "--diff-format",
+      }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("Pass --diff-format <fmt>") as string,
+    });
+  });
+
+  it("defaults to --<sideLabel>-format", async () => {
+    write("Archfile", ARCH);
+    commitAll();
+    await expect(
+      loadBaseline({ arg: "HEAD:Archfile", sideLabel: "baseline", cwd: repo }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(
+        "Pass --baseline-format <fmt>",
+      ) as string,
+    });
   });
 });
