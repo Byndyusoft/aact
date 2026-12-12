@@ -16,6 +16,7 @@ import { joinPieces, remapIncludedLocations } from "../_shared/includeMap";
 import { inferKindFromTechnology } from "../_shared/kindHeuristics";
 import { parseCsvTags } from "../_shared/tags";
 import type { LoadResult } from "../types";
+import { boundaryRelationMessage } from "./boundaryRelation";
 import { parseSource } from "./parser";
 import type {
   StructurizrComponent,
@@ -250,10 +251,8 @@ const parseLocalIncludeTarget = (line: string): string | undefined => {
  */
 const readUtf8 = async (file: string): Promise<string> => {
   const bytes = await fs.readFile(file);
-  if (
-    (bytes[0] === 0xFF && bytes[1] === 0xFE) ||
-    (bytes[0] === 0xFE && bytes[1] === 0xFF)
-  ) {
+  const head = bytes.subarray(0, 2).toString("hex");
+  if (head === "fffe" || head === "feff") {
     throw new Error(`${file}: file is UTF-16 encoded; save it as UTF-8`);
   }
   return bytes.toString("utf8");
@@ -504,12 +503,18 @@ const collectElementsWithRelations = (
 const warnBoundarySourceRelationship = (
   state: StructurizrLoadState,
   mappedName: string,
+  rel: StructurizrRelationship,
 ): void => {
   state.loaderIssues.push({
     kind: "loader-warning",
     source: "structurizr",
     code: "boundary-source-relationship-not-represented",
-    message: `Relationship from "${mappedName}" is attached to a Structurizr element that maps to a Boundary in aact; Boundary relations are not represented in v3 Model.`,
+    message: boundaryRelationMessage(
+      "source",
+      mappedName,
+      mappedName,
+      state.idToName.get(rel.destinationId) ?? rel.destinationId,
+    ),
     element: mappedName,
   });
 };
@@ -523,7 +528,12 @@ const warnBoundaryTargetRelationship = (
     kind: "loader-warning",
     source: "structurizr",
     code: "boundary-target-relationship-not-represented",
-    message: `Relationship to "${mappedTargetName}" targets a Structurizr element that maps to a Boundary in aact; Boundary relations are not represented in v3 Model.`,
+    message: boundaryRelationMessage(
+      "destination",
+      mappedTargetName,
+      sourceName,
+      mappedTargetName,
+    ),
     element: sourceName,
   });
 };
@@ -560,8 +570,11 @@ const applyRelationsForSource = (
   if (!authorRelationships || authorRelationships.length === 0) return;
   if (!sourceName) {
     const mappedName = state.idToName.get(sourceId);
-    if (mappedName !== undefined)
-      warnBoundarySourceRelationship(state, mappedName);
+    if (mappedName !== undefined) {
+      for (const rel of authorRelationships) {
+        warnBoundarySourceRelationship(state, mappedName, rel);
+      }
+    }
     return;
   }
 

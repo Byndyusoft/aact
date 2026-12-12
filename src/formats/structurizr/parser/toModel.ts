@@ -23,6 +23,7 @@ import type {
 import { buildModel } from "../../../model";
 import { inferKindFromTechnology } from "../../_shared/kindHeuristics";
 import type { LoadResult } from "../../types";
+import { boundaryRelationMessage } from "../boundaryRelation";
 import { hasExternalTag } from "../types";
 import type {
   ElementBodyNode,
@@ -91,8 +92,13 @@ export const toModel = (workspace: WorkspaceNode): LoadResult => {
     }
   }
 
+  dropBoundaryDestinations(containers, boundaries, parserIssues);
   if (impliedRelationshipsEnabled(workspace)) {
     applyImpliedRelationships(containers, boundaries);
+    // Implied edges climb to every ancestor, so most of them end at a
+    // boundary. The author never wrote those, so drop them quietly
+    // instead of reporting relations to unknown elements.
+    dropBoundaryDestinations(containers, boundaries);
   }
 
   const built = buildModel({
@@ -105,6 +111,34 @@ export const toModel = (workspace: WorkspaceNode): LoadResult => {
     model: built.model,
     issues: [...parserIssues, ...built.issues],
   };
+};
+
+/**
+ * Remove relations whose destination maps to a Boundary — see
+ * `boundaryRelationMessage`. With `issues`, each dropped relation is
+ * reported.
+ */
+const dropBoundaryDestinations = (
+  containers: Element[],
+  boundaries: readonly Boundary[],
+  issues?: ModelIssue[],
+): void => {
+  const boundaryNames = new Set(boundaries.map((b) => b.name));
+  for (const [i, c] of containers.entries()) {
+    const kept = c.relations.filter((r) => !boundaryNames.has(r.to));
+    if (kept.length === c.relations.length) continue;
+    for (const r of c.relations) {
+      if (!boundaryNames.has(r.to)) continue;
+      issues?.push({
+        kind: "loader-warning",
+        source: "structurizr",
+        code: "relationship-destination-not-represented",
+        message: boundaryRelationMessage("destination", r.to, c.name, r.to),
+        element: c.name,
+      });
+    }
+    containers[i] = { ...c, relations: kept };
+  }
 };
 
 const identifierScope = (workspace: WorkspaceNode): IdentifierScope => {
@@ -961,7 +995,14 @@ const handleRelationship = (
       kind: "loader-warning",
       source: "structurizr",
       code: "relationship-source-not-represented",
-      message: `Relationship source "${sourceName}" maps to a Boundary or unsupported element in aact; relation was ignored.`,
+      message: [...identifiers.map.values()].includes(sourceName)
+        ? boundaryRelationMessage(
+            "source",
+            sourceName,
+            sourceName,
+            destinationName,
+          )
+        : `Relationship from "${sourceName}" to "${destinationName}" was ignored: no element "${sourceName}" is declared before it. Declare the element first, or fix the identifier.`,
       element: sourceName,
     });
     return;

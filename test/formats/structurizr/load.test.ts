@@ -910,6 +910,9 @@ describe("structurizr load — boundary metadata", () => {
         source: "structurizr",
         code: "boundary-source-relationship-not-represented",
         element: "sys_a",
+        message: expect.stringContaining(
+          'Relationship "sys_a -> sys_b" was dropped',
+        ),
       }),
     );
     expect(result.issues).not.toContainEqual(
@@ -1354,6 +1357,9 @@ describe("structurizr load — boundary-target relationship", () => {
         source: "structurizr",
         code: "boundary-target-relationship-not-represented",
         element: "api",
+        message: expect.stringContaining(
+          "point it at the container or component inside",
+        ),
       }),
     );
     // The dropped relationship must NOT survive on the source element.
