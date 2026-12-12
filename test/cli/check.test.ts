@@ -806,6 +806,37 @@ describe("renderCheckText", () => {
     expect(output()).toMatch(/^::error title=acl::my_service:/m);
   });
 
+  it("adds the --fix outcome after the annotations in github-actions mode", () => {
+    const { sink, output } = captureSink();
+    renderGha(
+      buildEnvelope({
+        command: "check",
+        exitCode: 0,
+        data: {
+          mode: "fix",
+          violations: [],
+          suggestedFixes: [],
+          summary: { failed: 0, passed: 1, violations: 0 },
+          rules: [],
+          fixesApplied: {
+            count: 1,
+            remaining: 0,
+            resolved: 2,
+            introduced: 0,
+            writePath: "/abs/architecture.puml",
+            before: {
+              violations: [],
+              summary: { failed: 1, passed: 0, violations: 2 },
+            },
+          },
+        },
+        meta: { durationMs: 1, configPath: null, source: null },
+      }),
+      sink,
+    );
+    expect(stripAnsi(output())).toContain("1 fix applied");
+  });
+
   it("annotates github errors with file/line/col when sourceLocation is present", () => {
     const { sink, output } = captureSink();
     renderGha(

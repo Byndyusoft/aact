@@ -964,6 +964,10 @@ export const renderCheckText = (
 
   if (mode === "github-actions") {
     renderGithubAnnotations(data, sink);
+    // Annotations carry the violations; what --fix did or --dry-run
+    // would do has no annotation form, so it goes to the log as text.
+    if (data.mode === "fix") renderFixOutcome(data, sink);
+    else if (data.mode === "dry-run") renderDryRunPlan(data, sink);
     return;
   }
 
