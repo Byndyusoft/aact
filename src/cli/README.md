@@ -79,7 +79,7 @@ subsystem:
 | `model.*`    | `model.danglingRelation`, `model.boundaryCycle`, `model.parseError`, `model.loaderWarning`    | `validateModel` + loaders                       |
 | `config.*`   | `config.unknownRule`, `config.loadFailed`, `config.invalidSchema`, `config.invalidCustomRule` | `loadAndValidateConfig`                         |
 | `format.*`   | `format.unsupportedFix`, `format.missingWritePath`, `format.unknown`                          | Format dispatch + `--fix` capability checks     |
-| `fix.*`      | `fix.editConflict`                                                                            | `applyEdits` overlap detection                  |
+| `fix.*`      | `fix.editConflict`, `fix.skipped`, `fix.rolledBack`                                           | `applyEdits` overlap detection, `--fix` guards  |
 | `skill.*`    | `skill.unmanagedDir`, `skill.repoMismatch`                                                    | `aact skill install` safety guards              |
 | `view.*`     | `view.companionMissing`, `view.bootFailed`                                                    | `aact view` companion-package machinery         |
 | `cli.*`      | `cli.usage`                                                                                   | Missing required argument, unknown subcommand   |

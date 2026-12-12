@@ -49,6 +49,7 @@ export type DiagnosticKind =
   // Fix engine
   | "fix.editConflict"
   | "fix.skipped"
+  | "fix.rolledBack"
   // Skill installer
   | "skill.unmanagedDir"
   | "skill.repoMismatch"

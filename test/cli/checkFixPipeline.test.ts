@@ -317,3 +317,144 @@ describe("check --fix — multi-file writes are all-or-nothing", () => {
     }
   });
 });
+
+describe("check --fix — a fix that breaks the model is rolled back", () => {
+  it("restores the file and fails with fix.rolledBack on a new loader issue", async () => {
+    const text =
+      'Container(svc, "Svc")\nContainer(api, "API")\nRel(svc, api, "calls")\n';
+    const file = await source("a.puml", text);
+    const before = await readFile(file, "utf8");
+    // Rewires the relation to an element that doesn't exist: the reloaded
+    // model has a dangling relation the original didn't.
+    const dangle: RuleDefinition = {
+      name: "dangle",
+      description: "dangle",
+      check: () => [{ target: "svc", targetKind: "element", message: "x" }],
+      fix: ({ model }) => [
+        {
+          ruleId: "dangle",
+          description: "dangle",
+          edits: [
+            {
+              kind: "replace",
+              range: model.elements.svc.relations[0].sourceLocation!,
+              content: 'Rel(svc, ghost, "calls")',
+            },
+          ],
+        },
+      ],
+    };
+    await expect(
+      executeCheck(pumlConfig(file, { customRules: [dangle] }), { fix: true }),
+    ).rejects.toMatchObject({
+      kind: "fix.rolledBack",
+      message: expect.stringContaining("ghost"),
+    });
+    expect(await readFile(file, "utf8")).toBe(before);
+  });
+
+  it("keeps issues the source already had out of the verdict", async () => {
+    // The dangling relation predates the fix; the fix itself is clean.
+    const file = await source(
+      "a.puml",
+      [
+        'Container(orders, "Orders")',
+        'ContainerDb(orders_db, "Orders DB")',
+        'Rel(orders, ghost, "calls")',
+        'Rel(orders, orders_db, "reads")',
+        "",
+      ].join("\n"),
+    );
+    const result = await executeCheck(
+      pumlConfig(file, { rules: { crud: true } }),
+      { fix: true },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.data.fixesApplied?.count).toBe(1);
+  });
+});
+
+describe("check --fix — Structurizr nested relationships", () => {
+  it("acl moves a nested relationship next to the new ACL instead of dropping it", async () => {
+    const file = await source(
+      "workspace.dsl",
+      [
+        "workspace {",
+        "  model {",
+        '    s = softwareSystem "S" {',
+        '      api = container "API" {',
+        '        -> ext "calls"',
+        "      }",
+        "    }",
+        '    ext = softwareSystem "Ext" {',
+        '      tags "External"',
+        "    }",
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const result = await executeCheck(
+      { source: { type: "structurizr", path: file }, rules: { acl: true } },
+      { fix: true },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(
+      result.diagnostics?.filter((d) => d.kind === "model.loaderWarning"),
+    ).toEqual([]);
+    const text = await readFile(file, "utf8");
+    expect(text).toContain(
+      [
+        '      api = container "API" {',
+        "      }",
+        '      api_acl = container "API ACL" {',
+      ].join("\n"),
+    );
+    expect(text).toContain('      api -> api_acl "calls"\n');
+    expect(text).toContain('      api_acl -> ext "calls"\n');
+  });
+});
+
+describe("check --fix — fixesApplied.introduced counts violations", () => {
+  it("two new findings on one node count as two", async () => {
+    const file = await source("a.puml", 'Container(svc, "Svc")\n');
+    let fixed = false;
+    const twice: RuleDefinition = {
+      name: "twice",
+      description: "twice",
+      // Before the fix: one finding. After: two on the same node.
+      check: () =>
+        fixed
+          ? [
+              { target: "svc", targetKind: "element", message: "a" },
+              { target: "svc", targetKind: "element", message: "b" },
+            ]
+          : [{ target: "svc", targetKind: "element", message: "a" }],
+      fix: ({ model }) => {
+        fixed = true;
+        return [
+          {
+            ruleId: "twice",
+            description: "twice",
+            edits: [
+              {
+                kind: "replace",
+                range: model.elements.svc.sourceLocation!,
+                content: 'Container(svc, "Svc2")',
+              },
+            ],
+          },
+        ];
+      },
+    };
+    const result = await executeCheck(
+      pumlConfig(file, { customRules: [twice] }),
+      { fix: true },
+    );
+    expect(result.data.fixesApplied).toMatchObject({
+      resolved: 0,
+      introduced: 1,
+      remaining: 2,
+    });
+  });
+});

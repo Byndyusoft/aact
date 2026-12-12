@@ -9,7 +9,7 @@ import type { AactConfig } from "../../config";
 import { loadFormat } from "../../formats/registry";
 import type { FixCapability, FormatSyntax } from "../../formats/types";
 import { canFix } from "../../formats/types";
-import type { Model, SourceLocation } from "../../model";
+import type { Model, ModelIssue, SourceLocation } from "../../model";
 import { formatLocation } from "../../model";
 import type { EditConflict } from "../../rules/lib/applyEdits";
 import { applyEdits, editLocation } from "../../rules/lib/applyEdits";
@@ -97,11 +97,15 @@ export interface CheckSummary {
 export interface CheckFixesApplied {
   readonly count: number;
   readonly remaining: number;
-  /** Pre-fix violations that are gone after the fix (matched by rule + target). */
+  /**
+   * Pre-fix violations that are gone after the fix (matched by rule +
+   * target, counted per violation).
+   */
   readonly resolved: number;
   /**
    * Post-fix violations that did not exist before — what the fix itself
-   * caused. Non-zero means `--fix` traded one problem for another; a
+   * caused. Counted per violation: a node the fix leaves with two new
+   * findings of one rule counts as two. Non-zero means `--fix` traded one problem for another; a
    * plain `before − remaining` would hide it.
    */
   readonly introduced: number;
@@ -334,6 +338,7 @@ const generateFixes = (
   // One per run, shared by every rule: redirects planned by one fix are
   // visible to the next, so together they can't close a cycle.
   const plannedRelations = createPlannedRelations();
+  const plannedRemovals = createPlannedRelations();
   // Fixes that edit part of a declaration in place need the source text.
   const sources = new Map<string, string | undefined>();
   const readSource = (file: string): string | undefined => {
@@ -363,6 +368,7 @@ const generateFixes = (
             syntax,
             options,
             plannedRelations,
+            plannedRemovals,
             readSource,
           }) ?? [],
       ),
@@ -500,10 +506,37 @@ const withEol = (edit: SourceEdit, crlf: boolean): SourceEdit => {
   return { ...edit, content: edit.content.replaceAll(/\r?\n/g, "\r\n") };
 };
 
+// Identity of a loader issue across the pre- and post-fix loads. Loader
+// warnings are keyed without their message, which may quote positions the
+// fix shifted.
+const issueKey = (issue: ModelIssue): string =>
+  issue.kind === "loader-warning"
+    ? `${issue.kind}\u0000${issue.source}\u0000${issue.code}\u0000${issue.element ?? ""}`
+    : JSON.stringify(issue);
+
+/** Issues in `after` beyond those already in `before` (as a multiset). */
+const newIssues = (
+  before: readonly ModelIssue[],
+  after: readonly ModelIssue[],
+): ModelIssue[] => {
+  const budget = new Map<string, number>();
+  for (const issue of before) {
+    const key = issueKey(issue);
+    budget.set(key, (budget.get(key) ?? 0) + 1);
+  }
+  return after.filter((issue) => {
+    const key = issueKey(issue);
+    const left = budget.get(key) ?? 0;
+    budget.set(key, left - 1);
+    return left <= 0;
+  });
+};
+
 const applyFixes = async (
   config: AactConfig,
   fixes: readonly FixResult[],
   effective: readonly RuleDefinition[],
+  issuesBefore: readonly ModelIssue[],
 ): Promise<ApplyFixesResult> => {
   // Fixes всегда пишутся обратно в `source.path`. v2 `writePath`
   // dropped: JSON-source случай отрезан upstream guard'ом, остальные
@@ -592,15 +625,30 @@ const applyFixes = async (
     }
   };
   let reModel: Model;
+  let reIssues: readonly ModelIssue[];
   try {
     for (const [file, content] of written) {
       touched.push(file);
       await writeFile(file, content, "utf8");
     }
-    ({ model: reModel } = await loadModel(config));
+    ({ model: reModel, issues: reIssues } = await loadModel(config));
   } catch (error) {
     await restore();
     throw error;
+  }
+  // A fix whose result the loader only partly understands (a relationship
+  // it drops, a reference it can't resolve) silently loses architecture —
+  // the re-check would even look cleaner. Treat that as a failed fix: put
+  // every file back and stop with a tool error instead of claiming success.
+  const broken = newIssues(issuesBefore, reIssues);
+  if (broken.length > 0) {
+    await restore();
+    const details = broken.map((i) => issueToDiagnostic(i).message);
+    throw new ToolError(
+      "fix.rolledBack",
+      `--fix rolled back, no files changed: the fixed source has ${broken.length} new loader ${broken.length === 1 ? "issue" : "issues"} — ${details.join("; ")}. This is an aact bug; apply the fix by hand (see --dry-run) and report it.`,
+      { issues: String(broken.length), first: details[0] },
+    );
   }
   const reResults = runRules(reModel, config.rules, effective);
   const remainingViolations = flattenViolations(reResults, reModel);
@@ -641,11 +689,29 @@ const compareViolations = (
   before: readonly CheckViolation[],
   after: readonly CheckViolation[],
 ): { readonly resolved: number; readonly introduced: number } => {
-  const beforeKeys = new Set(before.map(violationKey));
-  const afterKeys = new Set(after.map(violationKey));
+  // Counted per violation, not per node: one node can carry several
+  // violations of the same rule (an ACL the gateway rule flags twice).
+  const count = (list: readonly CheckViolation[]): Map<string, number> => {
+    const counts = new Map<string, number>();
+    for (const v of list) {
+      const key = violationKey(v);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  };
+  const surplus = (
+    from: Map<string, number>,
+    minus: Map<string, number>,
+  ): number => {
+    let n = 0;
+    for (const [key, c] of from) n += Math.max(0, c - (minus.get(key) ?? 0));
+    return n;
+  };
+  const beforeCounts = count(before);
+  const afterCounts = count(after);
   return {
-    resolved: [...beforeKeys].filter((k) => !afterKeys.has(k)).length,
-    introduced: [...afterKeys].filter((k) => !beforeKeys.has(k)).length,
+    resolved: surplus(beforeCounts, afterCounts),
+    introduced: surplus(afterCounts, beforeCounts),
   };
 };
 
@@ -740,7 +806,7 @@ export const executeCheck = async (
   let finalViolations: readonly CheckViolation[] = violations;
   let finalSummary: CheckSummary = summary;
   if (mode === "fix" && suggestedFixes.length > 0) {
-    const result = await applyFixes(config, suggestedFixes, effective);
+    const result = await applyFixes(config, suggestedFixes, effective, issues);
     const { resolved, introduced } = compareViolations(
       violations,
       result.remainingViolations,
