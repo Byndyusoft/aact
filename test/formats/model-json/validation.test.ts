@@ -34,7 +34,7 @@ const el = (extra: Record<string, unknown> = {}) => ({
 const pos = { line: 1, col: 1, offset: 0 };
 
 describe("model-json load — shape validation", () => {
-  it.each<[string, unknown, RegExp]>([
+  it.each<[string, Record<string, unknown>, RegExp]>([
     [
       "elements as an array",
       { elements: [el()] },

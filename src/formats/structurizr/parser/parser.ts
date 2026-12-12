@@ -365,7 +365,39 @@ class StructurizrParser extends CstParser {
   private perspectivesBlock = this.RULE("perspectivesBlock", () => {
     this.CONSUME(Perspectives);
     this.CONSUME(LBrace);
-    this.MANY(() => this.SUBRULE(this.perspectiveEntry));
+    this.MANY(() =>
+      this.OR([
+        {
+          // `perspective <name> {` — the block form. `perspective` is
+          // not a keyword token (it stays a plain identifier, usable as
+          // an element id or name anywhere else); the gate recognises
+          // it here, and the brace keeps a one-line entry named
+          // "perspective" on the other alternative.
+          GATE: () =>
+            this.LA(1).tokenType === Identifier &&
+            this.LA(1).image.toLowerCase() === "perspective" &&
+            this.LA(3).tokenType === LBrace,
+          ALT: () => this.SUBRULE(this.perspectiveBlockEntry),
+        },
+        { ALT: () => this.SUBRULE(this.perspectiveEntry) },
+      ]),
+    );
+    this.CONSUME(RBrace);
+  });
+
+  /**
+   * `perspective <name> { description "…"  value "…"  url "…" }` —
+   * Structurizr DSL 6.1. Each body line is a `<key> <value>` pair; the
+   * visitor maps the known keys.
+   */
+  private perspectiveBlockEntry = this.RULE("perspectiveBlockEntry", () => {
+    this.CONSUME(Identifier, { LABEL: "keyword" });
+    this.CONSUME(Value, { LABEL: "name" });
+    this.CONSUME(LBrace);
+    this.MANY(() => {
+      this.CONSUME1(Value, { LABEL: "key" });
+      this.CONSUME2(Value, { LABEL: "value" });
+    });
     this.CONSUME(RBrace);
   });
 

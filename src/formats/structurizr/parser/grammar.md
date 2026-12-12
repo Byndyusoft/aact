@@ -96,6 +96,8 @@ fixtures (Big Bank, getting-started, multi-line, etc.).
 - `!impliedRelationships true` ancestor-edge propagation
 - multi-string `tags "a" "b" "c"` form
 - perspective without explicit value records `""`
+- block-form perspective (`perspective <name> { description / value / url }`,
+  DSL 6.1) maps like the one-line form, plus `perspective.<name>.url`
 - CustomElement (`element <name>` keyword) → Container with `["Element"]` tag
 
 ### Closed (NOTABLE — landed since the original inventory)

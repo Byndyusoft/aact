@@ -63,6 +63,7 @@ export interface StructurizrPerspective {
   name?: string;
   description: string;
   value?: string;
+  url?: string;
 }
 
 export type StructurizrPerspectives =

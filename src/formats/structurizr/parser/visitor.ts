@@ -746,13 +746,17 @@ class StructurizrCstToAst extends BaseVisitor {
     LBrace: [IToken];
     RBrace?: [IToken];
     perspectiveEntry?: CstNode[];
+    perspectiveBlockEntry?: CstNode[];
   }) {
     const keyword = ctx.Perspectives[0];
     const close = ctx.RBrace?.[0] ?? keyword;
-    const entries = (ctx.perspectiveEntry ?? []).map(
-      (e) =>
-        this.visit(e) as ReturnType<StructurizrCstToAst["perspectiveEntry"]>,
-    );
+    // Both entry forms may be mixed; keep them in source order.
+    const entries = [
+      ...(ctx.perspectiveEntry ?? []),
+      ...(ctx.perspectiveBlockEntry ?? []),
+    ]
+      .map((e) => this.visit(e) as PerspectiveEntry)
+      .toSorted((a, b) => a.range.start.offset - b.range.start.offset);
     return {
       kind: "perspectives" as const,
       entries,
@@ -778,6 +782,38 @@ class StructurizrCstToAst extends BaseVisitor {
       description: this.stringFromToken(descToken),
       value: valueToken ? this.stringFromToken(valueToken) : undefined,
       range: rangeFromTokens(nameToken, valueToken ?? descToken, this.file),
+    };
+  }
+
+  perspectiveBlockEntry(ctx: {
+    keyword: [IToken];
+    name: [IToken];
+    key?: IToken[];
+    value?: IToken[];
+    RBrace?: [IToken];
+  }): PerspectiveEntry {
+    const keyword = ctx.keyword[0];
+    const nameToken = ctx.name[0];
+    const fields = new Map<string, AstStringLiteral>();
+    for (const [i, key] of (ctx.key ?? []).entries()) {
+      const value = ctx.value?.[i];
+      if (value)
+        fields.set(key.image.toLowerCase(), this.stringFromToken(value));
+    }
+    const value = fields.get("value");
+    const url = fields.get("url");
+    return {
+      kind: "perspectiveEntry",
+      name: {
+        kind: "identifier",
+        name: this.stringFromToken(nameToken).value,
+        range: rangeFromToken(nameToken, this.file),
+      },
+      description:
+        fields.get("description") ?? this.syntheticString("", nameToken),
+      ...(value ? { value } : {}),
+      ...(url ? { url } : {}),
+      range: rangeFromTokens(keyword, ctx.RBrace?.[0] ?? nameToken, this.file),
     };
   }
 

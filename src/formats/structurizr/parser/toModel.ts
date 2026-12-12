@@ -33,6 +33,7 @@ import type {
   ElementNode,
   ModelChildNode,
   ModelNode,
+  PerspectiveEntry,
   RelationshipBodyNode,
   RelationshipNode,
   ReopenNode,
@@ -769,16 +770,7 @@ const aggregateBody = (
         break;
       }
       case "perspectives": {
-        properties = properties ?? {};
-        for (const entry of item.entries) {
-          const key = `perspective.${entry.name.name}`;
-          properties[key] = entry.description.value;
-          // Reference always exposes `Perspective.getValue()` as a
-          // string — `""` when the user omitted the third argument.
-          // Mirror that with an explicit empty-string property so
-          // downstream lookups don't see undefined.
-          properties[`${key}.value`] = entry.value?.value ?? "";
-        }
+        properties = withPerspectives(properties, item.entries);
 
         break;
       }
@@ -1231,6 +1223,27 @@ const withDroppedReason = (
     : `${message} "${ref}" was dropped because ${reason}.`;
 };
 
+/**
+ * Perspectives as properties: `perspective.<name>` (description),
+ * `perspective.<name>.value` and, from the block form,
+ * `perspective.<name>.url`. The reference always exposes
+ * `Perspective.getValue()` as a string — `""` when omitted — so the
+ * value property is always set and lookups never see undefined.
+ */
+const withPerspectives = (
+  properties: Record<string, string> | undefined,
+  entries: readonly PerspectiveEntry[],
+): Record<string, string> => {
+  const out = properties ?? {};
+  for (const entry of entries) {
+    const key = `perspective.${entry.name.name}`;
+    out[key] = entry.description.value;
+    out[`${key}.value`] = entry.value?.value ?? "";
+    if (entry.url) out[`${key}.url`] = entry.url.value;
+  }
+  return out;
+};
+
 const sourceNotRepresentedMessage = (
   sourceName: string,
   destinationName: string,
@@ -1281,12 +1294,7 @@ const aggregateRelationshipBody = (
         break;
       }
       case "perspectives": {
-        properties = properties ?? {};
-        for (const entry of item.entries) {
-          const key = `perspective.${entry.name.name}`;
-          properties[key] = entry.description.value;
-          properties[`${key}.value`] = entry.value?.value ?? "";
-        }
+        properties = withPerspectives(properties, item.entries);
         break;
       }
     }
@@ -1552,12 +1560,7 @@ const aggregateBodyStatements = (
         break;
       }
       case "perspectives": {
-        properties = properties ?? {};
-        for (const entry of item.entries) {
-          const key = `perspective.${entry.name.name}`;
-          properties[key] = entry.description.value;
-          properties[`${key}.value`] = entry.value?.value ?? "";
-        }
+        properties = withPerspectives(properties, item.entries);
         break;
       }
       case "group": {

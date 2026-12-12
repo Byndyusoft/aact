@@ -844,6 +844,14 @@ const parsePerspectivesIntoMap = (
       i++;
       continue;
     }
+    if (
+      nameTok.tokenType.name === "Identifier" &&
+      nameTok.image.toLowerCase() === "perspective" &&
+      tokens[i + 2]?.tokenType.name === "LBrace"
+    ) {
+      i = parsePerspectiveBlockIntoMap(tokens, i + 1, end, out);
+      continue;
+    }
     const descTok = tokens[i + 1];
     if (!tokenMatcher(descTok, StringLiteral)) {
       i++;
@@ -859,6 +867,35 @@ const parsePerspectivesIntoMap = (
       i += 2;
     }
   }
+};
+
+/**
+ * Block form `perspective <name> { description "…" value "…" url "…" }`
+ * (DSL 6.1), starting at the name token. Returns the index after the
+ * closing brace.
+ */
+const parsePerspectiveBlockIntoMap = (
+  tokens: readonly IToken[],
+  nameIndex: number,
+  end: number,
+  out: Record<string, string>,
+): number => {
+  const name = unwrapMaybeString(tokens[nameIndex]);
+  const fields: Record<string, string> = {};
+  let i = nameIndex + 2;
+  while (i < end && tokens[i].tokenType.name !== "RBrace") {
+    const value = tokens[i + 1] as IToken | undefined;
+    if (value && i + 1 < end && value.tokenType.name !== "RBrace") {
+      fields[tokens[i].image.toLowerCase()] = unwrapMaybeString(value);
+      i += 2;
+    } else {
+      i++;
+    }
+  }
+  out[`perspective.${name}`] = fields.description ?? "";
+  out[`perspective.${name}.value`] = fields.value ?? "";
+  if ("url" in fields) out[`perspective.${name}.url`] = fields.url;
+  return i + 1;
 };
 
 const isStringOrIdent = (token: IToken): boolean =>

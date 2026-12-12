@@ -20,6 +20,7 @@ import type {
   StructurizrCustomElement,
   StructurizrDeploymentNode,
   StructurizrPerson,
+  StructurizrPerspective,
   StructurizrPerspectives,
   StructurizrProperties,
   StructurizrRelationship,
@@ -73,7 +74,7 @@ const nameOf = (id: string, properties?: StructurizrProperties): string =>
 
 const perspectiveEntries = (
   perspectives: StructurizrPerspectives | undefined,
-): [string, { description: string; value?: string }][] => {
+): [string, StructurizrPerspective][] => {
   if (!perspectives) return [];
   if (Array.isArray(perspectives)) {
     return perspectives
@@ -85,8 +86,8 @@ const perspectiveEntries = (
 
 /**
  * Composite properties bag: user-defined + `group` + perspectives (as
- * `perspective.<name>` and `perspective.<name>.value` — the value is
- * `""` when absent, as in the DSL loader).
+ * `perspective.<name>`, `perspective.<name>.value` — `""` when absent,
+ * as in the DSL loader — and `perspective.<name>.url` when set).
  */
 const toProperties = (
   base: StructurizrProperties | undefined,
@@ -104,6 +105,7 @@ const toProperties = (
   for (const [name, p] of perspectiveEntries(perspectives)) {
     out[`perspective.${name}`] = p.description;
     out[`perspective.${name}.value`] = p.value ?? "";
+    if (p.url !== undefined) out[`perspective.${name}.url`] = p.url;
   }
   if (Object.keys(out).length === 0) return undefined;
   return Object.freeze(out);
