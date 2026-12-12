@@ -439,3 +439,87 @@ describe("aclRule — whose calls need an ACL", () => {
     expect(content).toContain('System(shop_acl, "Shop ACL", $tags="acl")');
   });
 });
+
+describe("aclRule.fix — layout of what it writes", () => {
+  it("labels the hop with the original label, keeps the macro, matches indentation", async () => {
+    const { model, source } = await loadPumlString(
+      [
+        "@startuml",
+        'System_Boundary(b, "B") {',
+        '  Container(svc, "Svc")',
+        "}",
+        'System_Ext(pay, "Pay")',
+        'Rel_R(svc, pay, "charges", "HTTPS")',
+        "@enduml",
+      ].join("\n"),
+    );
+    const fixes = aclRule.fix!({
+      model,
+      violations: aclRule.check(model),
+      syntax: plantumlSyntax,
+      options: undefined,
+      readSource: () => source,
+    });
+    const { content } = applyEdits(
+      source,
+      fixes.flatMap((f) => f.edits),
+    );
+    expect(content).toContain(
+      '  Container(svc, "Svc")\n  Container(svc_acl, "Svc ACL", $tags="acl")\n  Rel(svc, svc_acl, "charges")\n',
+    );
+    expect(content).toContain('Rel_R(svc_acl, pay, "charges", "HTTPS")');
+  });
+
+  it("names the ACL in the file's camelCase style", async () => {
+    const { model } = await loadPumlString(
+      [
+        "@startuml",
+        'Container(orderService, "Orders")',
+        'System_Ext(payGateway, "Pay")',
+        'Rel(orderService, payGateway, "charges")',
+        "@enduml",
+      ].join("\n"),
+    );
+    const fixes = aclRule.fix!({
+      model,
+      violations: aclRule.check(model),
+      syntax: plantumlSyntax,
+      options: undefined,
+    });
+    expect(fixes.flatMap((f) => f.edits)[0]).toMatchObject({
+      content: expect.stringContaining("orderServiceAcl"),
+    });
+  });
+
+  it("adds nothing when no external relation has a source location", () => {
+    const model = makeModel({
+      elements: [
+        { name: "svc", relations: [{ to: "ext" }] },
+        { name: "ext", kind: "System", external: true },
+      ],
+    });
+    const withLoc = {
+      ...model,
+      elements: {
+        ...model.elements,
+        svc: {
+          ...model.elements.svc,
+          sourceLocation: {
+            file: "f",
+            start: { line: 1, col: 1, offset: 0 },
+            end: { line: 1, col: 2, offset: 1 },
+          },
+          relations: [{ to: "ext", tags: [] }],
+        },
+      },
+    };
+    expect(
+      aclRule.fix!({
+        model: withLoc,
+        violations: aclRule.check(withLoc),
+        syntax: plantumlSyntax,
+        options: undefined,
+      }),
+    ).toEqual([]);
+  });
+});

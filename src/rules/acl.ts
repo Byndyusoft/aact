@@ -1,7 +1,8 @@
 import consola from "consola";
 
-import type { Element } from "../model";
+import type { Element, Relation, SourceLocation } from "../model";
 import { allElements, getElement, targetOf } from "../model";
+import { insertLinesAfter, isWithin, replaceRelation } from "./lib/fixText";
 import {
   DEFAULT_ACL_NAME_PATTERNS,
   matchesAnyName,
@@ -67,7 +68,7 @@ export const aclRule: RuleDefinition<AclOptions> = {
   description:
     "Containers calling external systems must be tagged as ACL (Anti-corruption Layer)",
   rationale:
-    "An external system has its own model — vocabulary, error codes, serialisation, evolution cadence — that you don't control. When a domain service talks to it directly, that external model leaks: a schema change upstream forces ripple edits across every consumer. An Anti-corruption Layer is a translation boundary: one adapter container per external system, owning protocol/parsing concerns, exposing a domain-friendly API inward. The rest of the architecture stays oblivious of the foreign shape.",
+    "An external system has its own model — vocabulary, error codes, serialisation, evolution cadence — that you don't control. When a domain service talks to it directly, that external model leaks: a schema change upstream forces ripple edits across every consumer. An Anti-corruption Layer is a translation boundary: one adapter container per external system, owning protocol/parsing concerns, exposing a domain-friendly API inward. The rest of the architecture stays oblivious of the foreign shape. Note for `--fix`: the ACL the auto-fix adds keeps the original technology on its edge to the external system, so with `apiGateway` enabled (as `aact init` configures) that new ACL is reported by `apiGateway` next — route it through your gateway by hand.",
   examples: [
     {
       label: "bad",
@@ -150,10 +151,41 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
         continue;
       }
 
-      // Insert the new ACL container + its hop edge right after the
-      // offending element. Both new lines ship in one atomic block so
-      // we don't manufacture a second anchor for "after the new
-      // container" — that one wouldn't exist in the source yet.
+      // A relationship nested in the element's own block (Structurizr
+      // `api = container { -> ext }`) can't just be re-sourced in place:
+      // the ACL is declared after that block, and a relationship from an
+      // element not declared yet is dropped by the loader. Those move out,
+      // next to the new ACL; the rest are re-sourced where they are.
+      const elementLoc = element.sourceLocation;
+      const located = externalRels.filter(
+        (r): r is typeof r & { sourceLocation: SourceLocation } =>
+          r.sourceLocation !== undefined,
+      );
+      // Nothing to re-source: adding an unused ACL wouldn't fix anything.
+      if (located.length === 0) continue;
+      const nested = located.filter((r) =>
+        isWithin(r.sourceLocation, elementLoc),
+      );
+      const inPlace = located.filter((r) => !nested.includes(r));
+      const relOpts = (rel: Relation) => ({
+        description: rel.description,
+        technology: rel.technology,
+        tags: rel.tags,
+      });
+
+      // The hop element → ACL carries what the element was asking the
+      // external system for; the protocol stays on ACL → external.
+      const labels = [
+        ...new Set(
+          externalRels
+            .map((r) => r.description)
+            .filter((d) => d !== undefined && d !== ""),
+        ),
+      ];
+
+      // The new ACL container, its hop edge and any moved relationships go
+      // in as one block right after the offending element — a second anchor
+      // "after the new container" wouldn't exist in the source yet.
       const newDecls = [
         syntax.containerDecl({
           name: aclName,
@@ -164,33 +196,33 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
           tags: [tag],
           relations: [],
         }),
-        syntax.relationDecl(element.name, aclName),
-      ].join("\n");
-
-      const edits: SourceEdit[] = [
-        {
-          kind: "insert-after",
-          anchor: element.sourceLocation,
-          content: `\n${newDecls}`,
-        },
-        ...externalRels.flatMap((rel): SourceEdit[] =>
-          rel.sourceLocation
-            ? [
-                {
-                  kind: "replace",
-                  range: rel.sourceLocation,
-                  content: syntax.relationDecl(aclName, rel.to, {
-                    description: rel.description,
-                    technology: rel.technology,
-                    tags: rel.tags,
-                  }),
-                },
-              ]
-            : [],
+        syntax.relationDecl(
+          element.name,
+          aclName,
+          labels.length > 0 ? { description: labels.join("; ") } : undefined,
+        ),
+        ...nested.map((rel) =>
+          syntax.relationDecl(aclName, rel.to, relOpts(rel)),
         ),
       ];
 
-      if (edits.length === 0) continue;
+      const edits: SourceEdit[] = [
+        insertLinesAfter(elementLoc, newDecls, ctx.readSource),
+        ...nested.map(
+          (rel): SourceEdit => ({ kind: "remove", range: rel.sourceLocation }),
+        ),
+        ...inPlace.map((rel) =>
+          replaceRelation(
+            rel,
+            element.name,
+            aclName,
+            rel.to,
+            relOpts(rel),
+            syntax,
+            ctx.readSource,
+          ),
+        ),
+      ];
 
       results.push({
         ruleId: "acl",
