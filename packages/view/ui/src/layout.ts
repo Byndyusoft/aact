@@ -94,6 +94,10 @@ export const elementTypeLine = (
   return `${base}${tech}${e.external ? ", external" : ""}`;
 };
 
+/** A type line with the technology dropped: `Container, external`. */
+export const withoutTechnology = (typeLine: string): string =>
+  typeLine.replace(/: [^,]*/, "");
+
 export const boundaryTypeLine = (kind: BoundaryKind): string =>
   KIND_NAME[kind] ?? kind;
 

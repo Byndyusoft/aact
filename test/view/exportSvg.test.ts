@@ -171,6 +171,37 @@ describe("aact view export — SVG", () => {
     expect(svg).not.toContain("hidden");
   });
 
+  it("draws status badges as pills with a count or a glyph", () => {
+    const at = (id: string, data: Record<string, unknown>) => ({
+      id,
+      type: "element",
+      position: { x: 0, y: 0 },
+      width: 224,
+      height: 136,
+      data: { label: id, identity: "container", shape: "box", ...data },
+    });
+    const { svg } = exportSvg(
+      [
+        at("e:a", {
+          badge: { tone: "err", text: "12", title: "12 errors" },
+        }),
+        at("e:b", {
+          shape: "person",
+          badge: { tone: "neutral", icon: "minus", title: "Removed" },
+        }),
+        at("e:c", { badge: { tone: "add", icon: "logo", title: "Odd" } }),
+      ],
+      [],
+      palette,
+    );
+    expect(svg).toContain("<title>12 errors</title>");
+    expect(svg).toContain(">12</text>");
+    expect(svg).toContain(">\u2212</text>");
+    expect(svg).toContain('fill="#cc0000"');
+    // Unknown icon: an empty pill rather than a broken glyph.
+    expect(svg).toContain("<title>Odd</title>");
+  });
+
   it("exports an empty canvas as a padded blank image", () => {
     const { width, height, svg } = exportSvg([], [], palette);
     expect([width, height]).toEqual([64, 64]);

@@ -145,6 +145,25 @@ button {
 .c4-removed .name {
   text-decoration: line-through;
 }
+/* Second hop of a focus: keeps its outline, loses its tint. */
+.c4-near {
+  --fill: var(--panel);
+}
+.c4-near.c4-person {
+  --stroke: color-mix(in oklab, var(--person-stroke) 60%, var(--dim));
+}
+.c4-near.c4-system {
+  --stroke: color-mix(in oklab, var(--system-stroke) 60%, var(--dim));
+}
+.c4-near.c4-container {
+  --stroke: color-mix(in oklab, var(--container-stroke) 60%, var(--dim));
+}
+.c4-near.c4-component {
+  --stroke: color-mix(in oklab, var(--component-stroke) 60%, var(--dim));
+}
+.c4-near.c4-external {
+  --stroke: color-mix(in oklab, var(--external-stroke) 60%, var(--dim));
+}
 /* Out of focus: same shape, quiet colour (never opacity). */
 .c4-dim {
   --stroke: var(--strong);

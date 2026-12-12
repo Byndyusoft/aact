@@ -67,8 +67,12 @@ counts on the canvas, loader warnings, dependency cycles and fan-in /
 fan-out. With `--diff` it shows **Changes** instead.
 
 Click an element, boundary or relationship to inspect it: source
-location (opens your editor), relationships, issues. ⌘K finds any
-element; the download button exports the view as SVG or PNG.
+location (opens your editor), relationships, issues, and what is one and
+two relationships away. H steps the focus through 1 hop, 2 hops and off.
+⌘K finds any element, boundary or relationship (⇧↵ opens it isolated);
+the download button exports the view as SVG or PNG. View options hide
+descriptions, technology or the legend; zoomed far out, descriptions
+and relationship labels drop away on their own.
 
 The full visual + interaction spec lives in [`DESIGN.md`](./DESIGN.md).
 
@@ -122,9 +126,6 @@ These are flagged but not built:
   V > 500. Canonical fix: ship `elkjs/lib/elk-worker.min.js` as a
   static asset via Vite `?url` + `new ELK({ workerUrl })` so ELK
   spawns its own sub-worker out of the main thread.
-- **Search / filter by name.**
-- **Focus mode** — pick a node, dim all non-1-hop-neighbours.
-- **Export to SVG / PNG.**
 
 ## License
 

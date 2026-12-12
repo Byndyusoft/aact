@@ -13,12 +13,15 @@
   import {
     decorateEdges,
     decorateNodes,
+    hopDistances,
     issueCountsByNode,
+    locationKey,
     legendRows,
     relationKey,
     viewCounts,
     viewTitle,
     type EdgeFilter,
+    type FocusDepth,
     type ViewMode,
   } from "./decorate.ts";
   import {
@@ -29,6 +32,7 @@
     layoutDrill,
     layoutFlat,
     layoutNested,
+    withoutTechnology,
     type EdgeData,
     type RelationRef,
   } from "./layout.ts";
@@ -87,6 +91,10 @@
   let edgeFilter = $state<EdgeFilter>(store.get("edge-filter") === "cross-boundary" ? "cross-boundary" : "all");
   let layerOn = $state<boolean>(store.get("analyze") === "on");
   let legendOpen = $state<boolean>(store.get("legend") !== "closed");
+  let showDesc = $state<boolean>(store.get("show-desc") !== "off");
+  let showTech = $state<boolean>(store.get("show-tech") !== "off");
+  /** Canvas zoom, for the level of detail (see `farOut`). */
+  let zoom = $state(1);
   let themePref = $state<ThemePref>(initialTheme);
   let systemDark = $state<boolean>(
     typeof matchMedia !== "undefined" && matchMedia("(prefers-color-scheme: dark)").matches,
@@ -100,7 +108,17 @@
     | { kind: "edge"; id: string }
     | null
   >(null);
-  let focus = $state(false);
+  /** Issues layer: dim everything outside the smallest cycle. */
+  let cycleFocus = $state(false);
+  /** Focus depth around the selected node: 0 off, 1 or 2 hops. */
+  let focus = $state<FocusDepth>(0);
+  let lastFocus: 1 | 2 = 1;
+  const setFocus = (depth: FocusDepth): void => {
+    if (depth) lastFocus = depth;
+    focus = depth;
+  };
+  /** H: off → 1 hop → 2 hops → off. */
+  const stepFocus = (): void => setFocus(focus === 0 ? 1 : focus === 1 ? 2 : 0);
   let searchOpen = $state(false);
   /** Node to bring into view once it is on the canvas. */
   let pendingFocus: string | null = null;
@@ -291,7 +309,7 @@
   };
   const clearSelection = (): void => {
     selected = null;
-    focus = false;
+    focus = 0;
   };
 
   const actions: ViewActions = {
@@ -363,6 +381,11 @@
     if (envelope) expanded = new Set(Object.keys(envelope.data.model.boundaries));
   };
 
+  const setShow = (what: "desc" | "tech", on: boolean): void => {
+    if (what === "desc") showDesc = on;
+    else showTech = on;
+    store.set(`show-${what}`, on ? "on" : "off");
+  };
   const setEdgeStyle = (next: EdgeStyle): void => {
     edgeStyle = next;
     store.set("edge-style", next);
@@ -373,6 +396,7 @@
   };
   const setLayer = (next: boolean): void => {
     layerOn = next;
+    if (!next) cycleFocus = false;
     store.set("analyze", next ? "on" : "off");
   };
   const toggleLegend = (): void => {
@@ -416,6 +440,11 @@
         case "A":
           setLayer(!layerOn);
           return true;
+        case "h":
+        case "H":
+          if (!selectedNodeId) return false;
+          stepFocus();
+          return true;
         case "?":
           togglePopover("help");
           return true;
@@ -440,9 +469,14 @@
   };
 
   /** Search pick: bring the hit onto the canvas, select it, zoom to it. */
-  const pickSearchHit = (hit: SearchHit): void => {
+  const pickSearchHit = (picked: SearchHit, isolate: boolean): void => {
     searchOpen = false;
     if (!model) return;
+    // A relationship opens at its source element.
+    const hit =
+      picked.kind === "relation"
+        ? { kind: "element" as const, name: picked.from }
+        : picked;
     const id = (hit.kind === "element" ? "e:" : "b:") + hit.name;
     // Boundaries that must be open for the hit to be drawn.
     const parentName = parentOf.get(hit.name)?.name ?? null;
@@ -463,6 +497,7 @@
       relayout = true;
     }
     selected = { kind: hit.kind, name: hit.name };
+    setFocus(isolate ? 1 : 0);
     if (relayout || !nodes.some((n) => n.id === id)) pendingFocus = id;
     else requestFocus(id);
   };
@@ -577,6 +612,17 @@
         : null,
   );
 
+  /** Labels of what is one and two relationships from the selection. */
+  const hood = $derived.by<{ one: string[]; two: string[] }>(() => {
+    if (!selectedNodeId) return { one: [], two: [] };
+    const dist = hopDistances(edges, selectedNodeId, 2);
+    const label = (id: string): string =>
+      String((nodes.find((n) => n.id === id)?.data as { label?: string } | undefined)?.label ?? id.slice(2));
+    const at = (d: number): string[] =>
+      [...dist].filter(([, v]) => v === d).map(([id]) => label(id)).sort((a, b) => a.localeCompare(b));
+    return { one: at(1), two: at(2) };
+  });
+
   const parentOf = $derived.by<Map<string, Boundary>>(() => {
     const out = new Map<string, Boundary>();
     for (const b of Object.values(model?.boundaries ?? {})) {
@@ -681,6 +727,27 @@
         )
       : new Map(),
   );
+  /** Where violations point; relationships there are drawn red. */
+  const violationSpots = $derived.by<Set<string>>(() => {
+    const out = new Set<string>();
+    if (!layerOn || diffMode) return out;
+    for (const i of allIssues) {
+      if (i.severity !== "error") continue;
+      if (i.location) out.add(locationKey(i.location));
+      for (const r of i.related ?? []) out.add(locationKey(r.sourceLocation));
+    }
+    return out;
+  });
+  /** The smallest cycle as hops, each with the relationship that makes it. */
+  const cyclePath = $derived.by(() => {
+    const names = analysis?.cycles.smallest ?? [];
+    return names.map((from, i) => {
+      const to = names[(i + 1) % names.length]!;
+      const rel = model?.elements[from]?.relations.find((r) => r.to === to);
+      return { from, to, rel };
+    });
+  });
+  const violatedRules = $derived(new Set(allIssues.filter((i) => i.severity === "error" && i.target).map((i) => i.code)).size);
   const decorationState = $derived({
     selectedNodeId,
     selectedEdgeId: selected?.kind === "edge" ? selected.id : null,
@@ -688,21 +755,52 @@
     focus,
     edgeFilter,
     cycleMembers,
+    cycleFocus: cycleFocus && layerOn && !diffMode && cycleMembers.size > 0,
+    violationSpots,
     issueCounts,
     elementDiff: diffMaps.element,
     boundaryDiff: diffMaps.boundary,
     relationDiff: diffMaps.relation,
   });
-  const decoratedNodes = $derived<Node[]>(decorateNodes(nodes, edges, decorationState));
+  const decoratedNodes = $derived.by<Node[]>(() => {
+    const out = decorateNodes(nodes, edges, decorationState);
+    if (showDesc && showTech) return out;
+    return out.map((n) => {
+      const d = n.data as { description?: string; typeLine?: string };
+      return {
+        ...n,
+        data: {
+          ...n.data,
+          description: showDesc ? d.description : undefined,
+          typeLine: showTech || !d.typeLine ? d.typeLine : withoutTechnology(d.typeLine),
+        },
+      };
+    });
+  });
   const decoratedEdges = $derived<Edge[]>(
-    decorateEdges(edges, decorationState).map((e) => ({
-      ...e,
-      data: { ...e.data, curved: edgeStyle === "curved" },
-    })),
+    decorateEdges(edges, decorationState).map((e) => {
+      const lines = (e.data as { lines?: readonly string[] } | undefined)?.lines ?? [];
+      const isTech = (l: string): boolean => l.startsWith("[");
+      return {
+        ...e,
+        data: {
+          ...e.data,
+          curved: edgeStyle === "curved",
+          lines: lines.filter((l) => (isTech(l) ? showTech : showDesc)),
+        },
+      };
+    }),
   );
+  /** Zoomed far out, descriptions and edge labels are unreadable
+   *  anyway: drop them so the structure reads (level of detail). */
+  const farOut = $derived(zoom < 0.55);
 
   const title = $derived(viewTitle(mode, breadcrumb, model));
-  const counts = $derived(viewCounts(nodes, edges));
+  const counts = $derived.by(() => {
+    const scope = mode === "drill" ? scopeName(breadcrumb) : null;
+    const b = scope ? model?.boundaries[scope] : undefined;
+    return viewCounts(nodes, edges, b ? { name: b.name, kind: b.kind } : undefined);
+  });
   const legend = $derived(legendRows(decoratedNodes, decoratedEdges));
 
   const issueCount = $derived(
@@ -842,6 +940,7 @@
     ["F", "Fit view"],
     ["+ −", "Zoom in, out"],
     ["Backspace", "Up one level"],
+    ["H", "Focus: 1 hop, 2 hops, off"],
     ["Esc", "Clear selection"],
     ["?", "This list"],
   ];
@@ -967,6 +1066,12 @@
                 <label class="pop-row"><input type="radio" name="edge-style" checked={edgeStyle === key} onchange={() => setEdgeStyle(key as EdgeStyle)} />{text}</label>
               {/each}
             </div>
+            <div class="pop-group" role="group" aria-label="Show">
+              <div class="pop-title">Show</div>
+              <label class="pop-row"><input type="checkbox" checked={showDesc} onchange={(e) => setShow("desc", e.currentTarget.checked)} />Descriptions</label>
+              <label class="pop-row"><input type="checkbox" checked={showTech} onchange={(e) => setShow("tech", e.currentTarget.checked)} />Technology</label>
+              <label class="pop-row"><input type="checkbox" checked={legendOpen} onchange={toggleLegend} />Legend</label>
+            </div>
             <div class="pop-group" role="radiogroup" aria-label="Relationships shown">
               <div class="pop-title">Emphasis</div>
               {#each [["all", "All relationships"], ["cross-boundary", "Cross-boundary only"]] as [key, text] (key)}
@@ -1010,7 +1115,7 @@
   {/if}
 
   <main class:with-inspector={inspectorOpen}>
-    <div class="canvas" class:stale={Boolean(loadError)}>
+    <div class="canvas" class:stale={Boolean(loadError)} class:far-out={farOut}>
       <SvelteFlowProvider>
         <SvelteFlow
           nodes={decoratedNodes}
@@ -1033,7 +1138,7 @@
           proOptions={{ hideAttribution: true }}
         >
           <ZoomBar {fitKey} padding={fitPadding} />
-          <CanvasBridge target={focusTarget} padding={fitPadding} />
+          <CanvasBridge target={focusTarget} padding={fitPadding} onzoom={(z) => (zoom = z)} />
         </SvelteFlow>
       </SvelteFlowProvider>
 
@@ -1096,7 +1201,7 @@
           {@const parent = parentOf.get(el.name)}
           {@const issues = issuesFor("element", el.name)}
           {#snippet elementActions()}
-            {@render iconButton("focus", focus ? "Show everything" : "Focus on neighbours", () => (focus = !focus), { active: focus, pressed: focus })}
+            {@render iconButton("focus", focus ? "Show everything" : "Focus on neighbours", () => setFocus(focus ? 0 : lastFocus), { active: focus > 0, pressed: focus > 0 })}
             {#if el.sourceLocation}
               <a class="icon-btn" href={sourceUrl(el.sourceLocation)} title="Open in editor" aria-label="Open in editor"><Icon name="ext" /></a>
             {/if}
@@ -1121,6 +1226,22 @@
               <dd>{value}</dd>
             {/each}
           </dl>
+          {#if hood.one.length}
+            <div class="h3-row">
+              <h3>Neighbourhood</h3>
+              <div class="seg" role="radiogroup" aria-label="Neighbourhood depth">
+                {#each [[1, "hop1", "Highlight 1 hop (H)"], [2, "hop2", "Highlight 2 hops (H)"]] as const as [depth, icon, label] (depth)}
+                  <button type="button" role="radio" aria-checked={focus === depth} title={label} aria-label={label} onclick={() => setFocus(focus === depth ? 0 : depth)}><Icon name={icon} /></button>
+                {/each}
+              </div>
+            </div>
+            <div class="hop-label">1 hop · {hood.one.length}</div>
+            <p class="hop-names">{hood.one.join(", ")}</p>
+            {#if hood.two.length}
+              <div class="hop-label">2 hops · {hood.two.length}</div>
+              <p class="hop-names quiet">{hood.two.join(", ")}</p>
+            {/if}
+          {/if}
           {#if outgoing.length}
             <h3>Outgoing <span class="n">{outgoing.length}</span></h3>
             {@render relationList(outgoing)}
@@ -1233,7 +1354,7 @@
           {@const warnings = allIssues.filter((i) => i.severity === "warning")}
           {@render inspectorHead("Layer", "Issues")}
           <p class="summary">
-            {plural(errorCount, "error", "errors")}, {plural(warningCount, "warning", "warnings")}.
+            {plural(errorCount, "error", "errors")}{#if rulesRun}{" "}from {violatedRules} of {plural(rulesRun, "rule", "rules")}{/if}, {plural(warningCount, "warning", "warnings")}.
             {analysis.cycles.count ? `${plural(analysis.cycles.count, "dependency cycle", "dependency cycles")}.` : "No cycles."}
           </p>
           {#if rulesRun === 0}
@@ -1243,13 +1364,30 @@
             <h3><span class="mono">{ruleId}</span> <span class="n">{items.length}</span></h3>
             {@render issueList(items, true)}
           {/each}
-          {#if analysis.cycles.smallest}
-            <h3>Smallest cycle <span class="n">{analysis.cycles.smallest.length}</span></h3>
-            <ol class="cycle">
-              {#each analysis.cycles.smallest as name, i (i)}
-                <li><button type="button" class="link-btn" onclick={() => selectElement(name)}>{labelOf(name)}</button></li>
+          {#if cyclePath.length}
+            <div class="h3-row">
+              <h3>Dependency cycle <span class="n">{cyclePath.length}</span></h3>
+              {@render iconButton("focus", cycleFocus ? "Show everything" : "Show only the cycle", () => (cycleFocus = !cycleFocus), { active: cycleFocus, pressed: cycleFocus })}
+            </div>
+            <p class="cycle-chain">{[...cyclePath.map((h) => labelOf(h.from)), labelOf(cyclePath[0]!.from)].join(" → ")}</p>
+            <ul class="rows">
+              {#each cyclePath as hop, i (i)}
+                <li class="issue">
+                  <span class="issue-icon"><Icon name="cycle" /></span>
+                  <span>
+                    <span class="row-name">
+                      <button type="button" class="link-btn" onclick={() => selectElement(hop.from)}>{labelOf(hop.from)}</button>
+                      →
+                      <button type="button" class="link-btn" onclick={() => selectElement(hop.to)}>{labelOf(hop.to)}</button>
+                    </span>
+                    {#if hop.rel?.description || hop.rel?.technology}
+                      <span class="issue-text">{hop.rel.description ?? ""}{hop.rel.technology ? ` [${hop.rel.technology}]` : ""}</span>
+                    {/if}
+                    {#if hop.rel?.sourceLocation}<span class="row-sub">{@render sourceLink(hop.rel.sourceLocation)}</span>{/if}
+                  </span>
+                </li>
               {/each}
-            </ol>
+            </ul>
           {/if}
           {#if warnings.length}
             <h3>Model warnings <span class="n">{warnings.length}</span></h3>
@@ -1473,6 +1611,60 @@
     border-radius: var(--r-node);
     box-shadow: var(--shadow-pop);
   }
+  .h3-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin: 24px 0 0;
+  }
+  .h3-row h3 {
+    margin: 0;
+  }
+  .seg {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 6px;
+    background: var(--hover);
+  }
+  .seg button {
+    all: unset;
+    box-sizing: border-box;
+    width: 32px;
+    height: 24px;
+    display: inline-grid;
+    place-items: center;
+    border-radius: var(--r-ctrl);
+    color: var(--text2);
+  }
+  .seg button:hover {
+    color: var(--text);
+  }
+  .seg button[aria-checked="true"] {
+    background: var(--panel);
+    color: var(--text);
+    box-shadow: 0 0 0 1px var(--line);
+  }
+  .seg button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .hop-label {
+    margin: 8px 0 4px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .hop-names {
+    margin: 0;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--text);
+  }
+  .hop-names.quiet {
+    color: var(--text2);
+  }
   .pop-group + .pop-group {
     margin-top: 8px;
     padding-top: 8px;
@@ -1561,6 +1753,10 @@
   }
   main.with-inspector {
     grid-template-columns: 1fr 320px;
+  }
+  .canvas.far-out :global(.desc),
+  .canvas.far-out :global(.c4-edge-label) {
+    display: none;
   }
   .canvas {
     position: relative;
@@ -1855,10 +2051,11 @@
   .change-icon.tone-removed {
     color: var(--text2);
   }
-  .cycle {
-    margin: 0;
-    padding-left: 20px;
-    color: var(--muted);
+  .cycle-chain {
+    margin: 0 0 4px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--text2);
   }
   .metrics {
     display: grid;

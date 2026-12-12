@@ -76,6 +76,7 @@
 <div
   class="node c4-{data.identity} {ring ? `ring-${ring}` : ''}"
   class:c4-dim={data.dim}
+  class:c4-near={data.near}
   class:c4-removed={data.removed}
   class:framed={data.shape === "box"}
   class:ringed={Boolean(ring)}

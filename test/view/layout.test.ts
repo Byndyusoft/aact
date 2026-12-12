@@ -15,6 +15,7 @@ import {
   layoutScope,
   pickByAspect,
   sliceModel,
+  withoutTechnology,
 } from "../../packages/view/ui/src/layout";
 import type {
   Boundary,
@@ -118,6 +119,13 @@ describe("aact view layout — C4 notation helpers", () => {
     expect(
       elementTypeLine(el("q", "ComponentQueue", [], { technology: "Kafka" })),
     ).toBe("Component: Kafka");
+  });
+
+  it("drops the technology from a type line on request", () => {
+    expect(withoutTechnology("Container: PostgreSQL, external")).toBe(
+      "Container, external",
+    );
+    expect(withoutTechnology("Software System")).toBe("Software System");
   });
 
   it("maps kinds to identity colour and shape", () => {

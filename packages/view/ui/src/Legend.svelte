@@ -37,6 +37,10 @@
         {:else if row.key.startsWith("ring-")}
           <rect class="inner" x="5" y="4" width="14" height="8" rx="2" />
           <rect class="ring tone-{row.key.slice(5)}" x="2" y="1" width="20" height="14" rx="4" />
+        {:else if row.key === "focus-near"}
+          <rect class="shape c4-container c4-near" x="2" y="2" width="20" height="12" rx="3" />
+        {:else if row.key === "focus-far"}
+          <rect class="shape c4-dim" x="2" y="2" width="20" height="12" rx="3" />
         {:else if row.key === "removed"}
           <rect class="inner removed" x="2" y="2" width="20" height="12" rx="3" />
         {:else}

@@ -2,7 +2,12 @@ import type { Edge, Node } from "@xyflow/svelte";
 
 import type { IconName } from "./icons.ts";
 import type { EdgeData, Identity } from "./layout.ts";
-import type { BoundaryKind, ChangeAction, Model } from "./types.ts";
+import type {
+  BoundaryKind,
+  ChangeAction,
+  Model,
+  SourceLocation,
+} from "./types.ts";
 
 /**
  * Pure view-state → canvas decoration. App.svelte owns the state;
@@ -24,6 +29,8 @@ export interface NodeBadge {
 
 export interface NodeDecoration {
   dim?: boolean;
+  /** Two relationships from the focused node: outlined, unfilled. */
+  near?: boolean;
   selected?: boolean;
   ring?: RingTone | null;
   ringDashed?: boolean;
@@ -45,16 +52,25 @@ export type EdgeTone =
 
 export type EdgeFilter = "all" | "cross-boundary";
 
+export type FocusDepth = 0 | 1 | 2;
+
 export interface DecorationState {
   /** `e:<name>` / `b:<name>` of the selected node, if any. */
   readonly selectedNodeId: string | null;
   readonly selectedEdgeId: string | null;
   readonly hoveredNodeId: string | null;
-  /** Quieten everything outside the selection's 1-hop neighbourhood. */
-  readonly focus: boolean;
+  /** Focus depth around the selection: 0 off, 1 or 2 relationships.
+   *  Within 1 hop stays as is, the 2nd hop is outlined, anything
+   *  further is dimmed. */
+  readonly focus: FocusDepth;
   readonly edgeFilter: EdgeFilter;
   /** Element names in the smallest cycle (Issues layer on). */
   readonly cycleMembers: ReadonlySet<string>;
+  /** Show only the cycle: everything outside it is dimmed. */
+  readonly cycleFocus: boolean;
+  /** `locationKey`s that rule violations point at (Issues layer on);
+   *  an edge whose relationship sits there is drawn as violating. */
+  readonly violationSpots: ReadonlySet<string>;
   /** Issue counts per visible node id (Issues layer on) — see
    *  `issueCountsByNode`. */
   readonly issueCounts: ReadonlyMap<string, IssueCount>;
@@ -166,18 +182,48 @@ const DIFF_RING: Readonly<
   },
 };
 
-/** Ids of the node plus every node one relationship away. */
-export const neighbourhood = (
+/**
+ * Relationship distance from `nodeId` to every node within `max`
+ * hops, edges taken in both directions. The node itself is 0.
+ */
+export const hopDistances = (
   edges: readonly Pick<Edge, "source" | "target">[],
   nodeId: string,
-): Set<string> => {
-  const out = new Set([nodeId]);
+  max: number,
+): Map<string, number> => {
+  const adj = new Map<string, string[]>();
+  const link = (a: string, b: string): void => {
+    const list = adj.get(a);
+    if (list) list.push(b);
+    else adj.set(a, [b]);
+  };
   for (const e of edges) {
-    if (e.source === nodeId) out.add(e.target);
-    if (e.target === nodeId) out.add(e.source);
+    link(e.source, e.target);
+    link(e.target, e.source);
   }
-  return out;
+  const dist = new Map([[nodeId, 0]]);
+  let frontier = [nodeId];
+  for (let d = 1; d <= max && frontier.length; d++) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      for (const n of adj.get(id) ?? []) {
+        if (dist.has(n)) continue;
+        dist.set(n, d);
+        next.push(n);
+      }
+    }
+    frontier = next;
+  }
+  return dist;
 };
+
+const focusDistances = (
+  edges: readonly Edge[],
+  s: DecorationState,
+): Map<string, number> | null =>
+  s.focus && s.selectedNodeId
+    ? hopDistances(edges, s.selectedNodeId, s.focus)
+    : null;
 
 const nodeDiff = (id: string, s: DecorationState): ChangeAction | undefined => {
   const name = id.slice(2);
@@ -185,6 +231,10 @@ const nodeDiff = (id: string, s: DecorationState): ChangeAction | undefined => {
   if (id.startsWith("b:")) return s.boundaryDiff.get(name);
   return undefined;
 };
+
+/** `file:line:col` — how a violation is matched to a relationship. */
+export const locationKey = (loc: SourceLocation): string =>
+  `${loc.file}:${loc.start.line}:${loc.start.col}`;
 
 const isExpandedBoundary = (n: Node): boolean =>
   n.type === "boundary" && Boolean((n.data as { expanded?: boolean }).expanded);
@@ -194,8 +244,7 @@ export const decorateNodes = (
   edges: readonly Edge[],
   s: DecorationState,
 ): Node[] => {
-  const focusSet =
-    s.focus && s.selectedNodeId ? neighbourhood(edges, s.selectedNodeId) : null;
+  const dist = focusDistances(edges, s);
   return nodes.map((n) => {
     const deco: NodeDecoration = { selected: n.id === s.selectedNodeId };
     const diff = nodeDiff(n.id, s);
@@ -217,8 +266,16 @@ export const decorateNodes = (
         title: "In a dependency cycle",
       };
     }
-    if (focusSet && !focusSet.has(n.id) && !isExpandedBoundary(n)) {
+    if (
+      s.cycleFocus &&
+      !isExpandedBoundary(n) &&
+      !(n.id.startsWith("e:") && s.cycleMembers.has(n.id.slice(2)))
+    ) {
       deco.dim = true;
+    } else if (dist && !isExpandedBoundary(n)) {
+      const d = dist.get(n.id);
+      if (d === undefined) deco.dim = true;
+      else if (d === 2) deco.near = true;
     }
     return { ...n, data: { ...n.data, ...deco } };
   });
@@ -229,7 +286,13 @@ const edgeEndNames = (e: Edge): [string, string] | null =>
     ? [e.source.slice(2), e.target.slice(2)]
     : null;
 
-export const edgeTone = (e: Edge, s: DecorationState): EdgeTone => {
+export const edgeTone = (
+  e: Edge,
+  s: DecorationState,
+  /** Focus distances from `decorateEdges`; without them a focused
+   *  view quietens every edge not touching the selection. */
+  dist: ReadonlyMap<string, number> | null = null,
+): EdgeTone => {
   if (e.id === s.selectedEdgeId) return "accent";
   const ends = edgeEndNames(e);
   const diff = ends
@@ -241,11 +304,30 @@ export const edgeTone = (e: Edge, s: DecorationState): EdgeTone => {
     return "mod";
   if (ends && s.cycleMembers.has(ends[0]) && s.cycleMembers.has(ends[1]))
     return "err";
+  if (s.cycleFocus) return "faint";
+  if (s.violationSpots.size) {
+    const rels = (e.data as Partial<EdgeData> | undefined)?.relations ?? [];
+    if (
+      rels.some(
+        (r) =>
+          r.sourceLocation &&
+          s.violationSpots.has(locationKey(r.sourceLocation)),
+      )
+    )
+      return "err";
+  }
   const anchor = s.hoveredNodeId ?? s.selectedNodeId;
   const incident =
     anchor !== null && (e.source === anchor || e.target === anchor);
   if (incident) return "strong";
-  if (s.focus && s.selectedNodeId) return "faint";
+  if (s.focus && s.selectedNodeId) {
+    if (!dist) return "faint";
+    // Inside the focused neighbourhood: both ends reached, one of
+    // them strictly closer, so the edge is on a shortest path.
+    const a = dist.get(e.source);
+    const b = dist.get(e.target);
+    return a !== undefined && b !== undefined && a !== b ? "normal" : "faint";
+  }
   const cross = Boolean(
     (e.data as Partial<EdgeData> | undefined)?.crossBoundary,
   );
@@ -256,8 +338,13 @@ export const edgeTone = (e: Edge, s: DecorationState): EdgeTone => {
 export const decorateEdges = (
   edges: readonly Edge[],
   s: DecorationState,
-): Edge[] =>
-  edges.map((e) => ({ ...e, data: { ...e.data, tone: edgeTone(e, s) } }));
+): Edge[] => {
+  const dist = focusDistances(edges, s);
+  return edges.map((e) => ({
+    ...e,
+    data: { ...e.data, tone: edgeTone(e, s, dist) },
+  }));
+};
 
 /** ----------------------------------------------------------------
  *  View card: title, counts, legend.
@@ -293,13 +380,37 @@ export const viewTitle = (
   return `${kind}: ${top.label ?? b?.label ?? top.name ?? ""}`;
 };
 
+const CHILD_NOUNS: Readonly<Record<BoundaryKind, [string, string]>> = {
+  Enterprise: ["system", "systems"],
+  System: ["container", "containers"],
+  Container: ["component", "components"],
+  Component: ["element", "elements"],
+};
+
 const plural = (n: number, one: string, many: string): string =>
   `${n} ${n === 1 ? one : many}`;
 
+/**
+ * The view card's counts line. Drilled into a boundary it reads like a
+ * C4 diagram key: `3 containers, 4 neighbours, 7 relationships`.
+ */
 export const viewCounts = (
   nodes: readonly Node[],
   edges: readonly Edge[],
+  scope?: { readonly name: string; readonly kind: BoundaryKind },
 ): string => {
+  if (scope) {
+    const frame = `b:${scope.name}`;
+    const inside = nodes.filter((n) => n.parentId === frame).length;
+    const outside = nodes.filter(
+      (n) => n.id !== frame && n.parentId !== frame,
+    ).length;
+    const [one, many] = CHILD_NOUNS[scope.kind];
+    const parts = [plural(inside, one, many)];
+    if (outside) parts.push(plural(outside, "neighbour", "neighbours"));
+    parts.push(plural(edges.length, "relationship", "relationships"));
+    return parts.join(", ");
+  }
   const elements = nodes.filter((n) => !isExpandedBoundary(n)).length;
   const boundaries = nodes.filter(isExpandedBoundary).length;
   const parts = [plural(elements, "element", "elements")];
@@ -326,7 +437,9 @@ export type LegendKey =
   | "rel-removed"
   | "rel-add"
   | "rel-mod"
-  | "rel-err";
+  | "rel-err"
+  | "focus-near"
+  | "focus-far";
 
 export interface LegendRow {
   readonly key: LegendKey;
@@ -360,7 +473,10 @@ export const legendRows = (
       seen.add("queue");
     else if (d.identity) seen.add(d.identity);
     if (d.ring && d.ring !== "accent") seen.add(`ring-${d.ring}`);
-    if ((n.data as NodeDecoration).removed) seen.add("removed");
+    const deco = n.data as NodeDecoration;
+    if (deco.removed) seen.add("removed");
+    if (deco.near) seen.add("focus-near");
+    if (deco.dim) seen.add("focus-far");
   }
   for (const e of edges) {
     const tone = (e.data as { tone?: EdgeTone } | undefined)?.tone;
@@ -392,6 +508,8 @@ export const legendRows = (
   add("rel-removed", "Removed relationship");
   add("ring-err", "Rule violation");
   add("ring-warn", "Model warning");
-  add("rel-err", "Dependency cycle");
+  add("rel-err", "Violating relationship");
+  add("focus-near", "2 hops");
+  add("focus-far", seen.has("focus-near") ? "Further" : "Out of focus");
   return rows;
 };

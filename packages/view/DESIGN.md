@@ -88,33 +88,47 @@ inlined in [`ui/src/icons.ts`](./ui/src/icons.ts), `currentColor`, stroke
 
 ## Canvas states
 
-- Selection: 2px accent ring; incident edges strong. Focus (toggle in the
-  inspector) turns everything outside the 1-hop neighbourhood to `--dim`
-  stroke and `--muted` text — readable, never transparent.
+- Selection: 2px accent ring; incident edges strong. Focus (inspector,
+  or H) cascades: 1 hop stays as is, the 2nd hop keeps its outline and
+  loses its tint, anything further turns to `--dim` stroke and `--muted`
+  text — readable, never transparent. Edges on a path outward from the
+  selection stay; the rest go faint.
 - Hover previews the incident edges. No hover lift, no animation.
 - Changes layer (`view --diff`): added = green ring + plus badge, modified
   = violet ring + tilde, renamed/moved = dashed violet ring. Changed
   relationships take the same hue.
 - Issues layer: rule violations (the rules `aact check` runs with this
   config) ring the node red with a count badge; loader warnings ring it
-  amber, dashed. Issues inside a collapsed boundary add up on it. Cycle
-  members get a cycle badge and the edges between them turn red. With no
-  rule enabled the panel says so and how to turn rules on.
+  amber, dashed. Issues inside a collapsed boundary add up on it. A
+  relationship a violation points at (its own location or a related one)
+  turns red. Cycle members get a cycle badge and the edges between them
+  turn red; the panel lists the cycle hop by hop, and its focus button
+  dims everything else. The summary reads "N errors from X of Y rules".
+  With no rule enabled the panel says so and how to turn rules on.
 - Changes layer, removed items: drawn where they were, at 0.45 opacity,
   struck through, minus badge — no hue. One overlay owns the ring at a
   time: changes, then issues.
-- Edge priority, high to low: selected → diff → cycle → incident to hover
-  or selection → focus quiet → cross-boundary filter quiet → normal.
+- Edge priority, high to low: selected → diff → cycle → cycle focus quiet
+  → violation → incident to hover or selection → focus quiet →
+  cross-boundary filter quiet → normal.
+- Level of detail: below 55% zoom, descriptions and relationship labels
+  hide so a dense model reads as structure. View options turn
+  descriptions and technology off for good.
+- Drill view card counts read like a C4 key: "3 containers, 4
+  neighbours, 7 relationships".
 - Edge labels sit on a canvas-coloured chip at ELK's label position; the
   chip is a button that selects the edge.
 - Reload error: banner with what failed, a `file:line:col` link to where
   the parser stopped, the message and a hint; the last good model stays
   on screen, greyed.
-- Find (⌘K or /): elements and boundaries by label or id; picking one
-  opens the boundaries it needs, selects it and zooms to it.
+- Find (⌘K or /): elements, boundaries and relationships, grouped by C4
+  type with the match highlighted and where each sits. ↵ opens the
+  boundaries it needs, selects it and zooms to it; ⇧↵ also focuses on
+  its neighbours. A relationship opens at its source.
 - Export: SVG built from the laid-out nodes and edges (vector, real
   text, no rendering library) and PNG rendered from it at 2×. It draws
-  the current view and layer without selection or hover.
+  the current view and layer, badges included, without selection or
+  hover.
 
 ## Copy
 

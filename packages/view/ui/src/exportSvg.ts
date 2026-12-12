@@ -242,7 +242,47 @@ const renderShape = (
     lines.push(text(cx, y, line, `font-size="12" fill="${palette.text2}"`));
   }
   const strike = d.removed ? ' text-decoration="line-through"' : "";
-  return `${body}<g text-anchor="middle"${strike}>${lines.join("")}</g>`;
+  const badgeTop = shape === "person" ? personGeometry(w, h).bodyTop : 0;
+  return (
+    `${body}<g text-anchor="middle"${strike}>${lines.join("")}</g>` +
+    renderBadge(d, w, badgeTop, palette)
+  );
+};
+
+/** Text stand-ins for the badge icons, so the file needs no icon font. */
+const BADGE_GLYPH: Readonly<Partial<Record<string, string>>> = {
+  plus: "+",
+  minus: "\u2212",
+  tilde: "~",
+  cycle: "\u21bb",
+  err: "!",
+};
+
+/** The status pill on a node's top-right corner, as on the canvas. */
+const renderBadge = (
+  d: NodeView,
+  w: number,
+  top: number,
+  palette: ExportPalette,
+): string => {
+  const b = d.badge;
+  if (!b) return "";
+  const content = b.text ?? (b.icon ? (BADGE_GLYPH[b.icon] ?? "") : "");
+  const bw = Math.max(20, content.length * 7 + 10);
+  const x = w + 10 - bw;
+  const y = top - 10;
+  const fill = b.tone === "neutral" ? palette.muted : palette.ring[b.tone];
+  return (
+    `<g><title>${esc(b.title)}</title>` +
+    `<rect x="${x}" y="${y}" width="${bw}" height="20" rx="10" fill="${fill}"/>` +
+    text(
+      x + bw / 2,
+      y + 14,
+      content,
+      `text-anchor="middle" font-size="11" font-weight="600" fill="${palette.canvas}"`,
+    ) +
+    `</g>`
+  );
 };
 
 const renderEdge = (e: ExportEdge, palette: ExportPalette): string => {

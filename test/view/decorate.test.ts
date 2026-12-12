@@ -3,9 +3,10 @@ import {
   decorateEdges,
   decorateNodes,
   edgeTone,
+  hopDistances,
   issueCountsByNode,
   legendRows,
-  neighbourhood,
+  locationKey,
   viewCounts,
   viewTitle,
 } from "../../packages/view/ui/src/decorate";
@@ -39,9 +40,11 @@ const base: DecorationState = {
   selectedNodeId: null,
   selectedEdgeId: null,
   hoveredNodeId: null,
-  focus: false,
+  focus: 0,
   edgeFilter: "all",
   cycleMembers: new Set(),
+  cycleFocus: false,
+  violationSpots: new Set(),
   issueCounts: new Map(),
   elementDiff: new Map(),
   boundaryDiff: new Map(),
@@ -63,13 +66,73 @@ const edges = [
 
 const deco = (ns: Node[], id: string) => ns.find((n) => n.id === id)!.data;
 
-describe("aact view decoration — focus and selection", () => {
-  it("finds the 1-hop neighbourhood in both directions", () => {
-    expect([...neighbourhood(edges, "e:b")].sort()).toEqual([
-      "e:a",
-      "e:b",
-      "e:c",
+describe("aact view decoration — violations and cycles", () => {
+  const loc = {
+    file: "w.dsl",
+    start: { line: 9, col: 5 },
+    end: { line: 9, col: 20 },
+  };
+  const located = [
+    edge("e:a", "e:b", {
+      relations: [{ from: "a", to: "b", sourceLocation: loc }],
+    }),
+    edge("e:b", "e:c", { relations: [{ from: "b", to: "c" }] }),
+  ];
+
+  it("draws a relationship red when a violation points at its line", () => {
+    expect(locationKey(loc)).toBe("w.dsl:9:5");
+    const s = { ...base, violationSpots: new Set(["w.dsl:9:5"]) };
+    expect(decorateEdges(located, s).map((e) => e.data?.tone)).toEqual([
+      "err",
+      "normal",
     ]);
+    expect(
+      legendRows([], decorateEdges(located, s)).map((r) => r.label),
+    ).toContain("Violating relationship");
+  });
+
+  it("dims everything outside the cycle when the cycle is focused", () => {
+    const s = { ...base, cycleMembers: new Set(["a", "b"]), cycleFocus: true };
+    const out = decorateNodes(nodes, edges, s);
+    expect(deco(out, "e:a").dim).toBeUndefined();
+    expect(deco(out, "e:c").dim).toBe(true);
+    expect(deco(out, "b:sys").dim).toBeUndefined();
+    expect(decorateEdges(edges, s).map((e) => e.data?.tone)).toEqual([
+      "err",
+      "faint",
+    ]);
+    expect(legendRows(out, []).find((r) => r.key === "focus-far")?.label).toBe(
+      "Out of focus",
+    );
+  });
+});
+
+describe("aact view decoration — focus and selection", () => {
+  it("measures hop distance in both directions, up to the limit", () => {
+    expect([...hopDistances(edges, "e:b", 1)].sort()).toEqual([
+      ["e:a", 1],
+      ["e:b", 0],
+      ["e:c", 1],
+    ]);
+    expect(hopDistances(edges, "e:a", 1).has("e:c")).toBe(false);
+    expect(hopDistances(edges, "e:a", 2).get("e:c")).toBe(2);
+  });
+
+  it("outlines the second hop and dims the rest at depth 2", () => {
+    const s = { ...base, selectedNodeId: "e:a", focus: 2 as const };
+    const out = decorateNodes(nodes, edges, s);
+    expect(deco(out, "e:b").near).toBeUndefined();
+    expect(deco(out, "e:b").dim).toBeUndefined();
+    expect(deco(out, "e:c").near).toBe(true);
+    expect(deco(out, "e:d").dim).toBe(true);
+    // b → c leads outward from the selection: kept, not faint.
+    expect(decorateEdges(edges, s).map((e) => e.data?.tone)).toEqual([
+      "strong",
+      "normal",
+    ]);
+    expect(legendRows(out, []).map((r) => r.key)).toEqual(
+      expect.arrayContaining(["focus-near", "focus-far"]),
+    );
   });
 
   it("marks the selected node and dims nothing without focus", () => {
@@ -79,7 +142,7 @@ describe("aact view decoration — focus and selection", () => {
   });
 
   it("quietens everything outside the neighbourhood when focused, by colour", () => {
-    const s = { ...base, selectedNodeId: "e:a", focus: true };
+    const s = { ...base, selectedNodeId: "e:a", focus: 1 as const };
     const out = decorateNodes(nodes, edges, s);
     expect(deco(out, "e:b").dim).toBeUndefined();
     expect(deco(out, "e:c").dim).toBe(true);
