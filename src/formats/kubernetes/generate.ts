@@ -1,8 +1,9 @@
 import YAML from "yaml";
 
-import type { Element, Model, Relation } from "../../model";
-import { isDatabaseKind } from "../../model";
-import type { FormatOutput } from "../types";
+import type { Boundary, Element, Model, Relation } from "../../model";
+import { getBoundary, getElement, isDatabaseKind } from "../../model";
+import { humanizeName } from "../_shared/humanize";
+import type { FormatOutput, GenerateIssue } from "../types";
 import { FormatGenerationError } from "../types";
 
 export interface KubernetesGenerateOptions {
@@ -17,19 +18,25 @@ export interface KubernetesGenerateOptions {
  * Model → real, `kubectl apply`-able Kubernetes manifests (targets the
  * current stable API: `apps/v1` Deployment / StatefulSet, `v1` Service /
  * Namespace). One file per workload (Deployment|StatefulSet + its
- * Service), plus a `namespaces.yaml` for the boundaries and an
- * `externals.yaml` with one `ExternalName` Service per external system
- * a workload calls.
+ * Service), plus `_namespaces.yaml` for the boundaries and
+ * `_externals.yaml` with one `ExternalName` Service per external system
+ * a workload calls. The `_` prefix keeps them clear of workload file
+ * names (DNS-1123 names have no `_`) and sorts the namespaces first, so
+ * `kubectl apply -f .` creates them before anything lands in them.
  *
  * This is a **scaffold**, not a deployment source of truth: the C4 model
  * carries no resources / probes / secrets / ingress, so those are left
  * for your Helm / Kustomize setup. What it does capture round-trips —
- * `aact.*` annotations preserve kind / technology / tags / element name,
- * and relations become env-var service references that `load` reads back.
- * `generate` → `load` → `generate` is a fixed point: every annotation and
- * env var written is one `load` reads back. Persons, non-deployable
- * internal elements, and boundaries without workloads have no Kubernetes
- * counterpart and are not emitted.
+ * `aact.*` annotations preserve kind / label / technology / tags / link /
+ * element name, and relations become env-var service references that
+ * `load` reads back. `generate` → `load` → `generate` is a fixed point:
+ * every annotation and env var written is one `load` reads back.
+ *
+ * A container modelled as a Container boundary holding components is
+ * deployed as one workload; its components' relations become the
+ * workload's. Everything with no Kubernetes counterpart — persons,
+ * other non-deployable elements, relation descriptions — is reported
+ * through `FormatOutput.issues`.
  */
 
 const trimDashes = (value: string): string => {
@@ -66,6 +73,11 @@ const isDeployable = (e: Element): boolean =>
     e.kind === "ContainerDb" ||
     e.kind === "ContainerQueue");
 
+const isComponent = (e: Element): boolean =>
+  e.kind === "Component" ||
+  e.kind === "ComponentDb" ||
+  e.kind === "ComponentQueue";
+
 const workloadKind = (kind: Element["kind"]): "Deployment" | "StatefulSet" =>
   kind === "ContainerDb" || kind === "ContainerQueue"
     ? "StatefulSet"
@@ -88,17 +100,6 @@ const portFor = (e: Element, defaultPort: number): number => {
   if (e.kind === "ContainerDb") return 5432;
   if (e.kind === "ContainerQueue") return 5672;
   return defaultPort;
-};
-
-/** Element name → namespace (the boundary it sits in), if any. */
-const namespaceIndex = (model: Model): Map<string, string> => {
-  const index = new Map<string, string>();
-  for (const boundary of Object.values(model.boundaries)) {
-    for (const name of boundary.elementNames) {
-      index.set(name, toKebab(boundary.name));
-    }
-  }
-  return index;
 };
 
 const assertUniqueDnsNames = (
@@ -125,44 +126,221 @@ const aactAnnotations = (e: Element): Record<string, string> => {
   return {
     // Pin the C4 kind: a placeholder image alone wouldn't round-trip it.
     "aact.kind": e.kind,
+    // The loader falls back to humanizing the name; pin anything else.
+    ...(e.label === humanizeName(e.name) ? {} : { "aact.label": e.label }),
     // Always pinned: with no technology the image is a placeholder
     // (`<name>:latest`, `postgres:16`), and the loader would otherwise
     // derive a technology from it — breaking generate → load → generate.
     "aact.technology": e.technology ?? "",
     ...(e.description ? { "aact.description": e.description } : {}),
     ...(e.tags.length > 0 ? { "aact.tags": e.tags.join(",") } : {}),
+    ...(e.link ? { "aact.link": e.link } : {}),
     // The Model name carries underscores DNS-1123 can't; preserve it.
     ...(kebab === e.name ? {} : { "aact.element": e.name }),
   };
 };
 
+/* ------------------------------------------------------------------ */
+/*  Planning — what becomes a workload, where it lives                */
+/* ------------------------------------------------------------------ */
+
+interface Plan {
+  /** Deployable elements, Container boundaries folded in included. */
+  readonly workloads: readonly Element[];
+  /** External elements a workload calls → ExternalName Services. */
+  readonly externals: readonly Element[];
+  /** Emitted element name → namespace (kebab). */
+  readonly namespaceOf: ReadonlyMap<string, string>;
+  /** Boundary names that became namespaces. */
+  readonly namespaceBoundaries: readonly string[];
+  /** Container boundaries emitted as workloads. */
+  readonly folded: ReadonlySet<string>;
+  /** Component name → the folded boundary that deploys it. */
+  readonly ownerOf: ReadonlyMap<string, string>;
+}
+
+/** Parent boundary of every element and boundary. */
+const parentIndex = (model: Model): Map<string, string> => {
+  const parents = new Map<string, string>();
+  for (const b of Object.values(model.boundaries)) {
+    for (const n of [...b.elementNames, ...b.boundaryNames]) {
+      parents.set(n, b.name);
+    }
+  }
+  return parents;
+};
+
+/**
+ * Container boundaries that are deployed as a workload: they hold
+ * components (directly or through nested non-container boundaries) and
+ * no deployable element of their own. Returns component → owner.
+ */
+const foldContainerBoundaries = (
+  model: Model,
+): { folded: Set<string>; ownerOf: Map<string, string> } => {
+  const folded = new Set<string>();
+  const ownerOf = new Map<string, string>();
+  const componentsUnder = (b: Boundary): string[] => [
+    ...b.elementNames.filter((n) => {
+      const e = getElement(model, n);
+      return e !== undefined && isComponent(e);
+    }),
+    ...b.boundaryNames.flatMap((n) => {
+      const child = getBoundary(model, n);
+      return child && child.kind !== "Container" ? componentsUnder(child) : [];
+    }),
+  ];
+  for (const b of Object.values(model.boundaries)) {
+    if (b.kind !== "Container") continue;
+    const ownWorkloads = b.elementNames.some((n) => {
+      const e = getElement(model, n);
+      return e !== undefined && isDeployable(e);
+    });
+    const components = componentsUnder(b);
+    if (ownWorkloads || components.length === 0) continue;
+    folded.add(b.name);
+    for (const c of components) ownerOf.set(c, b.name);
+  }
+  return { folded, ownerOf };
+};
+
+const plan = (model: Model): Plan => {
+  const parents = parentIndex(model);
+  const { folded, ownerOf } = foldContainerBoundaries(model);
+  const resolve = (name: string): string => ownerOf.get(name) ?? name;
+
+  // A folded boundary's workload takes over its components' relations.
+  const liftedRelations = new Map<string, Relation[]>();
+  for (const e of Object.values(model.elements)) {
+    const owner = ownerOf.get(e.name);
+    if (owner === undefined) continue;
+    const list = liftedRelations.get(owner) ?? [];
+    list.push(...e.relations);
+    liftedRelations.set(owner, list);
+  }
+  const retarget = (from: string, relations: readonly Relation[]) =>
+    relations
+      .map((r) => ({ ...r, to: resolve(r.to) }))
+      .filter((r) => r.to !== from);
+
+  const foldedWorkloads: Element[] = [...folded].map((name) => {
+    const b = model.boundaries[name];
+    return {
+      name,
+      label: b.label,
+      kind: "Container",
+      external: false,
+      description: b.description ?? "",
+      tags: b.tags,
+      relations: retarget(name, liftedRelations.get(name) ?? []),
+      ...(b.link ? { link: b.link } : {}),
+    };
+  });
+  const workloads = [
+    ...Object.values(model.elements)
+      .filter(isDeployable)
+      .map((e) => ({ ...e, relations: retarget(e.name, e.relations) })),
+    ...foldedWorkloads,
+  ];
+
+  // Namespace = the boundary a workload sits in.
+  const namespaceOf = new Map<string, string>();
+  const namespaceBoundaries = new Set<string>();
+  const setNamespace = (name: string): void => {
+    const boundary = parents.get(name);
+    if (boundary === undefined) return;
+    namespaceOf.set(name, toKebab(boundary));
+    namespaceBoundaries.add(boundary);
+  };
+  for (const w of workloads) setNamespace(w.name);
+
+  // External systems the workloads call — emitted as ExternalName
+  // Services so the relation (and the system) survive generate → load.
+  // An ExternalName Service only resolves by short name from its own
+  // namespace: it goes into its own boundary's namespace, else its first
+  // caller's; callers elsewhere address it as `<name>.<namespace>`.
+  const callers = new Map<string, string[]>();
+  for (const w of workloads) {
+    for (const r of w.relations) {
+      if (model.elements[r.to]?.external !== true) continue;
+      const list = callers.get(r.to) ?? [];
+      list.push(w.name);
+      callers.set(r.to, list);
+    }
+  }
+  const externals = Object.values(model.elements).filter((e) =>
+    callers.has(e.name),
+  );
+  for (const e of externals) {
+    if (parents.has(e.name)) {
+      setNamespace(e.name);
+      continue;
+    }
+    const [callerNamespace] = (callers.get(e.name) ?? [])
+      .map((c) => namespaceOf.get(c))
+      .filter((ns): ns is string => ns !== undefined)
+      .toSorted((a, b) => a.localeCompare(b));
+    if (callerNamespace) namespaceOf.set(e.name, callerNamespace);
+  }
+
+  return {
+    workloads,
+    externals,
+    namespaceOf,
+    namespaceBoundaries: [...namespaceBoundaries],
+    folded,
+    ownerOf,
+  };
+};
+
+/* ------------------------------------------------------------------ */
+/*  Manifests                                                         */
+/* ------------------------------------------------------------------ */
+
+/** Service host as seen from `fromNamespace`: the short name inside the
+ *  same namespace, `<service>.<namespace>` across namespaces. */
+const hostFor = (
+  service: string,
+  targetNamespace: string | undefined,
+  fromNamespace: string | undefined,
+): string =>
+  targetNamespace === undefined || targetNamespace === fromNamespace
+    ? service
+    : `${service}.${targetNamespace}`;
+
 const buildEnvVar = (
   relation: Relation,
   target: Element | undefined,
+  emitted: ReadonlySet<string>,
+  plan: Plan,
+  fromNamespace: string | undefined,
   defaultPort: number,
   dbTemplate: string,
 ): { name: string; value: string } | undefined => {
   // Only targets that exist in the output (a workload or an
   // ExternalName Service) — anything else `load` couldn't resolve back.
-  if (!target || !(isDeployable(target) || target.external)) return undefined;
-  const targetKebab = toKebab(relation.to);
+  if (!target || !emitted.has(target.name)) return undefined;
+  const targetKebab = toKebab(target.name);
   const svc = serviceName(targetKebab);
   const upper = toEnvKey(targetKebab);
+  const targetNamespace = plan.namespaceOf.get(target.name);
 
   if (target.external) {
     // Addresses the ExternalName Service emitted for the target.
-    return { name: `${upper}_URL`, value: `https://${targetKebab}` };
+    const host = hostFor(targetKebab, targetNamespace, fromNamespace);
+    return { name: `${upper}_URL`, value: `https://${host}` };
   }
+  const host = hostFor(svc, targetNamespace, fromNamespace);
   if (isDatabaseKind(target.kind)) {
     const value = dbTemplate
-      .replaceAll("{service}", svc)
+      .replaceAll("{service}", host)
       .replaceAll("{db}", targetKebab)
       .replaceAll("{name}", targetKebab);
     return { name: `${upper}_URL`, value };
   }
   return {
     name: `${upper}_URL`,
-    value: `http://${svc}:${portFor(target, defaultPort)}`,
+    value: `http://${host}:${portFor(target, defaultPort)}`,
   };
 };
 
@@ -171,7 +349,10 @@ const buildEnvVar = (
  * the Kubernetes idiom for an out-of-cluster dependency. `aact.external`
  * marks it so `load` reads it back as an external element.
  */
-const buildExternalService = (e: Element): Record<string, unknown> => {
+const buildExternalService = (
+  e: Element,
+  namespace: string | undefined,
+): Record<string, unknown> => {
   const kebab = toKebab(e.name);
   // No image here, so an absent technology needs no empty-string pin.
   const { "aact.technology": technology, ...rest } = aactAnnotations(e);
@@ -185,6 +366,7 @@ const buildExternalService = (e: Element): Record<string, unknown> => {
     kind: "Service",
     metadata: {
       name: kebab,
+      ...(namespace ? { namespace } : {}),
       annotations,
     },
     spec: { type: "ExternalName", externalName: kebab },
@@ -193,19 +375,33 @@ const buildExternalService = (e: Element): Record<string, unknown> => {
 
 const buildWorkload = (
   e: Element,
-  model: Model,
-  namespace: string | undefined,
+  elements: ReadonlyMap<string, Element>,
+  plan: Plan,
+  emitted: ReadonlySet<string>,
   defaultPort: number,
   dbTemplate: string,
 ): Record<string, unknown> => {
   const kebab = toKebab(e.name);
   const kind = workloadKind(e.kind);
   const port = portFor(e, defaultPort);
+  const namespace = plan.namespaceOf.get(e.name);
 
-  const env = e.relations
-    .map((r) => buildEnvVar(r, model.elements[r.to], defaultPort, dbTemplate))
-    .filter((v): v is { name: string; value: string } => v !== undefined)
-    .toSorted((a, b) => a.name.localeCompare(b.name));
+  const byName = new Map<string, { name: string; value: string }>();
+  for (const r of e.relations) {
+    const v = buildEnvVar(
+      r,
+      elements.get(r.to),
+      emitted,
+      plan,
+      namespace,
+      defaultPort,
+      dbTemplate,
+    );
+    if (v && !byName.has(v.name)) byName.set(v.name, v);
+  }
+  const env = [...byName.values()].toSorted((a, b) =>
+    a.name.localeCompare(b.name),
+  );
 
   const container: Record<string, unknown> = {
     name: kebab,
@@ -260,6 +456,100 @@ const buildService = (
 const stringifyDocs = (docs: readonly unknown[]): string =>
   docs.map((d) => YAML.stringify(d)).join("---\n");
 
+/* ------------------------------------------------------------------ */
+/*  Issues — what the manifests do not represent                      */
+/* ------------------------------------------------------------------ */
+
+const issue = (
+  code: string,
+  what: string,
+  subjects: readonly string[],
+): GenerateIssue => ({
+  source: "kubernetes",
+  code,
+  message: `Kubernetes has no representation for ${what}; not emitted: ${subjects.join(", ")}`,
+  subjects,
+});
+
+const sorted = (names: Iterable<string>): string[] =>
+  [...new Set(names)].toSorted((a, b) => a.localeCompare(b));
+
+const collectIssues = (
+  model: Model,
+  plan: Plan,
+  emitted: ReadonlySet<string>,
+): readonly GenerateIssue[] => {
+  const elements = Object.values(model.elements);
+  const persons = elements.filter((e) => e.kind === "Person");
+  const folded = elements.filter((e) => plan.ownerOf.has(e.name));
+  const dropped = elements.filter(
+    (e) =>
+      e.kind !== "Person" && !emitted.has(e.name) && !plan.ownerOf.has(e.name),
+  );
+  const workloadNames = new Set(plan.workloads.map((w) => w.name));
+  const resolve = (n: string): string => plan.ownerOf.get(n) ?? n;
+  const relationsDropped: string[] = [];
+  const detailsDropped: string[] = [];
+  for (const e of elements) {
+    for (const r of e.relations) {
+      const subject = `${e.name} -> ${r.to}`;
+      const from = resolve(e.name);
+      const to = resolve(r.to);
+      if (!workloadNames.has(from) || !emitted.has(to) || from === to) {
+        relationsDropped.push(subject);
+        continue;
+      }
+      if (
+        r.description ||
+        r.technology ||
+        r.tags.length > 0 ||
+        r.link ||
+        Object.keys(r.properties ?? {}).length > 0
+      ) {
+        detailsDropped.push(subject);
+      }
+    }
+  }
+  const used = new Set([...plan.namespaceBoundaries, ...plan.folded]);
+  const boundaries = Object.keys(model.boundaries).filter((b) => !used.has(b));
+
+  const entries: [string, string, string[]][] = [
+    ["persons-dropped", "persons", sorted(persons.map((e) => e.name))],
+    [
+      "elements-dropped",
+      "systems, components outside a container boundary, or external systems no workload calls",
+      sorted(dropped.map((e) => e.name)),
+    ],
+    [
+      "components-folded",
+      "components (deployed as their container boundary's workload)",
+      sorted(folded.map((e) => e.name)),
+    ],
+    [
+      "relations-dropped",
+      "relations that do not run from a workload to an emitted element",
+      sorted(relationsDropped),
+    ],
+    [
+      "relation-details-dropped",
+      "relation description / technology / tags / link (an env var only names the target)",
+      sorted(detailsDropped),
+    ],
+    [
+      "boundaries-dropped",
+      "boundaries that hold no workload",
+      sorted(boundaries),
+    ],
+  ];
+  return entries
+    .filter((entry) => entry[2].length > 0)
+    .map(([code, what, subjects]) => issue(code, what, subjects));
+};
+
+/* ------------------------------------------------------------------ */
+/*  Entry point                                                       */
+/* ------------------------------------------------------------------ */
+
 export const generate = (
   model: Model,
   options?: KubernetesGenerateOptions,
@@ -269,57 +559,43 @@ export const generate = (
     options?.dbConnectionTemplate ??
     "postgresql://app:secret@{service}:5432/{db}";
 
-  const workloads = Object.values(model.elements).filter(isDeployable);
-  // External systems the workloads call — emitted as ExternalName Services
-  // so the relation (and the system) survive generate → load.
-  const externalNames = new Set(
-    workloads.flatMap((e) =>
-      e.relations
-        .map((r) => model.elements[r.to])
-        .filter((t): t is Element => t?.external === true)
-        .map((t) => t.name),
-    ),
-  );
-  const externals = Object.values(model.elements).filter((e) =>
-    externalNames.has(e.name),
-  );
+  const p = plan(model);
+  const { workloads, externals } = p;
+  const externalNames = new Set(externals.map((e) => e.name));
   const named = [...workloads, ...externals].map((e) => e.name);
   assertUniqueDnsNames(named, "element");
   // Service names share one DNS namespace: `<workload>-svc` and `<external>`.
   assertUniqueDnsNames(named, "element", (name) =>
     externalNames.has(name) ? toKebab(name) : serviceName(toKebab(name)),
   );
-  const boundaryNames = Object.values(model.boundaries)
-    .filter((boundary) =>
-      boundary.elementNames.some((name) =>
-        workloads.some((workload) => workload.name === name),
-      ),
-    )
-    .map((boundary) => boundary.name);
-  assertUniqueDnsNames(boundaryNames, "boundary");
-  const nsIndex = namespaceIndex(model);
+  assertUniqueDnsNames(p.namespaceBoundaries, "boundary");
 
-  const workloadFiles = workloads.map((e) => {
-    const namespace = nsIndex.get(e.name);
-    return {
+  const emitted = new Set(named);
+  const elements = new Map<string, Element>([
+    ...Object.entries(model.elements),
+    ...workloads.map((w): [string, Element] => [w.name, w]),
+  ]);
+
+  const workloadFiles = workloads
+    .toSorted((a, b) => a.name.localeCompare(b.name))
+    .map((e) => ({
       path: `${toKebab(e.name)}.yaml`,
       content: stringifyDocs([
-        buildWorkload(e, model, namespace, defaultPort, dbTemplate),
-        buildService(e, namespace, defaultPort),
+        buildWorkload(e, elements, p, emitted, defaultPort, dbTemplate),
+        buildService(e, p.namespaceOf.get(e.name), defaultPort),
       ]),
-    };
-  });
+    }));
 
-  // Namespaces the workloads land in — emitted first so the output applies
-  // cleanly (`kubectl apply -f .` creates the namespace before the workload).
-  const namespaces = [...new Set(workloads.map((e) => nsIndex.get(e.name)))]
-    .filter((ns): ns is string => ns !== undefined)
-    .toSorted((a, b) => a.localeCompare(b));
+  const namespaces = sorted(
+    named
+      .map((n) => p.namespaceOf.get(n))
+      .filter((ns): ns is string => ns !== undefined),
+  );
   const namespaceFiles =
     namespaces.length > 0
       ? [
           {
-            path: "namespaces.yaml",
+            path: "_namespaces.yaml",
             content: stringifyDocs(
               namespaces.map((ns) => ({
                 apiVersion: "v1",
@@ -335,15 +611,19 @@ export const generate = (
     externals.length > 0
       ? [
           {
-            path: "externals.yaml",
+            path: "_externals.yaml",
             content: stringifyDocs(
               externals
                 .toSorted((a, b) => a.name.localeCompare(b.name))
-                .map(buildExternalService),
+                .map((e) => buildExternalService(e, p.namespaceOf.get(e.name))),
             ),
           },
         ]
       : [];
 
-  return { files: [...namespaceFiles, ...workloadFiles, ...externalFiles] };
+  const issues = collectIssues(model, p, emitted);
+  return {
+    files: [...namespaceFiles, ...workloadFiles, ...externalFiles],
+    ...(issues.length > 0 ? { issues } : {}),
+  };
 };

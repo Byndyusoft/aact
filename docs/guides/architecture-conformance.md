@@ -218,7 +218,7 @@ npx aact generate architecture.dsl --format kubernetes --output ./out/
 Deployment / StatefulSet, `v1` Service / Namespace) — скелет, готовый к
 `kubectl apply`. Один файл на каждый workload (Deployment|StatefulSet + его
 Service), namespaces из границ, связи — в ссылки на Service'ы через переменные
-окружения, а `aact.*`-аннотации сохраняют kind / technology / tags / имя.
+окружения, а `aact.*`-аннотации сохраняют kind / label / technology / tags / link / имя.
 Поэтому операция **обратима**: `generate` → `load` → `diff` воспроизводит модель
 (закреплено тестом обратимости).
 

@@ -67,9 +67,7 @@ describe("Microservices (Structurizr)", () => {
   it("generates real Kubernetes manifests from model", () => {
     const output = kubernetesFormat.generate!(model);
     expect(output.files.length).toBeGreaterThan(0);
-    const workloads = output.files.filter(
-      (f) => f.path !== "namespaces.yaml" && f.path !== "externals.yaml",
-    );
+    const workloads = output.files.filter((f) => !f.path.startsWith("_"));
     expect(workloads.length).toBeGreaterThan(0);
     for (const file of workloads) {
       expect(file.path).toMatch(/\.yaml$/);

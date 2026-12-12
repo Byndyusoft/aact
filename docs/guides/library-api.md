@@ -151,7 +151,7 @@ import { kubernetesFormat } from "aact";
 
 const out = kubernetesFormat.generate!(model);
 console.log(out.files.map((f) => f.path).join(", "));
-// → namespaces.yaml, orders.yaml, orders-db.yaml
+// → _namespaces.yaml, orders.yaml, orders-db.yaml
 ```
 
 `generate` (как и `load` / `fix`) опционален — проверяйте `canGenerate(format)`

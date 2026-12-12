@@ -1,6 +1,11 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+
+import path from "pathe";
 import { parseAllDocuments } from "yaml";
 
 import { generate } from "../../../src/formats/kubernetes/generate";
+import { load } from "../../../src/formats/kubernetes/load";
 import type { ElementSpec } from "../../helpers/makeModel";
 import { makeModel } from "../../helpers/makeModel";
 
@@ -93,7 +98,7 @@ describe("kubernetes generate — real manifests", () => {
       }),
     );
     const ns = docsOf(
-      out.files.find((f) => f.path === "namespaces.yaml")!.content,
+      out.files.find((f) => f.path === "_namespaces.yaml")!.content,
     );
     expect(ns[0]).toMatchObject({
       kind: "Namespace",
@@ -133,6 +138,7 @@ describe("kubernetes generate — real manifests", () => {
       },
       {
         name: "Pay_Gateway",
+        label: "Pay Gateway",
         kind: "System",
         external: true,
         technology: "Stripe",
@@ -142,13 +148,13 @@ describe("kubernetes generate — real manifests", () => {
     ]);
     expect(out.files.map((f) => f.path)).toEqual([
       "api.yaml",
-      "externals.yaml",
+      "_externals.yaml",
     ]);
     const [dep] = docsOf(fileFor(out, "api").content);
     expect(dep.spec.template.spec.containers[0].env).toEqual([
       { name: "PAY_GATEWAY_URL", value: "https://pay-gateway" },
     ]);
-    const [ext] = docsOf(fileFor(out, "externals").content);
+    const [ext] = docsOf(fileFor(out, "_externals").content);
     expect(ext).toEqual({
       apiVersion: "v1",
       kind: "Service",
@@ -248,5 +254,233 @@ describe("kubernetes generate — real manifests", () => {
       name: "DB_URL",
       value: "mysql://root@db-svc:3306/db",
     });
+  });
+});
+
+describe("kubernetes generate — fidelity and issues", () => {
+  const writeAndLoad = async (out: ReturnType<typeof generate>) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-k8s-gen-"));
+    for (const f of out.files) {
+      await writeFile(path.join(dir, f.path), f.content);
+    }
+    return (await load(dir)).model;
+  };
+  const codes = (out: ReturnType<typeof generate>) =>
+    Object.fromEntries((out.issues ?? []).map((i) => [i.code, i.subjects]));
+
+  it("pins label and link annotations the loader reads back", async () => {
+    const out = gen([
+      {
+        name: "web",
+        label: "Web App",
+        kind: "Container",
+        link: "https://wiki/web",
+      },
+      { name: "orders-api", label: "Orders API", kind: "Container" },
+    ]);
+    const [web] = docsOf(fileFor(out, "web").content);
+    expect(web.metadata.annotations["aact.label"]).toBe("Web App");
+    expect(web.metadata.annotations["aact.link"]).toBe("https://wiki/web");
+    const [api] = docsOf(fileFor(out, "orders-api").content);
+    expect(api.metadata.annotations["aact.label"]).toBeUndefined();
+    const back = await writeAndLoad(out);
+    expect(back.elements.web.label).toBe("Web App");
+    expect(back.elements.web.link).toBe("https://wiki/web");
+    expect(back.elements["orders-api"].label).toBe("Orders API");
+  });
+
+  it("keeps a workload named `externals` or `namespaces` apart from the bookkeeping files", () => {
+    const out = generate(
+      makeModel({
+        elements: [
+          {
+            name: "externals",
+            kind: "Container",
+            relations: [{ to: "pay" }],
+          },
+          { name: "namespaces", kind: "Container" },
+          { name: "pay", kind: "System", external: true },
+        ],
+        boundaries: [{ name: "shop", elementNames: ["externals"] }],
+      }),
+    );
+    const paths = out.files.map((f) => f.path);
+    expect(paths).toEqual([
+      "_namespaces.yaml",
+      "externals.yaml",
+      "namespaces.yaml",
+      "_externals.yaml",
+    ]);
+  });
+
+  it("puts an external system where its callers resolve it", async () => {
+    const out = generate(
+      makeModel({
+        elements: [
+          { name: "api", kind: "Container", relations: [{ to: "pay" }] },
+          { name: "job", kind: "Container", relations: [{ to: "pay" }] },
+          { name: "pay", kind: "System", external: true },
+        ],
+        boundaries: [
+          { name: "shop", elementNames: ["api"] },
+          { name: "batch", elementNames: ["job"] },
+        ],
+      }),
+    );
+    const [ext] = docsOf(fileFor(out, "_externals").content);
+    expect(ext.metadata.namespace).toBe("batch");
+    const env = (name: string) =>
+      docsOf(fileFor(out, name).content)[0].spec.template.spec.containers[0]
+        .env;
+    expect(env("job")).toEqual([{ name: "PAY_URL", value: "https://pay" }]);
+    expect(env("api")).toEqual([
+      { name: "PAY_URL", value: "https://pay.batch" },
+    ]);
+    const back = await writeAndLoad(out);
+    expect(back.elements.api.relations.map((r) => r.to)).toEqual(["pay"]);
+    expect(back.elements.job.relations.map((r) => r.to)).toEqual(["pay"]);
+    // Loaded back, the external sits in its namespace: a fixed point.
+    expect(generate(back).files).toEqual(out.files);
+  });
+
+  it("addresses a workload in another namespace by `<service>.<namespace>`", async () => {
+    const out = generate(
+      makeModel({
+        elements: [
+          {
+            name: "api",
+            kind: "Container",
+            relations: [{ to: "billing" }, { to: "db" }, { to: "local" }],
+          },
+          { name: "billing", kind: "Container" },
+          { name: "db", kind: "ContainerDb" },
+          { name: "local", kind: "Container" },
+        ],
+        boundaries: [
+          { name: "shop", elementNames: ["api", "local"] },
+          { name: "pay", elementNames: ["billing", "db"] },
+        ],
+      }),
+    );
+    const [dep] = docsOf(fileFor(out, "api").content);
+    expect(dep.spec.template.spec.containers[0].env).toEqual([
+      { name: "BILLING_URL", value: "http://billing-svc.pay:8080" },
+      {
+        name: "DB_URL",
+        value: "postgresql://app:secret@db-svc.pay:5432/db",
+      },
+      { name: "LOCAL_URL", value: "http://local-svc:8080" },
+    ]);
+    const back = await writeAndLoad(out);
+    expect(back.elements.api.relations.map((r) => r.to).toSorted()).toEqual([
+      "billing",
+      "db",
+      "local",
+    ]);
+  });
+
+  it("deploys a Container boundary of components as one workload", async () => {
+    const out = generate(
+      makeModel({
+        elements: [
+          {
+            name: "ctl",
+            kind: "Component",
+            relations: [{ to: "repo" }, { to: "db" }, { to: "db" }],
+          },
+          { name: "repo", kind: "ComponentDb", relations: [{ to: "db" }] },
+          { name: "db", kind: "ContainerDb" },
+          {
+            name: "web",
+            kind: "Container",
+            relations: [{ to: "ctl", description: "calls" }],
+          },
+        ],
+        boundaries: [
+          { name: "shop", boundaryNames: ["api"], elementNames: ["db", "web"] },
+          {
+            name: "api",
+            label: "Orders API",
+            kind: "Container",
+            elementNames: ["ctl", "repo"],
+          },
+        ],
+        rootBoundaryNames: ["shop"],
+      }),
+    );
+    const [dep] = docsOf(fileFor(out, "api").content);
+    expect(dep.metadata.namespace).toBe("shop");
+    expect(dep.metadata.annotations["aact.label"]).toBe("Orders API");
+    expect(dep.spec.template.spec.containers[0].env).toEqual([
+      { name: "DB_URL", value: "postgresql://app:secret@db-svc:5432/db" },
+    ]);
+    expect(codes(out)).toEqual({
+      "components-folded": ["ctl", "repo"],
+      "relations-dropped": ["ctl -> repo"],
+      "relation-details-dropped": ["web -> ctl"],
+    });
+    const back = await writeAndLoad(out);
+    expect(back.elements.web.relations.map((r) => r.to)).toEqual(["api"]);
+    expect(generate(back).files).toEqual(out.files);
+  });
+
+  it("keeps a Container boundary with its own workloads as a namespace", () => {
+    const out = generate(
+      makeModel({
+        elements: [
+          { name: "svc", kind: "Container" },
+          { name: "c", kind: "Component" },
+        ],
+        boundaries: [
+          { name: "box", kind: "Container", elementNames: ["svc", "c"] },
+        ],
+      }),
+    );
+    expect(out.files.map((f) => f.path)).toEqual([
+      "_namespaces.yaml",
+      "svc.yaml",
+    ]);
+    expect(codes(out)).toEqual({ "elements-dropped": ["c"] });
+  });
+
+  it("reports everything it leaves out", () => {
+    const out = generate(
+      makeModel({
+        elements: [
+          { name: "user", kind: "Person", relations: [{ to: "api" }] },
+          { name: "core", kind: "System" },
+          { name: "unused", kind: "System", external: true },
+          {
+            name: "api",
+            kind: "Container",
+            relations: [
+              { to: "core" },
+              { to: "db", technology: "SQL" },
+              { to: "db", tags: ["x"] },
+            ],
+          },
+          { name: "db", kind: "ContainerDb", link: "https://db" },
+        ],
+        boundaries: [{ name: "empty", elementNames: ["core"] }],
+      }),
+    );
+    expect(codes(out)).toEqual({
+      "persons-dropped": ["user"],
+      "elements-dropped": ["core", "unused"],
+      "relations-dropped": ["api -> core", "user -> api"],
+      "relation-details-dropped": ["api -> db"],
+      "boundaries-dropped": ["empty"],
+    });
+    expect(out.issues?.[0]).toMatchObject({
+      source: "kubernetes",
+      message:
+        "Kubernetes has no representation for persons; not emitted: user",
+    });
+    const [dep] = docsOf(fileFor(out, "api").content);
+    expect(dep.spec.template.spec.containers[0].env).toHaveLength(1);
+  });
+
+  it("returns no issues when everything is represented", () => {
+    expect(gen([{ name: "api", kind: "Container" }]).issues).toBeUndefined();
   });
 });
