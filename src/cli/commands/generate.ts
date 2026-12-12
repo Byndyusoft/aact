@@ -12,7 +12,7 @@ import { resolveOutputMode, ToolError } from "../output";
 import { formatDisplayPath } from "../output/hyperlinks";
 import type { ExecuteResult } from "../run";
 import { cliCommandWithConfig } from "../run";
-import { configArg, jsonArg } from "../sharedArgs";
+import { configArg, jsonArg, sarifArg } from "../sharedArgs";
 import { sourceArg } from "../sourceArg";
 
 // -----------------------------------------------------------------------------
@@ -46,6 +46,10 @@ type Sink =
   | { readonly kind: "directory"; readonly path: string };
 
 const STDOUT_SENTINEL = "-";
+
+/** Default directory for a multi-file artefact without `--output` or
+ *  `generate.kubernetes.path` — the path the guides use. */
+const DEFAULT_OUTPUT_DIR = "./k8s/";
 
 const looksLikeDirectory = (p: string): boolean =>
   p.endsWith("/") || p.endsWith("\\");
@@ -88,10 +92,10 @@ const resolveSink = async (
       "Multi-file artefact cannot stream to stdout — provide --output <directory>.",
     );
   }
+  // `generate.kubernetes.path` arrives already resolved against the
+  // config file's directory (see loadConfig), like `source.path`.
   const dir =
-    args.output ??
-    config.generate?.kubernetes?.path ??
-    "fixtures/kubernetes/microservices";
+    args.output ?? config.generate?.kubernetes?.path ?? DEFAULT_OUTPUT_DIR;
   return { kind: "directory", path: dir };
 };
 
@@ -104,6 +108,7 @@ export interface GenerateArgs {
   readonly format?: string;
   readonly output?: string;
   readonly json?: boolean;
+  readonly sarif?: boolean;
 }
 
 const loadFormatOrThrow = async (formatName: string) => {
@@ -236,7 +241,11 @@ export const executeGenerate = async (
   // whether set via `--json` or `config.output.mode`. The artefact can't
   // share it. (Text mode is fine: the confirmation goes to stderr via
   // `stdoutClaimed`.)
-  const outputMode = resolveOutputMode({ cliJson: args.json, config });
+  const outputMode = resolveOutputMode({
+    cliJson: args.json,
+    cliSarif: args.sarif,
+    config,
+  });
   if (outputMode !== "text" && sink.kind === "stdout") {
     throw new ToolError(
       "config.outputCollidesWithJson",
@@ -270,7 +279,7 @@ export const executeGenerate = async (
       data: {
         formatName,
         outputSink: "file",
-        outputPath: sink.path,
+        outputPath: path.resolve(sink.path),
         files: [
           { path: sink.path, bytes: Buffer.byteLength(file.content, "utf8") },
         ],
@@ -295,7 +304,7 @@ export const executeGenerate = async (
     data: {
       formatName,
       outputSink: "directory",
-      outputPath: sink.path,
+      outputPath: path.resolve(sink.path),
       files: files.map((file) => ({
         path: file.relativePath,
         bytes: Buffer.byteLength(file.content, "utf8"),
@@ -353,6 +362,7 @@ export const generate = cliCommandWithConfig({
     ...sourceArg,
     ...configArg,
     ...jsonArg,
+    ...sarifArg,
     output: {
       type: "string",
       description:

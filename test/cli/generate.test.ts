@@ -105,7 +105,7 @@ describe("executeGenerate — plantuml (single-file)", () => {
     const result = await executeGenerate(baseConfig, { output: "out.puml" });
 
     expect(result.data.outputSink).toBe("file");
-    expect(result.data.outputPath).toBe("out.puml");
+    expect(result.data.outputPath).toBe(path.resolve("out.puml"));
     expect(mockWriteFile).toHaveBeenCalledOnce();
     const [filePath, content] = mockWriteFile.mock.calls[0];
     expect(filePath).toBe("out.puml");
@@ -122,7 +122,7 @@ describe("executeGenerate — plantuml (single-file)", () => {
     const result = await executeGenerate(baseConfig, { output: "./k8s/" });
 
     expect(result.data.outputSink).toBe("directory");
-    expect(result.data.outputPath).toBe("./k8s/");
+    expect(result.data.outputPath).toBe(path.resolve("./k8s/"));
     expect(mockWriteFile).toHaveBeenCalledOnce();
     const [filePath] = mockWriteFile.mock.calls[0];
     expect(filePath).toBe(path.resolve("k8s/architecture.puml"));
@@ -149,7 +149,7 @@ describe("executeGenerate — plantuml (single-file)", () => {
     const result = await executeGenerate(baseConfig, { output: "out.puml" });
 
     expect(result.data.outputSink).toBe("file");
-    expect(result.data.outputPath).toBe("out.puml");
+    expect(result.data.outputPath).toBe(path.resolve("out.puml"));
   });
 
   it("errors when --json + stdout sink would collide", async () => {
@@ -160,6 +160,18 @@ describe("executeGenerate — plantuml (single-file)", () => {
     ).rejects.toMatchObject({
       name: "ToolError",
       kind: "config.outputCollidesWithJson",
+    });
+  });
+
+  it("errors when --sarif + stdout sink would collide", async () => {
+    setupModel(makeModel({ elements: [{ name: "svc" }] }));
+
+    await expect(
+      executeGenerate(baseConfig, { sarif: true }),
+    ).rejects.toMatchObject({
+      name: "ToolError",
+      kind: "config.outputCollidesWithJson",
+      message: expect.stringContaining("sarif mode") as unknown,
     });
   });
 
@@ -213,7 +225,7 @@ describe("executeGenerate — kubernetes (multi-file)", () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.data.outputSink).toBe("directory");
-    expect(result.data.outputPath).toBe("./k8s");
+    expect(result.data.outputPath).toBe(path.resolve("./k8s"));
     expect(result.data.files.length).toBeGreaterThanOrEqual(2);
     expect(mockMkdir).toHaveBeenCalledWith("./k8s", { recursive: true });
   });
@@ -231,8 +243,19 @@ describe("executeGenerate — kubernetes (multi-file)", () => {
       { format: "kubernetes" },
     );
 
-    expect(result.data.outputPath).toBe("custom/k8s");
+    expect(result.data.outputPath).toBe(path.resolve("custom/k8s"));
     expect(mockMkdir).toHaveBeenCalledWith("custom/k8s", { recursive: true });
+  });
+
+  it("defaults to ./k8s/ without --output or config path", async () => {
+    setupModel(makeModel({ elements: [{ name: "a" }, { name: "b" }] }));
+    mockMkdir.mockResolvedValue();
+    mockWriteFile.mockResolvedValue();
+
+    const result = await executeGenerate(baseConfig, { format: "kubernetes" });
+
+    expect(result.data.outputPath).toBe(path.resolve("k8s"));
+    expect(mockMkdir).toHaveBeenCalledWith("./k8s/", { recursive: true });
   });
 
   it("rejects traversal output from a generator before writing anything", async () => {
