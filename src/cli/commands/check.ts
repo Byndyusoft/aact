@@ -11,8 +11,12 @@ import type { FixCapability, FormatSyntax } from "../../formats/types";
 import { canFix } from "../../formats/types";
 import type { Model, ModelIssue, SourceLocation } from "../../model";
 import { formatLocation } from "../../model";
-import type { EditConflict } from "../../rules/lib/applyEdits";
-import { applyEdits, editLocation } from "../../rules/lib/applyEdits";
+import type { EditGroupRejection } from "../../rules/lib/applyEdits";
+import {
+  applyEdits,
+  editLocation,
+  selectEditGroups,
+} from "../../rules/lib/applyEdits";
 import { createPlannedRelations } from "../../rules/lib/boundaryUtils";
 import type {
   FixResult,
@@ -117,6 +121,14 @@ export interface CheckFixesApplied {
    */
   readonly writtenPaths?: readonly string[];
   /**
+   * Fixes from `suggestedFixes` that were not applied, by index. A fix
+   * is applied whole or not at all: when one of its edits overlaps an
+   * edit of a fix applied before it, every edit of it is dropped (and a
+   * `fix.editConflict` diagnostic names both). Omitted when every fix
+   * landed.
+   */
+  readonly skipped?: readonly CheckSkippedFix[];
+  /**
    * Pre-fix snapshot for audit. In `--fix` mode `data.violations` and
    * `data.summary` reflect the **post-fix** state (so exitCode and
    * data agree); `before` carries what the command saw before any
@@ -126,6 +138,13 @@ export interface CheckFixesApplied {
     readonly violations: readonly CheckViolation[];
     readonly summary: CheckSummary;
   };
+}
+
+export interface CheckSkippedFix {
+  /** Index into `suggestedFixes`. */
+  readonly index: number;
+  readonly ruleId: string;
+  readonly description: string;
 }
 
 export type CheckMode = "check" | "dry-run" | "fix";
@@ -149,6 +168,13 @@ export interface CheckData {
    * the landed edit resolved). Omitted when no dedupe happened.
    */
   readonly mergedFixes?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * Per entry of `suggestedFixes` (same index): the other rules whose
+   * byte-identical edits that fix absorbed — what it resolves besides
+   * its own rule. `mergedFixes` aggregates the same by rule. Omitted
+   * when no dedupe happened.
+   */
+  readonly alsoResolves?: readonly (readonly string[])[];
   readonly fixesApplied?: CheckFixesApplied;
 }
 
@@ -324,6 +350,13 @@ interface GeneratedFixes {
    * concerns were addressed by the single edit.
    */
   readonly mergedRules: Readonly<Record<string, readonly string[]>>;
+  /** Per fix: other rules whose identical edits it absorbed. */
+  readonly alsoResolves: readonly (readonly string[])[];
+  /**
+   * Per fix: earlier fixes it shares deduplicated edits with — it is only
+   * complete if they land too.
+   */
+  readonly requires: readonly (readonly number[])[];
 }
 
 const generateFixes = (
@@ -409,38 +442,56 @@ const editIdentity = (edit: SourceEdit): string => {
 const deduplicateIdenticalFixEdits = (
   fixes: readonly FixResult[],
 ): GeneratedFixes => {
-  const editKeyToOwner = new Map<string, string>();
-  const merged = new Map<string, Set<string>>();
+  // Edit identity → index (in `deduped`) of the fix that kept it.
+  const editKeyToOwner = new Map<string, number>();
   const deduped: FixResult[] = [];
+  const alsoResolves: Set<string>[] = [];
+  const requires: number[][] = [];
 
   for (const fix of fixes) {
+    const owners = new Set<number>();
     const edits = fix.edits.filter((edit) => {
       const key = editIdentity(edit);
       const owner = editKeyToOwner.get(key);
-      if (owner !== undefined) {
-        if (owner !== fix.ruleId) {
-          const set = merged.get(owner) ?? new Set<string>();
-          set.add(fix.ruleId);
-          merged.set(owner, set);
-        }
-        return false;
-      }
-      editKeyToOwner.set(key, fix.ruleId);
-      return true;
+      if (owner === undefined) return true;
+      owners.add(owner);
+      return false;
     });
+    for (const owner of owners) {
+      if (deduped[owner].ruleId !== fix.ruleId)
+        alsoResolves[owner].add(fix.ruleId);
+    }
     // Drop fixes whose every edit was deduped away (no work left). Fixes
     // that started with zero edits — legitimate no-op announcements —
     // pass through untouched.
     if (fix.edits.length > 0 && edits.length === 0) continue;
+    const index = deduped.length;
+    for (const edit of edits) editKeyToOwner.set(editIdentity(edit), index);
     deduped.push(edits.length === fix.edits.length ? fix : { ...fix, edits });
+    alsoResolves.push(new Set());
+    requires.push([...owners].sort((a, b) => a - b));
   }
 
+  const merged = new Map<string, Set<string>>();
+  deduped.forEach((fix, i) => {
+    if (alsoResolves[i].size === 0) return;
+    const set = merged.get(fix.ruleId) ?? new Set<string>();
+    for (const rule of alsoResolves[i]) set.add(rule);
+    merged.set(fix.ruleId, set);
+  });
   const mergedRules: Record<string, readonly string[]> = {};
   for (const [keeper, subsumed] of merged) {
     mergedRules[keeper] = [...subsumed].sort((a, b) => a.localeCompare(b));
   }
 
-  return { fixes: deduped, mergedRules };
+  return {
+    fixes: deduped,
+    mergedRules,
+    alsoResolves: alsoResolves.map((set) =>
+      [...set].sort((a, b) => a.localeCompare(b)),
+    ),
+    requires,
+  };
 };
 
 const flattenViolations = (
@@ -490,8 +541,9 @@ const buildSummary = (results: readonly RuleResult[]): CheckSummary => {
 };
 
 interface ApplyFixesResult {
-  /** Fixes with at least one edit that landed (not dropped as a conflict). */
+  /** Fixes whose edits landed (a fix lands whole or not at all). */
   readonly applied: number;
+  readonly skipped: readonly CheckSkippedFix[];
   readonly remaining: number;
   readonly remainingViolations: readonly CheckViolation[];
   readonly remainingSummary: CheckSummary;
@@ -532,83 +584,121 @@ const newIssues = (
   });
 };
 
+const conflictDiagnostic = (
+  fixes: readonly FixResult[],
+  rejection: EditGroupRejection,
+): Diagnostic => {
+  const fix = fixes[rejection.group];
+  const fixContext = { rule: fix.ruleId, fix: fix.description };
+  if (rejection.reason === "requires") {
+    const required = fixes[rejection.requiredGroup];
+    return {
+      kind: "fix.editConflict",
+      message: `Skipped the ${fix.ruleId} fix "${fix.description}": it shares edits with the ${required.ruleId} fix "${required.description}", which was skipped. Re-run \`aact check --fix\` to retry it.`,
+      severity: "warning",
+      context: {
+        ...fixContext,
+        requires: required.ruleId,
+        requiresFix: required.description,
+      },
+    };
+  }
+  const keptLoc = editLocation(rejection.conflictsWith);
+  const skippedLoc = editLocation(rejection.skipped);
+  const other = fixes[rejection.conflictsWithGroup];
+  const against =
+    rejection.conflictsWithGroup === rejection.group
+      ? "another edit of the same fix"
+      : `the ${other.ruleId} fix "${other.description}"`;
+  return {
+    kind: "fix.editConflict",
+    // User-facing message uses display paths (relative to cwd when
+    // possible). The `context` record keeps absolute `formatLocation`
+    // strings so JSON / SARIF consumers can round-trip back to the file
+    // system without guessing cwd.
+    message: `Skipped the ${fix.ruleId} fix "${fix.description}" whole: its ${rejection.skipped.kind} at ${formatLocationDisplay(skippedLoc)} overlaps ${against} (${rejection.conflictsWith.kind} at ${formatLocationDisplay(keptLoc)}). Re-run \`aact check --fix\` to retry it against the updated source.`,
+    severity: "warning",
+    context: {
+      ...fixContext,
+      kept: rejection.conflictsWith.kind,
+      keptAt: formatLocation(keptLoc),
+      keptRule: other.ruleId,
+      skipped: rejection.skipped.kind,
+      skippedAt: formatLocation(skippedLoc),
+    },
+  };
+};
+
 const applyFixes = async (
   config: AactConfig,
-  fixes: readonly FixResult[],
+  generated: GeneratedFixes,
   effective: readonly RuleDefinition[],
   issuesBefore: readonly ModelIssue[],
 ): Promise<ApplyFixesResult> => {
+  const { fixes } = generated;
   // Fixes всегда пишутся обратно в `source.path`. v2 `writePath`
   // dropped: JSON-source случай отрезан upstream guard'ом, остальные
   // форматы (DSL / PUML / etc.) являются и source и target.
   const writePath = path.resolve(config.source.path);
 
-  // Pool every edit from every fix into one batch per file — the
-  // range-based applier resolves offset conflicts globally (reverse-order
-  // splice) instead of running each fix sequentially on the
-  // already-mutated string, which would invalidate the source ranges of
-  // later fixes. Edits name their own file: with `!include`, an element
-  // can live in an included file rather than in `source.path`.
-  const editsByFile = new Map<string, SourceEdit[]>();
+  // Edits name their own file: with `!include`, an element can live in an
+  // included file rather than in `source.path`.
+  const originals = new Map<string, string>();
   for (const edit of fixes.flatMap((f) => f.edits)) {
     const file = path.resolve(editLocation(edit).file);
-    const list = editsByFile.get(file) ?? [];
-    list.push(edit);
-    editsByFile.set(file, list);
+    if (!originals.has(file)) originals.set(file, await readFile(file, "utf8"));
   }
-  const conflicts: EditConflict[] = [];
+
+  // Each fix is one unit: it lands whole or not at all. The range-based
+  // applier then splices every accepted edit of a file in one pass
+  // (reverse offset order) instead of running fixes sequentially on the
+  // already-mutated string, which would invalidate later source ranges.
+  const selection = selectEditGroups(
+    fixes.map((f, i) => ({ edits: f.edits, requires: generated.requires[i] })),
+    (file) => originals.get(path.resolve(file)) ?? "",
+  );
+  const accepted = new Set(selection.accepted);
+  const editsByFile = new Map<string, SourceEdit[]>();
+  for (const index of selection.accepted) {
+    for (const edit of fixes[index].edits) {
+      const file = path.resolve(editLocation(edit).file);
+      const list = editsByFile.get(file) ?? [];
+      list.push(edit);
+      editsByFile.set(file, list);
+    }
+  }
   const written: [string, string][] = [];
-  const originals = new Map<string, string>();
-  const landed = new Set<SourceEdit>();
   for (const [file, edits] of editsByFile) {
-    const original = await readFile(file, "utf8");
-    originals.set(file, original);
+    const original = originals.get(file)!;
     // Rules frame their content with `\n`; a CRLF file gets CRLF lines.
     const crlf = original.includes("\r\n");
-    const framed = new Map<SourceEdit, SourceEdit>(
-      edits.map((edit) => [withEol(edit, crlf), edit]),
-    );
-    const result = applyEdits(original, [...framed.keys()]);
-    const unframe = (edit: SourceEdit): SourceEdit => framed.get(edit) ?? edit;
-    for (const edit of result.applied) landed.add(unframe(edit));
-    conflicts.push(
-      ...result.conflicts.map((c) => ({
-        skipped: unframe(c.skipped),
-        conflictsWith: unframe(c.conflictsWith),
-      })),
-    );
-    written.push([file, result.content]);
+    written.push([
+      file,
+      applyEdits(
+        original,
+        edits.map((edit) => withEol(edit, crlf)),
+      ).content,
+    ]);
   }
-  const applied = fixes.filter((f) =>
-    f.edits.some((e) => landed.has(e)),
+  const applied = fixes.filter(
+    (f, i) => accepted.has(i) && f.edits.length > 0,
   ).length;
+  const skippedIndexes = [
+    ...new Set(selection.rejected.map((r) => r.group)),
+  ].sort((a, b) => a - b);
+  const skipped: CheckSkippedFix[] = skippedIndexes.map((index) => ({
+    index,
+    ruleId: fixes[index].ruleId,
+    description: fixes[index].description,
+  }));
 
-  // Conflicts mean two fix edits wanted overlapping source ranges. The
-  // applier kept the first one (deterministic), but the user needs
-  // to know we silently dropped the second — otherwise `--fix`
-  // becomes a "wrote the file but some rules didn't land" trap.
-  // Surfacing as warning rather than error keeps the loop usable
-  // (re-running `check` either re-emits the dropped fix or shows
-  // the rule's been resolved by the kept edit).
-  const conflictDiagnostics: Diagnostic[] = conflicts.map((c) => {
-    const keptLoc = editLocation(c.conflictsWith);
-    const skippedLoc = editLocation(c.skipped);
-    return {
-      kind: "fix.editConflict",
-      // User-facing message uses display paths (relative to cwd
-      // when possible). The `context` record keeps absolute
-      // `formatLocation` strings so JSON / SARIF consumers can
-      // round-trip back to the file system without guessing cwd.
-      message: `Skipped overlapping fix edit: kept ${c.conflictsWith.kind} at ${formatLocationDisplay(keptLoc)}, dropped ${c.skipped.kind} at ${formatLocationDisplay(skippedLoc)}. Re-run \`aact check --fix\` after reviewing the partial result.`,
-      severity: "warning",
-      context: {
-        kept: c.conflictsWith.kind,
-        keptAt: formatLocation(keptLoc),
-        skipped: c.skipped.kind,
-        skippedAt: formatLocation(skippedLoc),
-      },
-    };
-  });
+  // A skipped fix is not silent: `--fix` would otherwise become a "wrote
+  // the file but some rules didn't land" trap. Warning rather than error
+  // keeps the loop usable — re-running `check --fix` either re-emits the
+  // skipped fix against the new source or shows it's no longer needed.
+  const conflictDiagnostics: Diagnostic[] = selection.rejected.map((r) =>
+    conflictDiagnostic(fixes, r),
+  );
 
   // Re-check тот же файл после write — иначе false-green CI скрывает
   // non-fixable violations. v2 имел short-circuit для JSON→DSL flow,
@@ -655,6 +745,7 @@ const applyFixes = async (
   const remainingSummary = buildSummary(reResults);
   return {
     applied,
+    skipped,
     remaining: remainingViolations.length,
     remainingViolations,
     remainingSummary,
@@ -786,7 +877,7 @@ export const executeCheck = async (
   const mode = resolveMode(args);
 
   let suggestedFixes: readonly FixResult[] = [];
-  let mergedRules: Readonly<Record<string, readonly string[]>> = {};
+  let generatedFixes: GeneratedFixes | undefined;
   if (violations.length > 0) {
     const fixCap = await resolveFixCapability(config);
     // Fixes are computed in every mode (they ship in `suggestedFixes`), but
@@ -801,7 +892,7 @@ export const executeCheck = async (
         generateFixes(model, results, config.rules, syntax, effective),
       );
       suggestedFixes = generated.fixes;
-      mergedRules = generated.mergedRules;
+      generatedFixes = generated;
       // Same reasoning as unsupportedFix above: why a fix was withheld only
       // matters to someone asking for fixes.
       if (mode !== "check") diagnostics.push(...warnings);
@@ -815,8 +906,8 @@ export const executeCheck = async (
   // audit. Outside `--fix` these stay pointing at the initial run.
   let finalViolations: readonly CheckViolation[] = violations;
   let finalSummary: CheckSummary = summary;
-  if (mode === "fix" && suggestedFixes.length > 0) {
-    const result = await applyFixes(config, suggestedFixes, effective, issues);
+  if (mode === "fix" && generatedFixes && suggestedFixes.length > 0) {
+    const result = await applyFixes(config, generatedFixes, effective, issues);
     const { resolved, introduced } = compareViolations(
       violations,
       result.remainingViolations,
@@ -828,6 +919,7 @@ export const executeCheck = async (
       introduced,
       writePath: result.writePath,
       writtenPaths: result.writtenPaths,
+      ...(result.skipped.length > 0 ? { skipped: result.skipped } : {}),
       before: { violations, summary },
     };
     finalViolations = result.remainingViolations;
@@ -840,6 +932,7 @@ export const executeCheck = async (
   }
 
   const ruleCatalogue = buildRuleCatalogue(config.rules, effective);
+  const mergedRules = generatedFixes?.mergedRules ?? {};
   const hasMerges = Object.keys(mergedRules).length > 0;
 
   return {
@@ -849,7 +942,12 @@ export const executeCheck = async (
       suggestedFixes,
       summary: finalSummary,
       rules: ruleCatalogue,
-      ...(hasMerges ? { mergedFixes: mergedRules } : {}),
+      ...(hasMerges
+        ? {
+            mergedFixes: mergedRules,
+            alsoResolves: generatedFixes!.alsoResolves,
+          }
+        : {}),
       ...(fixesApplied ? { fixesApplied } : {}),
     },
     exitCode: computeExitCode(finalViolations.length, fixesApplied),
@@ -1247,13 +1345,19 @@ const renderDryRunBox = (
  */
 const renderAppliedFixLine = (
   fix: FixResult,
-  mergedRules: Readonly<Record<string, readonly string[]>>,
+  alsoResolves: readonly string[],
+  skipped: boolean,
   sink: NodeJS.WritableStream,
 ): void => {
-  const subsumed = mergedRules[fix.ruleId] ?? [];
+  if (skipped) {
+    sink.write(
+      `  ${colors.yellow("✗")}  ${colors.yellow(fix.ruleId)}  ${fix.description}  ${colors.dim("(skipped: overlaps another fix — re-run --fix)")}\n`,
+    );
+    return;
+  }
   const annotation =
-    subsumed.length > 0
-      ? "  " + colors.dim(`(also resolves: ${subsumed.join(", ")})`)
+    alsoResolves.length > 0
+      ? "  " + colors.dim(`(also resolves: ${alsoResolves.join(", ")})`)
       : "";
   sink.write(
     `  ${colors.green("✓")}  ${colors.yellow(fix.ruleId)}  ${fix.description}${annotation}\n`,
@@ -1336,10 +1440,15 @@ const renderFixOutcome = (
     return;
   }
 
-  const mergedRules = data.mergedFixes ?? {};
-  for (const fix of data.suggestedFixes) {
-    renderAppliedFixLine(fix, mergedRules, sink);
-  }
+  const skipped = new Set((applied.skipped ?? []).map((s) => s.index));
+  data.suggestedFixes.forEach((fix, i) => {
+    renderAppliedFixLine(
+      fix,
+      data.alsoResolves?.[i] ?? [],
+      skipped.has(i),
+      sink,
+    );
+  });
   sink.write("\n");
 
   if (applied.remaining > 0 && data.violations.length > 0) {

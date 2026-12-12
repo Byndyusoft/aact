@@ -162,3 +162,88 @@ export const applyEdits = (
     conflicts,
   };
 };
+
+/** Edits that only make sense together — one `FixResult`'s worth. */
+export interface EditGroup {
+  readonly edits: readonly SourceEdit[];
+  /**
+   * Indexes of earlier groups this one relies on (it shares edits with
+   * them that were deduplicated away). Rejected when any of them is.
+   */
+  readonly requires?: readonly number[];
+}
+
+export type EditGroupRejection =
+  | {
+      readonly group: number;
+      readonly reason: "overlap";
+      readonly skipped: SourceEdit;
+      readonly conflictsWith: SourceEdit;
+      /** The accepted group holding `conflictsWith`; the group itself for an internal overlap. */
+      readonly conflictsWithGroup: number;
+    }
+  | {
+      readonly group: number;
+      readonly reason: "requires";
+      readonly requiredGroup: number;
+    };
+
+/**
+ * Choose which groups of edits to apply, all-or-nothing per group: a
+ * group lands only if none of its edits overlaps an edit of a group
+ * accepted before it (input order wins) or another edit of its own.
+ * Applying part of a group — half of a fix — leaves the source in a
+ * state no rule asked for, so a clashing group is dropped whole.
+ * `sourceOf` returns the text of an edit's file (removals widen to whole
+ * lines, which depends on the text).
+ */
+export const selectEditGroups = (
+  groups: readonly EditGroup[],
+  sourceOf: (file: string) => string,
+): {
+  readonly accepted: readonly number[];
+  readonly rejected: readonly EditGroupRejection[];
+} => {
+  const taken: { readonly n: NormalizedEdit; readonly group: number }[] = [];
+  const acceptedSet = new Set<number>();
+  const rejected: EditGroupRejection[] = [];
+  const fileOf = (edit: SourceEdit): string => editLocation(edit).file;
+
+  groups.forEach((group, index) => {
+    const missing = group.requires?.find((r) => !acceptedSet.has(r));
+    if (missing !== undefined) {
+      rejected.push({
+        group: index,
+        reason: "requires",
+        requiredGroup: missing,
+      });
+      return;
+    }
+    const mine: NormalizedEdit[] = [];
+    for (const edit of group.edits) {
+      const n = normalize(sourceOf(fileOf(edit)), edit);
+      const sameFile = (other: NormalizedEdit): boolean =>
+        fileOf(other.edit) === fileOf(edit) && overlaps(other, n);
+      const own = mine.find(sameFile);
+      const other = own ? undefined : taken.find((t) => sameFile(t.n));
+      if (own || other) {
+        rejected.push({
+          group: index,
+          reason: "overlap",
+          skipped: edit,
+          conflictsWith: (own ?? other!.n).edit,
+          conflictsWithGroup: own ? index : other!.group,
+        });
+        return;
+      }
+      mine.push(n);
+    }
+    for (const n of mine) taken.push({ n, group: index });
+    acceptedSet.add(index);
+  });
+
+  return {
+    accepted: groups.map((_, i) => i).filter((i) => acceptedSet.has(i)),
+    rejected,
+  };
+};

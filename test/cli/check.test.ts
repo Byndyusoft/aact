@@ -980,6 +980,58 @@ describe("renderCheckText", () => {
     expect(output()).toContain("/abs/test.puml");
   });
 
+  it("marks a skipped fix instead of ticking it, and credits merges per fix", () => {
+    const { sink, output } = captureSink();
+    const fix = (ruleId: string, description: string) => ({
+      ruleId,
+      description,
+      edits: [],
+    });
+    renderHuman(
+      buildEnvelope({
+        command: "check",
+        exitCode: 1,
+        data: {
+          mode: "fix",
+          violations: [],
+          suggestedFixes: [
+            fix("crud", "Route a via a_repo"),
+            fix("crud", "Route b via b_repo"),
+            fix("acl", "Add pay_acl"),
+          ],
+          summary: { failed: 1, passed: 7, violations: 1 },
+          rules: [],
+          mergedFixes: { crud: ["dbPerService"] },
+          alsoResolves: [["dbPerService"], [], []],
+          fixesApplied: {
+            count: 2,
+            remaining: 1,
+            resolved: 2,
+            introduced: 0,
+            writePath: "/abs/test.puml",
+            skipped: [{ index: 2, ruleId: "acl", description: "Add pay_acl" }],
+            before: {
+              violations: [],
+              summary: { failed: 1, passed: 7, violations: 1 },
+            },
+          },
+        },
+        meta: { durationMs: 1, configPath: null, source: null },
+      }),
+      sink,
+    );
+    const lines = output().split("\n");
+    const line = (needle: string) => lines.find((l) => l.includes(needle));
+    expect(line("Route a via a_repo")).toContain("✓");
+    expect(line("Route a via a_repo")).toContain(
+      "(also resolves: dbPerService)",
+    );
+    expect(line("Route b via b_repo")).toContain("✓");
+    expect(line("Route b via b_repo")).not.toContain("also resolves");
+    expect(line("Add pay_acl")).not.toContain("✓");
+    expect(line("Add pay_acl")).toContain("skipped");
+  });
+
   it("reports violations a fix introduced instead of netting them out", () => {
     // Regression (examples/violations-demo): 4 violations before, 3 new
     // ones after, rendered as "1 violation resolved".

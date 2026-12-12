@@ -4,8 +4,9 @@ import path from "node:path";
 
 import { executeCheck } from "../../src/cli/commands/check";
 import type { AactConfig } from "../../src/config";
+import type { SourceLocation } from "../../src/model";
 import { crudRule } from "../../src/rules";
-import type { RuleDefinition } from "../../src/rules/types";
+import type { RuleDefinition, SourceEdit } from "../../src/rules/types";
 
 // Real loaders, real files: the fix pipeline end to end, minus the CLI shell.
 
@@ -73,6 +74,130 @@ describe("check --fix — fixesApplied.count", () => {
       result.diagnostics?.filter((d) => d.kind === "fix.editConflict"),
     ).toHaveLength(1);
     expect(await readFile(file, "utf8")).toContain('Container(svc, "A")\n');
+  });
+});
+
+describe("check --fix — a fix lands whole or not at all", () => {
+  it("drops every edit of a fix that overlaps an earlier one", async () => {
+    // acl and crud both rewrite the one relation; before, crud's new repo
+    // landed while its redirect was dropped — an orphan repo.
+    const file = await source(
+      "a.puml",
+      [
+        'Container(svc, "Svc")',
+        'ContainerDb_Ext(partner_db, "Partner DB")',
+        'Rel(svc, partner_db, "reads", "JDBC")',
+        "",
+      ].join("\n"),
+    );
+    const result = await executeCheck(
+      pumlConfig(file, { rules: { acl: true, crud: true } }),
+      { fix: true },
+    );
+    const after = await readFile(file, "utf8");
+    expect(after).not.toContain("partner_repo");
+    expect(result.data.fixesApplied?.count).toBe(1);
+    expect(result.data.fixesApplied?.skipped).toEqual([
+      expect.objectContaining({ ruleId: "crud" }),
+    ]);
+    const conflicts = result.diagnostics?.filter(
+      (d) => d.kind === "fix.editConflict",
+    );
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts?.[0].context).toMatchObject({
+      rule: "crud",
+      keptRule: "acl",
+    });
+  });
+
+  it("drops a fix whose own edits overlap each other", async () => {
+    const file = await source("a.puml", 'Container(svc, "Svc")\n');
+    const selfClash: RuleDefinition = {
+      name: "selfClash",
+      description: "selfClash",
+      check: () => [{ target: "svc", targetKind: "element", message: "x" }],
+      fix: ({ model }) => {
+        const range = model.elements.svc.sourceLocation!;
+        return [
+          {
+            ruleId: "selfClash",
+            description: "clashes with itself",
+            edits: [
+              { kind: "replace", range, content: 'Container(svc, "A")' },
+              { kind: "remove", range },
+            ],
+          },
+        ];
+      },
+    };
+    const result = await executeCheck(
+      pumlConfig(file, { customRules: [selfClash] }),
+      { fix: true },
+    );
+    expect(result.data.fixesApplied?.count).toBe(0);
+    expect(
+      result.diagnostics?.find((d) => d.kind === "fix.editConflict")?.message,
+    ).toContain("another edit of the same fix");
+    expect(await readFile(file, "utf8")).toContain('Container(svc, "Svc")');
+  });
+
+  it("skips a fix that relies on a deduplicated edit of a skipped fix", async () => {
+    const file = await source("a.puml", 'Container(svc, "Svc")\n');
+    const rule = (
+      name: string,
+      edits: (range: SourceLocation) => SourceEdit[],
+    ): RuleDefinition => ({
+      name,
+      description: name,
+      check: () => [{ target: "svc", targetKind: "element", message: name }],
+      fix: ({ model }) => [
+        {
+          ruleId: name,
+          description: name,
+          edits: edits(model.elements.svc.sourceLocation!),
+        },
+      ],
+    });
+    const insert = (range: SourceLocation): SourceEdit => ({
+      kind: "insert-after",
+      anchor: range,
+      content: "\n' shared",
+    });
+    const result = await executeCheck(
+      pumlConfig(file, {
+        customRules: [
+          // first wins the whole declaration
+          rule("first", (range) => [
+            { kind: "replace", range, content: 'Container(svc, "A")' },
+          ]),
+          // clashes with `first`, owns the shared insert
+          rule("second", (range) => [
+            insert(range),
+            { kind: "replace", range, content: 'Container(svc, "B")' },
+          ]),
+          // shares the insert with `second`, otherwise clean
+          rule("third", (range) => [
+            insert(range),
+            {
+              kind: "insert-before",
+              anchor: range,
+              content: "' third\n",
+            },
+          ]),
+        ],
+      }),
+      { fix: true },
+    );
+    expect(result.data.fixesApplied?.skipped?.map((s) => s.ruleId)).toEqual([
+      "second",
+      "third",
+    ]);
+    const after = await readFile(file, "utf8");
+    expect(after).not.toContain("shared");
+    expect(after).not.toContain("third");
+    expect(
+      result.diagnostics?.some((d) => d.context?.requires === "second"),
+    ).toBe(true);
   });
 });
 
