@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AactConfig } from "../../config";
 import type { Renderer } from "../output";
 import { ToolError } from "../output";
+import { findFreePort } from "../portProbe";
 import type { ExecuteResult } from "../run";
 import { cliCommandWithConfig } from "../run";
 import { configArg } from "../sharedArgs";
@@ -286,10 +287,14 @@ const loadCompanion = async (): Promise<ViewCompanionModule> => {
 interface ViewArgs {
   readonly config?: string;
   readonly port?: string;
-  readonly "no-open"?: boolean;
+  /** citty folds `--no-open` into `open: false`; default true. */
+  readonly open?: boolean;
   readonly diff?: string;
   readonly "diff-format"?: string;
 }
+
+const DEFAULT_PORT = 3000;
+const MAX_AUTO_PORT = 3100;
 
 const parsePort = (raw: string | undefined): number | undefined => {
   if (raw === undefined) return undefined;
@@ -315,12 +320,16 @@ export const executeView = async (
   configPath: string | null,
 ): Promise<ExecuteResult<ViewData>> => {
   const companion = await loadCompanion();
-  const port = parsePort(args.port);
+  // No --port: probe 3000.. ourselves on IPv4 *and* IPv6 (wildcard and
+  // loopback). The companion's picker checks fewer addresses and hands
+  // out a port another local server already answers `localhost` on.
+  const port =
+    parsePort(args.port) ?? (await findFreePort(DEFAULT_PORT, MAX_AUTO_PORT));
   const result = await companion.runWorkbench({
     config,
     configPath,
     ...(port === undefined ? {} : { port }),
-    noOpen: args["no-open"] === true,
+    noOpen: args.open === false,
     ...(args.diff ? { diffBaseline: args.diff } : {}),
     ...(args["diff-format"] ? { diffBaselineFormat: args["diff-format"] } : {}),
   });
@@ -354,9 +363,13 @@ export const view = cliCommandWithConfig({
       type: "string",
       description: "Port to bind the workbench server (default: auto-pick)",
     },
-    "no-open": {
+    // Declared positively: citty parses `--no-open` as `open: false`, so
+    // a `"no-open"` key would never be set.
+    open: {
       type: "boolean",
-      description:
+      default: true,
+      description: "Auto-open the workbench in a browser (default)",
+      negativeDescription:
         "Print the URL instead of auto-opening a browser (CI / headless)",
     },
     diff: {

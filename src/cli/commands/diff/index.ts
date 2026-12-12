@@ -56,7 +56,8 @@ interface DiffArgs {
   readonly strict?: boolean;
   readonly "with-patch"?: boolean;
   readonly "rename-threshold"?: number | string;
-  readonly "no-rename-detection"?: boolean;
+  /** citty folds `--no-rename-detection` into `false`; default true. */
+  readonly "rename-detection"?: boolean;
   readonly config?: string;
 }
 
@@ -176,9 +177,15 @@ export const diff = defineCommand({
       type: "string",
       description: `Similarity threshold for rename detection in [0,1] (default ${DEFAULT_RENAME_THRESHOLD})`,
     },
-    "no-rename-detection": {
+    // Declared positively: citty parses `--no-rename-detection` as
+    // `rename-detection: false`, so a `"no-rename-detection"` key would
+    // never be set.
+    "rename-detection": {
       type: "boolean",
-      description: "Disable rename heuristic; surface as pure add/remove",
+      default: true,
+      description: "Detect renames heuristically (default)",
+      negativeDescription:
+        "Disable rename heuristic; surface as pure add/remove",
     },
     ...configArg,
     ...jsonArg,
@@ -216,7 +223,7 @@ export const diff = defineCommand({
 
       const options: DiffOptions = {
         renameThreshold: parseRenameThreshold(args["rename-threshold"]),
-        disableRenameDetection: args["no-rename-detection"],
+        disableRenameDetection: args["rename-detection"] === false,
         withPatch: args["with-patch"],
       };
       const data = computeDiff(
