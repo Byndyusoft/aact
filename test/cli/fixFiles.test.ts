@@ -100,42 +100,63 @@ describe("writeFileAtomic", () => {
 });
 
 describe("withInterruptRestore", () => {
+  // The handlers are called directly: emitting a real SIGINT would reach
+  // the test runner's own handlers too.
+  const trapped = () => {
+    const handlers = new Map<string, (signal: NodeJS.Signals) => void>();
+    const once = vi.spyOn(process, "once").mockImplementation(((
+      event: string,
+      handler: never,
+    ) => {
+      handlers.set(event, handler);
+      return process;
+    }) as never);
+    const off = vi.spyOn(process, "off");
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    return {
+      handlers,
+      off,
+      kill,
+      restore: () => {
+        once.mockRestore();
+        off.mockRestore();
+        kill.mockRestore();
+      },
+    };
+  };
+
   it("puts the originals back and re-raises SIGINT", async () => {
     const file = path.join(dir, "a.puml");
     await writeFile(file, "new");
-    const exit = vi
-      .spyOn(process, "exit")
-      .mockImplementation((() => {}) as never);
+    const t = trapped();
     try {
       await withInterruptRestore(new Map([[file, "old"]]), [file], () => {
-        process.emit("SIGINT", "SIGINT");
+        t.handlers.get("SIGINT")!("SIGINT");
         return Promise.resolve();
       });
-      expect(exit).toHaveBeenCalledWith(process.pid, "SIGINT");
+      expect(t.kill).toHaveBeenCalledWith(process.pid, "SIGINT");
       expect(await readFile(file, "utf8")).toBe("old");
     } finally {
-      exit.mockRestore();
+      t.restore();
     }
   });
 
   it("re-raises SIGTERM and removes its handlers afterwards", async () => {
-    const exit = vi
-      .spyOn(process, "exit")
-      .mockImplementation((() => {}) as never);
-    const before = process.listenerCount("SIGTERM");
+    const t = trapped();
     try {
       await withInterruptRestore(
         new Map(),
         [path.join(dir, "missing", "x")],
         () => {
-          process.emit("SIGTERM", "SIGTERM");
+          t.handlers.get("SIGTERM")!("SIGTERM");
           return Promise.resolve();
         },
       );
-      expect(exit).toHaveBeenCalledWith(process.pid, "SIGTERM");
-      expect(process.listenerCount("SIGTERM")).toBe(before);
+      expect(t.kill).toHaveBeenCalledWith(process.pid, "SIGTERM");
+      const removed = t.off.mock.calls.map(([event]) => event);
+      expect(removed).toEqual(expect.arrayContaining(["SIGINT", "SIGTERM"]));
     } finally {
-      exit.mockRestore();
+      t.restore();
     }
   });
 });
