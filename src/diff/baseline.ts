@@ -46,7 +46,9 @@ export class DiffInputError extends Error {
  *
  * Inputs:
  *  - File path — passed straight to the loader.
- *  - Git ref — `<ref>:<path>`; materialized to a scratch file.
+ *  - Git ref — `<ref>:<path>`; the ref's tree for the source's directory
+ *    is materialized to a scratch directory so relative includes resolve
+ *    at the ref too.
  *  - `-` — stdin; materialized to a scratch file and requires formatOverride.
  */
 
@@ -76,41 +78,124 @@ export const toGitObjectPath = (
   platform: NodeJS.Platform = process.platform,
 ): string => (platform === "win32" ? gitPath.replaceAll("\\", "/") : gitPath);
 
-const readGitRefBytes = (ref: string, path: string, cwd?: string): string => {
+const runGit = (
+  args: readonly string[],
+  cwd: string | undefined,
+  env?: NodeJS.ProcessEnv,
+): string =>
+  execFileSync(
+    // eslint-disable-next-line sonarjs/no-os-command-from-path -- git is universally PATH-installed; aact is itself a CLI users invoke from a shell.
+    "git",
+    args,
+    {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      ...(cwd ? { cwd } : {}),
+      ...(env ? { env: { ...process.env, ...env } } : {}),
+    },
+  );
+
+const errorMessage = (error: unknown): string =>
+  (error instanceof Error ? error.message : String(error)).trim();
+
+interface GitObject {
+  /** `blob` for a file, `tree` for a directory. */
+  readonly type: string;
+  /** Path of the object relative to the repository root, `/`-separated. */
+  readonly repoPath: string;
+  /** Absolute path of the repository's working tree. */
+  readonly toplevel: string;
+}
+
+/**
+ * Resolve `<ref>:<path>` to an object type and a root-relative path.
+ * Git reads a path starting with `./` or `../` relative to the current
+ * directory and any other path relative to the repository root; the
+ * root-relative form is what the later tree reads need.
+ */
+const resolveGitObject = (
+  ref: string,
+  gitPath: string,
+  cwd?: string,
+): GitObject => {
+  const objectPath = toGitObjectPath(gitPath);
   try {
-    return execFileSync(
-      // eslint-disable-next-line sonarjs/no-os-command-from-path -- git is universally PATH-installed; aact is itself a CLI users invoke from a shell.
-      "git",
-      ["show", `${ref}:${toGitObjectPath(path)}`],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        ...(cwd ? { cwd } : {}),
-      },
+    const type = runGit(["cat-file", "-t", `${ref}:${objectPath}`], cwd).trim();
+    const [toplevel, prefix = ""] = runGit(
+      ["rev-parse", "--show-toplevel", "--show-prefix"],
+      cwd,
+    ).split("\n");
+    const isRelative =
+      objectPath.startsWith("./") || objectPath.startsWith("../");
+    const repoPath = path.posix.normalize(
+      isRelative ? `${prefix}${objectPath}` : objectPath,
+    );
+    return { type, repoPath, toplevel };
+  } catch (error) {
+    throw new DiffInputError(
+      "model.sourceNotFound",
+      `git ref "${ref}:${gitPath}" not found (${errorMessage(error)})`,
+      { ref, path: gitPath },
+    );
+  }
+};
+
+/**
+ * Write the ref's tree for the source's directory (the directory itself
+ * for a tree, the file's parent for a blob) into `scratchDir`, so
+ * relative `!include`s, Structurizr includes, compose `include:` and
+ * kubernetes directories resolve against the ref rather than the
+ * working tree. Uses a throwaway index file — the repository's own
+ * index and working tree are never touched. Returns the path to load.
+ */
+const materializeGitRef = (
+  ref: string,
+  object: GitObject,
+  scratchDir: string,
+): string => {
+  const isTree = object.type === "tree";
+  const dir = isTree ? object.repoPath : path.posix.dirname(object.repoPath);
+  const treeish = `${ref}:${dir === "." ? "" : dir}`;
+  // Keep the directory's own name: loaders that derive a workspace name
+  // from it (compose, kubernetes) then match the working-tree side.
+  const dirName =
+    dir === "." ? path.basename(object.toplevel) : path.posix.basename(dir);
+  const outDir = path.join(scratchDir, "tree", dirName);
+  const env = { GIT_INDEX_FILE: path.join(scratchDir, "index") };
+  const cwd = object.toplevel;
+  try {
+    runGit(["read-tree", treeish], cwd, env);
+    runGit(
+      [
+        "checkout-index",
+        "--all",
+        "--force",
+        // checkout-index joins the prefix and the entry path verbatim.
+        `--prefix=${outDir.replaceAll("\\", "/")}/`,
+      ],
+      cwd,
+      env,
     );
   } catch (error) {
     throw new DiffInputError(
       "model.sourceNotFound",
-      `git ref "${ref}:${path}" not found (git show failed: ${
-        error instanceof Error ? error.message : String(error)
-      })`,
-      { ref, path },
+      `git ref "${treeish}" could not be read (${errorMessage(error)})`,
+      { ref, path: object.repoPath },
     );
   }
+  return isTree
+    ? outDir
+    : path.join(outDir, path.posix.basename(object.repoPath));
 };
 
 const readStdin = (): string => readFileSync(0, "utf8");
 
 /**
- * Pick a sensible suffix for the scratch tmp file so loaders that key off
- * extension still behave correctly.
+ * Suffix for the stdin scratch file so loaders that key off extension
+ * still behave correctly.
  */
-const scratchExt = (arg: string, formatHint: string): string => {
-  if (arg === "-") {
-    return formatHint === "model-json" ? ".aact.json" : `.${formatHint}`;
-  }
-  return path.extname(splitGitRef(arg).path) || `.${formatHint}`;
-};
+const stdinScratchExt = (formatHint: string): string =>
+  formatHint === "model-json" ? ".aact.json" : `.${formatHint}`;
 
 const COMPOSE_BASES = new Set([
   "compose.yaml",
@@ -147,6 +232,18 @@ export interface LoadBaselineInput {
   readonly cwd?: string;
   /** Per-format loader options. */
   readonly options?: unknown;
+  /**
+   * Format used when neither `formatOverride` nor the path decides one —
+   * typically the configured `source.type`.
+   */
+  readonly fallbackFormat?: string;
+  /**
+   * Loader options keyed by format name, applied when `options` is unset
+   * and the side resolves to that format. Lets a baseline share the
+   * configured `source.options` (e.g. a naming transform) with the
+   * current side, so the same file does not diff against itself.
+   */
+  readonly optionsByFormat?: Readonly<Record<string, unknown>>;
 }
 
 export interface LoadBaselineResult {
@@ -155,46 +252,61 @@ export interface LoadBaselineResult {
   readonly side: DiffSide;
 }
 
-export const loadBaseline = async (
-  input: LoadBaselineInput,
-): Promise<LoadBaselineResult> => {
-  const { arg, formatOverride, sideLabel, cwd, options } = input;
+interface InspectedInput {
+  /** Format inferred from the path, if any. */
+  readonly detected?: string;
+  /** Present for `<ref>:<path>` inputs. */
+  readonly gitObject?: { readonly ref: string; readonly object: GitObject };
+}
 
-  let formatHint: string | undefined = formatOverride;
-  let sourceLabel: string;
-  let pathForContent:
-    | { kind: "file"; arg: string }
-    | { kind: "git"; ref: string; path: string }
-    | { kind: "stdin" };
-
+/** Validate the input argument and infer its format from the path. */
+const inspectInput = (
+  arg: string,
+  formatOverride: string | undefined,
+  sideLabel: string,
+  cwd: string | undefined,
+): InspectedInput => {
   if (arg === "-") {
-    pathForContent = { kind: "stdin" };
-    sourceLabel = `<stdin:${sideLabel}>`;
-    if (!formatHint) {
+    if (!formatOverride) {
       throw new DiffInputError(
         "format.unknown",
         `${sideLabel} reads from stdin — pass --${sideLabel}-format <fmt> to specify (${knownFormatNames().join(", ")})`,
       );
     }
-  } else if (isGitRef(arg)) {
-    const { ref, path: gitPath } = splitGitRef(arg);
-    pathForContent = { kind: "git", ref, path: gitPath };
-    sourceLabel = arg;
-    formatHint = formatHint ?? detectFormatFromPath(gitPath);
-  } else {
-    if (!existsSync(arg)) {
-      throw new DiffInputError(
-        "model.sourceNotFound",
-        `${sideLabel} file not found: ${arg}`,
-        { path: arg },
-      );
-    }
-    const isDirectory = statSync(arg).isDirectory();
-    pathForContent = { kind: "file", arg };
-    sourceLabel = arg;
-    formatHint = formatHint ?? detectFormatFromPath(arg, isDirectory);
+    return {};
   }
+  if (isGitRef(arg)) {
+    const { ref, path: gitPath } = splitGitRef(arg);
+    const object = resolveGitObject(ref, gitPath, cwd);
+    return {
+      gitObject: { ref, object },
+      detected: detectFormatFromPath(gitPath, object.type === "tree"),
+    };
+  }
+  if (!existsSync(arg)) {
+    throw new DiffInputError(
+      "model.sourceNotFound",
+      `${sideLabel} file not found: ${arg}`,
+      { path: arg },
+    );
+  }
+  return { detected: detectFormatFromPath(arg, statSync(arg).isDirectory()) };
+};
 
+export const loadBaseline = async (
+  input: LoadBaselineInput,
+): Promise<LoadBaselineResult> => {
+  const { arg, formatOverride, sideLabel, cwd } = input;
+
+  const { detected, gitObject } = inspectInput(
+    arg,
+    formatOverride,
+    sideLabel,
+    cwd,
+  );
+  const sourceLabel = arg === "-" ? `<stdin:${sideLabel}>` : arg;
+
+  const formatHint = formatOverride ?? detected ?? input.fallbackFormat;
   if (!formatHint) {
     throw new DiffInputError(
       "format.unknown",
@@ -202,25 +314,10 @@ export const loadBaseline = async (
       { arg },
     );
   }
-
-  let rawContent: string | undefined;
-  switch (pathForContent.kind) {
-    case "stdin": {
-      rawContent = readStdin();
-      break;
-    }
-    case "git": {
-      rawContent = readGitRefBytes(
-        pathForContent.ref,
-        pathForContent.path,
-        cwd,
-      );
-      break;
-    }
-    case "file": {
-      break;
-    }
-  }
+  const options =
+    input.options === undefined
+      ? input.optionsByFormat?.[formatHint]
+      : input.options;
 
   let format: Awaited<ReturnType<typeof loadFormat>>;
   try {
@@ -241,17 +338,25 @@ export const loadBaseline = async (
   }
 
   let pathForLoad = arg;
-  let scratchDir: string | undefined;
-  if (rawContent !== undefined) {
-    scratchDir = mkdtempSync(path.join(tmpdir(), "aact-diff-"));
-    pathForLoad = path.join(
-      scratchDir,
-      `baseline${scratchExt(arg, formatHint)}`,
-    );
-    writeFileSync(pathForLoad, rawContent, "utf8");
-  }
+  const scratchDir =
+    arg === "-" || gitObject
+      ? mkdtempSync(path.join(tmpdir(), "aact-diff-"))
+      : undefined;
 
   try {
+    if (scratchDir && gitObject) {
+      pathForLoad = materializeGitRef(
+        gitObject.ref,
+        gitObject.object,
+        scratchDir,
+      );
+    } else if (scratchDir) {
+      pathForLoad = path.join(
+        scratchDir,
+        `baseline${stdinScratchExt(formatHint)}`,
+      );
+      writeFileSync(pathForLoad, readStdin(), "utf8");
+    }
     const result = await format.load(pathForLoad, options);
     return {
       model: result.model,
@@ -262,7 +367,7 @@ export const loadBaseline = async (
     if (error instanceof DiffInputError) throw error;
     throw new DiffInputError(
       "model.parseError",
-      `${sourceLabel}: ${error instanceof Error ? error.message : String(error)}`,
+      `${sourceLabel}: ${errorMessage(error)}`,
       { path: sourceLabel },
     );
   } finally {
