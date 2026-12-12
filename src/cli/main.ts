@@ -146,6 +146,61 @@ const reportUsageError = async (
   await reporter.emit({ envelope });
 };
 
+const kebab = (name: string): string =>
+  name.replaceAll(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+
+/** citty's error shape, so `reportUsageError` treats it like its own. */
+const usageError = (code: string, message: string): Error =>
+  Object.assign(new Error(message), { name: "CLIError", code });
+
+/**
+ * citty ignores flags a command does not declare, so a typo passes
+ * silently — and `check --fix --dryrun` writes to disk what the user
+ * meant only to preview. Reject any flag the resolved command does not
+ * declare (by name, kebab or camel form, alias, or `--no-` negation).
+ */
+export const assertKnownFlags = async (
+  root: AnyCommand,
+  rawArgs: readonly string[],
+): Promise<void> => {
+  const { cmd } = await resolveCommandPath(root, rawArgs);
+  // A command with subcommands did not resolve to a leaf (`aact bogus`):
+  // citty reports that as an unknown command, which is the better error.
+  if (await resolveValue(cmd.subCommands)) return;
+  interface FlagDef {
+    readonly type?: string;
+    readonly alias?: string | readonly string[];
+  }
+  const defs: Readonly<Record<string, FlagDef>> =
+    ((await resolveValue(cmd.args)) as
+      | Readonly<Record<string, FlagDef>>
+      | undefined) ?? {};
+  // Read process-wide rather than per command (output/colors.ts).
+  const known = new Set<string>(["no-color"]);
+  for (const [name, def] of Object.entries(defs)) {
+    if (def.type === "positional") continue;
+    for (const n of [name, ...[def.alias ?? []].flat()]) {
+      known.add(n);
+      known.add(kebab(n));
+      if (def.type === "boolean") {
+        known.add(`no-${n}`);
+        known.add(`no-${kebab(n)}`);
+      }
+    }
+  }
+  for (const arg of rawArgs) {
+    if (arg === "--") break;
+    // A lone "-" is stdin; "-1" is a value, not a flag.
+    if (!arg.startsWith("-") || arg === "-" || /^-\d/.test(arg)) continue;
+    const name = arg.replace(/^--?/, "").split("=", 1)[0];
+    if (known.has(name)) continue;
+    throw usageError(
+      "EARG_UNKNOWN",
+      `Unknown option \`${arg.split("=", 1)[0]}\``,
+    );
+  }
+};
+
 /**
  * Run the aact CLI. Mirrors citty's `runMain` (help, version, dispatch)
  * with aact's exit-code and stream contract applied to the failures.
@@ -171,6 +226,7 @@ export const runCli = async (
       await exit(0);
       return;
     }
+    await assertKnownFlags(root, rawArgs);
     await runCommand(root, { rawArgs: [...rawArgs] });
   } catch (error) {
     const code = usageErrorCode(error);

@@ -219,3 +219,53 @@ describe("handleStdoutError — EPIPE", () => {
     expect(() => handleStdoutError(errno("EIO"))).toThrow("EIO");
   });
 });
+
+describe("runCli — unknown flags", () => {
+  const fixCmd = defineCommand({
+    meta: { name: "fix" },
+    args: {
+      "dry-run": { type: "boolean" },
+      renameThreshold: { type: "string" },
+      open: { type: "boolean", default: true },
+      output: { type: "string", alias: "o" },
+      json: { type: "boolean" },
+      source: { type: "positional", required: false },
+    },
+    run: () => {
+      ran();
+    },
+  });
+  const app = defineCommand({
+    meta: { name: "aact" },
+    subCommands: { fix: fixCmd },
+  });
+
+  beforeEach(() => ran.mockClear());
+
+  it("rejects a misspelt flag before the command runs (exit 2)", async () => {
+    await runCli(app, ["fix", "--dryrun", "--json"]);
+    const env = JSON.parse(stdout()) as Envelope;
+    expect(env.diagnostics[0]).toMatchObject({
+      kind: "cli.usage",
+      message: "Unknown option `--dryrun`",
+      context: { code: "EARG_UNKNOWN" },
+    });
+    expect(ran).not.toHaveBeenCalled();
+    expect(exitSpy).toHaveBeenCalledWith(2);
+  });
+
+  it.each([
+    [["fix", "--dry-run"]],
+    [["fix", "--rename-threshold", "0.5"]],
+    [["fix", "--renameThreshold=0.5"]],
+    [["fix", "--no-open"]],
+    [["fix", "-o", "out"]],
+    [["fix", "-"]],
+    [["fix", "--no-color"]],
+    [["fix", "--", "--not-a-flag"]],
+  ])("accepts %j", async (args) => {
+    await runCli(app, args);
+    expect(ran).toHaveBeenCalledOnce();
+    expect(stderr()).not.toContain("Unknown option");
+  });
+});
