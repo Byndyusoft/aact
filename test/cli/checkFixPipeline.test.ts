@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { executeCheck } from "../../src/cli/commands/check";
+import { loadModel } from "../../src/cli/loadModel";
 import type { AactConfig } from "../../src/config";
 import type { SourceLocation } from "../../src/model";
 import { crudRule } from "../../src/rules";
@@ -198,6 +199,72 @@ describe("check --fix — a fix lands whole or not at all", () => {
     expect(
       result.diagnostics?.some((d) => d.context?.requires === "second"),
     ).toBe(true);
+  });
+});
+
+describe("check --fix — rewired relations keep what the author wrote", () => {
+  const edges = async (config: AactConfig) => {
+    const { model } = await loadModel(config);
+    return Object.values(model.elements).flatMap((e) =>
+      e.relations.map((r) => ({ from: e.name, ...r })),
+    );
+  };
+
+  it("keeps the direction of Rel_Back and drops BiRel's reverse edge", async () => {
+    const file = await source(
+      "a.puml",
+      [
+        'Container(orders, "Orders")',
+        'Container(billing, "Billing")',
+        'ContainerDb(orders_db, "Orders DB", "PostgreSQL")',
+        'ContainerDb(billing_db, "Billing DB", "PostgreSQL")',
+        'Rel_Back_Neighbor(orders_db, orders, "reads", "SQL")',
+        'BiRel(billing, billing_db, "writes", "SQL")',
+        "",
+      ].join("\n"),
+    );
+    const config = pumlConfig(file, { rules: { crud: true } });
+    const result = await executeCheck(config, { fix: true });
+    expect(result.exitCode).toBe(0);
+    const pairs = (await edges(config)).map((e) => `${e.from}->${e.to}`);
+    expect(pairs).toContain("orders->orders_repo");
+    expect(pairs).toContain("billing->billing_repo");
+    expect(pairs).not.toContain("orders_repo->orders");
+    expect(pairs).not.toContain("billing_repo->billing");
+    // a second run has nothing left to do
+    const again = await executeCheck(config, { fix: true });
+    expect(again.data.violations).toEqual([]);
+  });
+
+  it("keeps a Structurizr identifier and properties block", async () => {
+    const file = await source(
+      "a.dsl",
+      [
+        "workspace {",
+        "  model {",
+        '    pay = softwareSystem "Pay" "" "External"',
+        '    s = softwareSystem "S" {',
+        '      orders = container "Orders"',
+        '      r2 = orders -> pay "charges" "HTTPS" {',
+        '        url "https://wiki/x"',
+        "      }",
+        "    }",
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const config: AactConfig = {
+      source: { type: "structurizr", path: file },
+      rules: { acl: true },
+    };
+    const result = await executeCheck(config, { fix: true });
+    expect(result.exitCode).toBe(0);
+    expect(await readFile(file, "utf8")).toContain(
+      'r2 = pay_acl -> pay "charges" "HTTPS" {',
+    );
+    const toPay = (await edges(config)).find((e) => e.to === "pay");
+    expect(toPay).toMatchObject({ from: "pay_acl", link: "https://wiki/x" });
   });
 });
 
@@ -562,11 +629,11 @@ describe("check --fix — Structurizr nested relationships", () => {
       [
         '      api = container "API" {',
         "      }",
-        '      api_acl = container "API ACL" {',
+        '      ext_acl = container "Ext ACL" {',
       ].join("\n"),
     );
-    expect(text).toContain('      api -> api_acl "calls"\n');
-    expect(text).toContain('      api_acl -> ext "calls"\n');
+    expect(text).toContain('      api -> ext_acl "calls"\n');
+    expect(text).toContain('      ext_acl -> ext "calls"\n');
   });
 });
 

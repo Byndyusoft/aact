@@ -244,6 +244,18 @@ export const structurizrDslSyntax: FormatSyntax = {
   // full model name, which resolves from any scope (dotted paths
   // included under `!identifiers hierarchical`).
   relationDecl: (from, to, opts) => {
+    if (opts?.bidirectional) {
+      const one = { ...opts, bidirectional: false };
+      const reverse = { source: to, destination: from };
+      return [
+        structurizrDslSyntax.relationDecl(from, to, one),
+        structurizrDslSyntax.relationDecl(
+          reverse.source,
+          reverse.destination,
+          one,
+        ),
+      ].join("\n");
+    }
     const description = opts?.description;
     const technology = opts?.technology;
     const parts = [`${from} -> ${to}`];

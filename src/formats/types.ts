@@ -101,6 +101,11 @@ export interface RelationDeclOptions {
    * string is still accepted (pre-3.1.1 callers) and written as-is.
    */
   readonly tags?: string | readonly string[];
+  /**
+   * Also the reverse edge `to → from` (C4-PUML `BiRel`; Structurizr, which
+   * has no bidirectional form, gets a second relationship).
+   */
+  readonly bidirectional?: boolean;
 }
 
 export interface FixCapability {

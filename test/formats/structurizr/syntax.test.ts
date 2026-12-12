@@ -229,3 +229,14 @@ describe("structurizrDslSyntax.rewriteRelation", () => {
     expect(rewrite('a -> b "unterminated', rel, rel)).toBeUndefined();
   });
 });
+
+describe("structurizrDslSyntax.relationDecl — bidirectional", () => {
+  it("writes the reverse edge as a second relationship", () => {
+    expect(
+      structurizrDslSyntax.relationDecl("a", "b", {
+        description: "sync",
+        bidirectional: true,
+      }),
+    ).toBe('a -> b "sync"\nb -> a "sync"');
+  });
+});

@@ -1,14 +1,19 @@
 import consola from "consola";
 
-import type { Element, Relation, SourceLocation } from "../model";
+import type { Element, Model, Relation, SourceLocation } from "../model";
 import { allElements, getElement, targetOf } from "../model";
 import { insertLinesAfter, isWithin, replaceRelation } from "./lib/fixText";
 import {
   DEFAULT_ACL_NAME_PATTERNS,
   matchesAnyName,
 } from "./lib/namingPatterns";
-import { detectNamingConvention, joinName } from "./lib/namingUtils";
+import {
+  detectNamingConvention,
+  joinName,
+  splitScopedName,
+} from "./lib/namingUtils";
 import type {
+  FixContext,
   FixResult,
   RelatedLocation,
   RuleDefinition,
@@ -50,25 +55,108 @@ const isAcl = (element: Element, options: AclOptions | undefined): boolean => {
 const needsAcl = (element: Element): boolean =>
   element.kind !== "Person" && !element.external;
 
+/**
+ * What an ACL wraps: an external system (or container, database…). An
+ * external Person is someone we talk to — an email, a notification — not a
+ * foreign model to translate.
+ */
+const isForeign = (element: Element | undefined): element is Element =>
+  element?.external === true && element.kind !== "Person";
+
+const foreignRelations = (model: Model, element: Element): Relation[] =>
+  element.relations.filter((r) => isForeign(targetOf(model, r)));
+
+/**
+ * An API gateway that forwards to an external system is the egress point
+ * the `apiGateway` rule asks for, not a domain service leaking a foreign
+ * model; wrapping it in its own ACL would put the adapter behind the
+ * gateway. Recognised the way people name them: `gateway` / `gw` in a
+ * tag, the identifier or the label.
+ */
+const looksLikeGateway = (element: Element): boolean =>
+  [element.name, element.label, ...element.tags].some((text) =>
+    /gateway|(?:^|[^a-z])gw(?:$|[^a-z])/i.test(text),
+  );
+
 /** The ACL lives on the same C4 level as the element it fronts. */
 const aclKindFor = (kind: Element["kind"]): Element["kind"] => {
   if (kind.startsWith("Component")) return "Component";
   return kind === "System" ? "System" : "Container";
 };
 
+type Located<T> = T & { readonly sourceLocation: SourceLocation };
+
+const hasLocation = <T extends { readonly sourceLocation?: SourceLocation }>(
+  x: T,
+): x is Located<T> => x.sourceLocation !== undefined;
+
+/** `a` ends before `b` starts, in the same file. */
+const isBefore = (a: SourceLocation, b: SourceLocation): boolean =>
+  a.file === b.file && a.end.offset <= b.start.offset;
+
+/** The later of two declarations (the first when they are in different files). */
+const later = (a: SourceLocation, b: SourceLocation): SourceLocation =>
+  isBefore(a, b) ? b : a;
+
+const locationKey = (loc: SourceLocation): string =>
+  `${loc.file}\u0000${loc.end.offset}`;
+
+/** One consumer → external relation the fix reroutes. */
+interface Call {
+  readonly consumer: Located<Element>;
+  readonly rel: Located<Relation>;
+}
+
+/** What one external system's ACL needs: who calls it, and the ACL. */
+interface Plan {
+  readonly external: Element;
+  readonly calls: readonly Call[];
+  readonly acl: string;
+  /** Existing ACL declaration, or `undefined` when the fix declares it. */
+  readonly existing?: Located<Element>;
+}
+
+/**
+ * An existing ACL in front of `external`: one that already calls it,
+ * preferring one that fronts nothing else, then by name.
+ */
+const findFrontingAcl = (
+  model: Model,
+  external: string,
+  options: AclOptions | undefined,
+): Element | undefined =>
+  allElements(model)
+    .filter(
+      (e) =>
+        needsAcl(e) &&
+        isAcl(e, options) &&
+        e.relations.some((r) => r.to === external),
+    )
+    .map((e) => ({
+      e,
+      others: new Set(
+        foreignRelations(model, e)
+          .map((r) => r.to)
+          .filter((to) => to !== external),
+      ).size,
+    }))
+    .sort((a, b) => a.others - b.others || a.e.name.localeCompare(b.e.name))
+    .at(0)?.e;
+
 /**
  * Anti-corruption Layer: контейнер, который зовёт внешние системы, должен
  * быть тэгирован как ACL.
  *
  * v3: внешние системы определяются через `target.external === true`
- * (orthogonal flag), не через kind == "System_Ext".
+ * (orthogonal flag), не через kind == "System_Ext". External Persons are
+ * not systems to wrap.
  */
 export const aclRule: RuleDefinition<AclOptions> = {
   name: "acl",
   description:
     "Containers calling external systems must be tagged as ACL (Anti-corruption Layer)",
   rationale:
-    "An external system has its own model — vocabulary, error codes, serialisation, evolution cadence — that you don't control. When a domain service talks to it directly, that external model leaks: a schema change upstream forces ripple edits across every consumer. An Anti-corruption Layer is a translation boundary: one adapter container per external system, owning protocol/parsing concerns, exposing a domain-friendly API inward. The rest of the architecture stays oblivious of the foreign shape. Note for `--fix`: the ACL the auto-fix adds keeps the original technology on its edge to the external system, so with `apiGateway` enabled (as `aact init` configures) that new ACL is reported by `apiGateway` next — route it through your gateway by hand.",
+    "An external system has its own model — vocabulary, error codes, serialisation, evolution cadence — that you don't control. When a domain service talks to it directly, that external model leaks: a schema change upstream forces ripple edits across every consumer. An Anti-corruption Layer is a translation boundary: one adapter container per external system, owning protocol/parsing concerns, exposing a domain-friendly API inward. The rest of the architecture stays oblivious of the foreign shape. Note for `--fix`: it routes every caller of an external system through one ACL for that system — the ACL that already calls it if there is one, otherwise a new `<external>_acl` — and leaves an element that looks like an API gateway (`gateway` / `gw` in its name, label or tags) for you to resolve. The ACL keeps the original technology on its edge to the external system, so with `apiGateway` enabled (as `aact init` configures) a new ACL is reported by `apiGateway` next — route it through your gateway by hand.",
   examples: [
     {
       label: "bad",
@@ -93,9 +181,7 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
 
     for (const element of allElements(model)) {
       if (!needsAcl(element)) continue;
-      const externalRelations = element.relations.filter(
-        (r) => targetOf(model, r)?.external === true,
-      );
+      const externalRelations = foreignRelations(model, element);
 
       if (!isAcl(element, options) && externalRelations.length > 0) {
         const names = externalRelations.map((r) => r.to).join(", ");
@@ -128,109 +214,256 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
     return violations;
   },
 
+  /**
+   * One ACL per external system (the ADR's adapter): every caller of an
+   * external system is routed through the ACL that already calls it, or
+   * through a new `<external>_acl` declared next to the first caller. A
+   * caller's relation becomes the ACL's (edited in place, so its labels,
+   * links and layout stay) and the caller gets a hop to the ACL instead.
+   * Fixes that write next to the same declaration are one `FixResult`, so
+   * they land together.
+   */
   fix(ctx) {
-    const { model, violations, syntax, options } = ctx;
+    const { model, violations, options } = ctx;
     const tag = options?.tag ?? "acl";
     const convention = detectNamingConvention(model);
-    const results: FixResult[] = [];
 
+    // Who calls which external system, in violation order.
+    const byExternal = new Map<string, Call[]>();
     for (const violation of violations) {
       const element = model.elements[violation.target];
-      if (!element?.sourceLocation || !needsAcl(element)) continue;
-
-      const externalRels = element.relations.filter(
-        (r) => targetOf(model, r)?.external === true,
-      );
-      if (externalRels.length === 0) continue;
-
-      const aclName = joinName(element.name, "acl", convention);
-      if (aclName in model.elements) {
+      if (!element || !hasLocation(element) || !needsAcl(element)) continue;
+      const located = foreignRelations(model, element).filter(hasLocation);
+      if (located.length === 0) continue;
+      if (looksLikeGateway(element)) {
         consola.warn(
-          `fix acl: skipping ${element.name} — ${aclName} already exists`,
+          `fix acl: skipping ${element.name} — it looks like an API gateway; an ACL behind it would not help. Route its callers through an ACL by hand, or tag it "${tag}" if it is the adapter.`,
         );
         continue;
       }
+      for (const rel of located) {
+        const calls = byExternal.get(rel.to) ?? [];
+        calls.push({ consumer: element, rel });
+        byExternal.set(rel.to, calls);
+      }
+    }
 
-      // A relationship nested in the element's own block (Structurizr
-      // `api = container { -> ext }`) can't just be re-sourced in place:
-      // the ACL is declared after that block, and a relationship from an
-      // element not declared yet is dropped by the loader. Those move out,
-      // next to the new ACL; the rest are re-sourced where they are.
-      const elementLoc = element.sourceLocation;
-      const located = externalRels.filter(
-        (r): r is typeof r & { sourceLocation: SourceLocation } =>
-          r.sourceLocation !== undefined,
+    const plans: Plan[] = [];
+    const planned = new Set<string>();
+    for (const [externalName, calls] of byExternal) {
+      const external = model.elements[externalName];
+      const fronting = findFrontingAcl(model, externalName, options);
+      if (fronting) {
+        if (!hasLocation(fronting)) continue;
+        plans.push({ external, calls, acl: fronting.name, existing: fronting });
+        continue;
+      }
+      // Declared in the first caller's scope, named after what it wraps.
+      const anchor = calls[0].consumer.name;
+      const { scope } = splitScopedName(anchor);
+      const { local } = splitScopedName(externalName);
+      const acl = scope + joinName(local, "acl", convention);
+      const clash = model.elements[acl];
+      if (clash && !(isAcl(clash, options) && hasLocation(clash))) {
+        consola.warn(
+          `fix acl: skipping ${externalName} — ${acl} already exists and is not an ACL`,
+        );
+        continue;
+      }
+      if (planned.has(acl)) {
+        consola.warn(
+          `fix acl: skipping ${externalName} — ${acl} is already planned for another external system`,
+        );
+        continue;
+      }
+      planned.add(acl);
+      plans.push(
+        clash && hasLocation(clash)
+          ? { external, calls, acl, existing: clash }
+          : { external, calls, acl },
       );
-      // Nothing to re-source: adding an unused ACL wouldn't fix anything.
-      if (located.length === 0) continue;
-      const nested = located.filter((r) =>
-        isWithin(r.sourceLocation, elementLoc),
-      );
-      const inPlace = located.filter((r) => !nested.includes(r));
-      const relOpts = (rel: Relation) => ({
-        description: rel.description,
-        technology: rel.technology,
-        tags: rel.tags,
-      });
+    }
 
-      // The hop element → ACL carries what the element was asking the
-      // external system for; the protocol stays on ACL → external.
-      const labels = [
-        ...new Set(
-          externalRels
-            .map((r) => r.description)
-            .filter((d) => d !== undefined && d !== ""),
-        ),
-      ];
+    return buildFixes(plans, ctx, tag);
+  },
+};
 
-      // The new ACL container, its hop edge and any moved relationships go
-      // in as one block right after the offending element — a second anchor
-      // "after the new container" wouldn't exist in the source yet.
-      const newDecls = [
+interface Block {
+  readonly anchor: SourceLocation;
+  /** Plan that opened the block; its group owns it. */
+  readonly owner: number;
+  readonly decls: string[];
+  readonly rels: string[];
+}
+
+/** Edits for each plan, merged into one `FixResult` per shared insertion point. */
+const buildFixes = (
+  plans: readonly Plan[],
+  ctx: FixContext<AclOptions>,
+  tag: string,
+): FixResult[] => {
+  const { model, syntax } = ctx;
+  const blocks = new Map<string, Block>();
+  // Plans that write into the same block must land together: one group.
+  const groupOf = plans.map((_, i) => i);
+  const join = (a: number, b: number): void => {
+    const from = groupOf[b];
+    const to = groupOf[a];
+    groupOf.forEach((g, i) => {
+      if (g === from) groupOf[i] = to;
+    });
+  };
+  const block = (anchor: SourceLocation, plan: number): Block => {
+    const key = locationKey(anchor);
+    const existing = blocks.get(key);
+    if (existing) {
+      join(existing.owner, plan);
+      return existing;
+    }
+    const created: Block = { anchor, owner: plan, decls: [], rels: [] };
+    blocks.set(key, created);
+    return created;
+  };
+  const otherEdits = plans.map((): SourceEdit[] => []);
+
+  plans.forEach((plan, index) => {
+    let first = plan.calls[0].consumer.sourceLocation;
+    for (const { consumer } of plan.calls) {
+      if (isBefore(consumer.sourceLocation, first))
+        first = consumer.sourceLocation;
+    }
+    // Where the ACL is (or will be) declared.
+    const aclAt = plan.existing?.sourceLocation ?? first;
+    if (!plan.existing) {
+      block(first, index).decls.push(
         syntax.containerDecl({
-          name: aclName,
-          label: `${element.label} ACL`,
-          kind: aclKindFor(element.kind),
+          name: plan.acl,
+          label: `${plan.external.label} ACL`,
+          kind: aclKindFor(plan.calls[0].consumer.kind),
           external: false,
           description: "",
           tags: [tag],
           relations: [],
         }),
-        syntax.relationDecl(
-          element.name,
-          aclName,
-          labels.length > 0 ? { description: labels.join("; ") } : undefined,
-        ),
-        ...nested.map((rel) =>
-          syntax.relationDecl(aclName, rel.to, relOpts(rel)),
-        ),
-      ];
-
-      const edits: SourceEdit[] = [
-        insertLinesAfter(elementLoc, newDecls, ctx.readSource),
-        ...nested.map(
-          (rel): SourceEdit => ({ kind: "remove", range: rel.sourceLocation }),
-        ),
-        ...inPlace.map((rel) =>
-          replaceRelation(
-            rel,
-            element.name,
-            aclName,
-            rel.to,
-            relOpts(rel),
-            syntax,
-            ctx.readSource,
-          ),
-        ),
-      ];
-
-      results.push({
-        ruleId: "acl",
-        description: `Add ACL layer for ${element.name}`,
-        edits,
-      });
+      );
     }
+    const aclElement = plan.existing;
+    const consumers = [...new Set(plan.calls.map((c) => c.consumer))];
+    for (const consumer of consumers) {
+      const rels = plan.calls
+        .filter((c) => c.consumer === consumer)
+        .map((c) => c.rel);
+      // A relation the external system has back to the consumer from the
+      // same declaration (C4-PUML `BiRel`) is a two-way integration: the
+      // ACL takes both directions.
+      const twoWay = rels.some((rel) => isBidirectional(model, consumer, rel));
+      const at = block(later(consumer.sourceLocation, aclAt), index);
+      const alreadyHops = consumer.relations.some((r) => r.to === plan.acl);
+      if (!alreadyHops) {
+        const labels = [
+          ...new Set(
+            rels
+              .map((r) => r.description)
+              .filter((d) => d !== undefined && d !== ""),
+          ),
+        ];
+        at.rels.push(
+          syntax.relationDecl(consumer.name, plan.acl, {
+            ...(labels.length > 0 ? { description: labels.join("; ") } : {}),
+            ...(twoWay ? { bidirectional: true } : {}),
+          }),
+        );
+      }
+      for (const rel of rels) {
+        const opts = {
+          description: rel.description,
+          technology: rel.technology,
+          tags: rel.tags,
+        };
+        const duplicate = aclElement?.relations.some(
+          (r) =>
+            r.to === rel.to &&
+            (r.description ?? "") === (rel.description ?? "") &&
+            (r.technology ?? "") === (rel.technology ?? ""),
+        );
+        if (duplicate) {
+          otherEdits[index].push({ kind: "remove", range: rel.sourceLocation });
+          continue;
+        }
+        // In place when the relation already sits after both its source
+        // and the ACL declaration — nested in the consumer's own block or
+        // ahead of the ACL, it would reference an element not declared
+        // yet, so it moves next to the hop instead.
+        const inPlace =
+          !isWithin(rel.sourceLocation, consumer.sourceLocation) &&
+          (rel.sourceLocation.file !== aclAt.file ||
+            isBefore(aclAt, rel.sourceLocation));
+        if (inPlace) {
+          otherEdits[index].push(
+            replaceRelation(
+              rel,
+              consumer.name,
+              plan.acl,
+              rel.to,
+              opts,
+              syntax,
+              ctx.readSource,
+              { keepBidirectional: true },
+            ),
+          );
+        } else {
+          otherEdits[index].push({ kind: "remove", range: rel.sourceLocation });
+          at.rels.push(
+            syntax.relationDecl(plan.acl, rel.to, {
+              ...opts,
+              ...(isBidirectional(model, consumer, rel)
+                ? { bidirectional: true }
+                : {}),
+            }),
+          );
+        }
+      }
+    }
+  });
 
-    return results;
-  },
+  const results: FixResult[] = [];
+  for (const group of new Set(groupOf)) {
+    const members = plans.flatMap((_, i) => (groupOf[i] === group ? [i] : []));
+    const edits: SourceEdit[] = [...blocks.values()]
+      .filter((b) => groupOf[b.owner] === group)
+      .map((b) =>
+        insertLinesAfter(b.anchor, [...b.decls, ...b.rels], ctx.readSource),
+      );
+    for (const i of members) edits.push(...otherEdits[i]);
+    if (edits.length === 0) continue;
+    results.push({
+      ruleId: "acl",
+      description: members.map((i) => describe(plans[i])).join("; "),
+      edits,
+    });
+  }
+  return results;
 };
+
+const describe = (plan: Plan): string => {
+  const callers = [...new Set(plan.calls.map((c) => c.consumer.name))].join(
+    ", ",
+  );
+  return plan.existing
+    ? `Route ${callers} → ${plan.external.name} through ACL ${plan.acl}`
+    : `Add ACL ${plan.acl} for ${plan.external.name} (used by ${callers})`;
+};
+
+/** The external system declares the same relation back (C4-PUML `BiRel`). */
+const isBidirectional = (
+  model: Model,
+  consumer: Element,
+  rel: Located<Relation>,
+): boolean =>
+  model.elements[rel.to]?.relations.some(
+    (back) =>
+      back.to === consumer.name &&
+      back.sourceLocation !== undefined &&
+      locationKey(back.sourceLocation) === locationKey(rel.sourceLocation) &&
+      back.sourceLocation.start.offset === rel.sourceLocation.start.offset,
+  ) ?? false;

@@ -93,18 +93,17 @@ describe("Structurizr parser — positions survive pre-lex rewrites", () => {
     );
     expect(conflicts).toEqual([]);
     expect(content).toContain('"${TECH}"');
-    expect(content).toContain('orders_acl -> ext "pays"');
-    expect(content).toContain('billing_acl -> ext "charges"');
+    expect(content).toContain('ext_acl -> ext "pays"');
+    expect(content).toContain('ext_acl -> ext "charges"');
 
     const reparsed = parse(content);
     expect(reparsed.parseErrors).toEqual([]);
     expect(reparsed.model.elements["orders"].technology).toBe(
       "Java and Spring Boot",
     );
-    expect(reparsed.model.elements["orders_acl"]?.relations[0]?.to).toBe("ext");
-    expect(reparsed.model.elements["billing_acl"]?.relations[0]?.to).toBe(
-      "ext",
-    );
+    expect(
+      reparsed.model.elements["ext_acl"]?.relations.map((r) => r.to),
+    ).toEqual(["ext", "ext"]);
   });
 
   it("reports the right line for the element after a CRLF continuation", () => {

@@ -279,7 +279,7 @@ export const plantumlSyntax: FormatSyntax = {
     if (technology) parts.push(quotePlantumlText(technology));
     if (opts?.tags && opts.tags.length > 0)
       parts.push(`$tags=${quotePlantumlText([opts.tags].flat().join("+"))}`);
-    return `Rel(${parts.join(", ")})`;
+    return `${opts?.bidirectional ? "BiRel" : "Rel"}(${parts.join(", ")})`;
   },
   addTags,
   restyleRelation,
