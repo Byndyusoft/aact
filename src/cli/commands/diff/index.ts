@@ -80,10 +80,16 @@ const resolveCurrentInput = async (
   arg: string;
   formatOverride?: string;
   options?: unknown;
+  /** True when `current` came from `aact.config.ts → source`. */
+  fromConfig: boolean;
   resolvedConfigPath: string | null;
 }> => {
   if (explicitArg && explicitArg.length > 0) {
-    return { arg: explicitArg, resolvedConfigPath: configPath ?? null };
+    return {
+      arg: explicitArg,
+      fromConfig: false,
+      resolvedConfigPath: configPath ?? null,
+    };
   }
   try {
     const loaded = await loadAndValidateConfig(configPath);
@@ -91,6 +97,7 @@ const resolveCurrentInput = async (
       arg: loaded.config.source.path,
       formatOverride: loaded.config.source.type,
       options: loaded.config.source.options,
+      fromConfig: true,
       resolvedConfigPath: loaded.configPath ?? configPath ?? null,
     };
   } catch (error) {
@@ -204,19 +211,27 @@ export const diff = defineCommand({
       const currentInput = await resolveCurrentInput(args.current, args.config);
       resolvedConfigPath = currentInput.resolvedConfigPath;
 
+      const currentFormat =
+        args["current-format"] ?? currentInput.formatOverride;
+      // When `current` is the configured source, the baseline is read the
+      // same way: the configured type is the fallback format and, when
+      // the baseline resolves to the same format, the configured
+      // source.options (e.g. a naming transform) apply to it too —
+      // otherwise an unchanged file diffs against itself.
       const baseline = await loadBaseline({
         arg: args.baseline,
         formatOverride: args["baseline-format"],
         sideLabel: "baseline",
+        ...(currentInput.fromConfig && currentFormat
+          ? {
+              fallbackFormat: currentFormat,
+              optionsByFormat: { [currentFormat]: currentInput.options },
+            }
+          : {}),
       });
       const current = await loadBaseline({
         arg: currentInput.arg,
-        formatOverride: args["current-format"] ?? currentInput.formatOverride,
-        // Per-Format options пробрасываются ТОЛЬКО на current side —
-        // baseline берётся из git/файла без config контекста, и
-        // applying user-config options к baseline было бы surprising
-        // (например naming transform changed model элементов с тех
-        // пор как baseline был snapshot'нут).
+        formatOverride: currentFormat,
         options: currentInput.options,
         sideLabel: "current",
       });

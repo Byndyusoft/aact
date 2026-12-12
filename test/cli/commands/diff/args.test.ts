@@ -60,3 +60,59 @@ describe("aact diff — rename detection flag", () => {
     ]);
   });
 });
+
+describe("aact diff — configured source options reach the baseline", () => {
+  const COMPOSE = `services:
+  order-service:
+    image: acme/order:1
+    depends_on: [order-db]
+  order-db:
+    image: postgres:16
+`;
+
+  const runConfigured = async (
+    baselineName: string,
+  ): Promise<{ exitCode: number; actions: string[] }> => {
+    const configPath = path.join(workDir, "aact.config.ts");
+    await fs.writeFile(path.join(workDir, "compose.yml"), COMPOSE);
+    await fs.mkdir(path.join(workDir, "base"));
+    await fs.writeFile(path.join(workDir, "base", baselineName), COMPOSE);
+    await fs.writeFile(
+      configPath,
+      `export default { source: { path: "./compose.yml", type: "compose", options: { naming: "kebab-to-camel" } } };\n`,
+    );
+    await runCommand(diff, {
+      rawArgs: [
+        path.join(workDir, "base", baselineName),
+        "--config",
+        configPath,
+        "--json",
+      ],
+    });
+    const out = stdoutSpy.mock.calls
+      .map((c: unknown[]) => String(c[0]))
+      .join("");
+    const env = JSON.parse(out) as {
+      exitCode: number;
+      data: { changes: { entity: string; action: string }[] };
+    };
+    return {
+      exitCode: env.exitCode,
+      actions: env.data.changes
+        .filter((c) => c.entity === "element")
+        .map((c) => c.action),
+    };
+  };
+
+  it("an unchanged compose file does not diff against itself", async () => {
+    const result = await runConfigured("compose.yml");
+    expect(result.actions).toEqual([]);
+    expect(result.exitCode).toBe(0);
+  });
+
+  it("uses the configured type for a baseline the path cannot classify", async () => {
+    const result = await runConfigured("snapshot.yml");
+    expect(result.actions).toEqual([]);
+    expect(result.exitCode).toBe(0);
+  });
+});
