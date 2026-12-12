@@ -403,3 +403,83 @@ describe("compose generate — round-trip via loader", () => {
     expect(loaded.elements.api?.relations.map((r) => r.to)).toContain("llama3");
   });
 });
+
+describe("compose generate — issues for what is not represented", () => {
+  it("reports no issues when the whole model is represented", () => {
+    const output = generate(
+      makeModel({
+        elements: [
+          { name: "api", relations: [{ to: "db" }, { to: "llama" }] },
+          { name: "db", kind: "ContainerDb" },
+          {
+            name: "llama",
+            kind: "System",
+            external: true,
+            technology: "AI model",
+          },
+        ],
+      }),
+    );
+    expect(output.issues).toBeUndefined();
+  });
+
+  it("lists persons, external systems, their relations and boundaries", () => {
+    const output = generate(
+      makeModel({
+        elements: [
+          { name: "user", kind: "Person", relations: [{ to: "api" }] },
+          {
+            name: "api",
+            relations: [{ to: "stripe" }, { to: "db" }, { to: "user" }],
+          },
+          { name: "db", kind: "ContainerDb" },
+          {
+            name: "stripe",
+            kind: "System",
+            external: true,
+            relations: [{ to: "api" }],
+          },
+          { name: "mail", kind: "System", external: true },
+        ],
+        boundaries: [{ name: "shop", elementNames: ["api", "db"] }],
+      }),
+    );
+    expect(output.issues).toEqual([
+      {
+        source: "compose",
+        code: "persons-dropped",
+        message: expect.stringContaining("not emitted: user"),
+        subjects: ["user"],
+      },
+      {
+        source: "compose",
+        code: "external-elements-dropped",
+        message: expect.stringContaining("not emitted: mail, stripe"),
+        subjects: ["mail", "stripe"],
+      },
+      {
+        source: "compose",
+        code: "relations-dropped",
+        message: expect.any(String),
+        subjects: [
+          "api -> stripe",
+          "api -> user",
+          "stripe -> api",
+          "user -> api",
+        ],
+      },
+      {
+        source: "compose",
+        code: "boundaries-dropped",
+        message: expect.stringContaining("not emitted: shop"),
+        subjects: ["shop"],
+      },
+    ]);
+    // The represented part still generates.
+    const parsed = YAML.parse(output.files[0].content) as {
+      services: Record<string, { depends_on?: string[] }>;
+    };
+    expect(Object.keys(parsed.services).toSorted()).toEqual(["api", "db"]);
+    expect(parsed.services.api.depends_on).toEqual(["db"]);
+  });
+});

@@ -60,8 +60,11 @@ export const composeLoadOptionsSchema = v.strictObject({
  *  - scaffold: архитектор пишет DSL → `aact generate compose` даёт
  *    starter `compose.yml` который dev-команда дополняет runtime'ом
  *    (volumes / env / ports / healthchecks);
- *  - round-trip контракт: `load(generate(M))` восстанавливает Model
- *    через aact-labels конвенцию.
+ *  - round-trip: `load(generate(M))` restores the part of the Model
+ *    Compose can represent (services, `depends_on`, AI models) via the
+ *    aact-labels convention. Persons, external non-AI systems,
+ *    relations touching them, and boundaries are not emitted — they are
+ *    listed in `FormatOutput.issues` (see `generate.ts`).
  *
  * `fix` не поддерживается — Compose не predicate target для C4-rule
  * autofix'ов; правила работают на DSL/PUML, compose это IaC mirror.
