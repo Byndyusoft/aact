@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { AactConfig } from "../../config";
-import type { Renderer } from "../output";
+import type { Diagnostic, Renderer } from "../output";
 import { ToolError } from "../output";
 import { findFreePort } from "../portProbe";
 import type { ExecuteResult } from "../run";
@@ -52,7 +52,11 @@ interface ViewCompanionModule {
     /** Optional explicit format hint for the baseline — useful for
      *  stdin input or non-canonical extensions. */
     readonly diffBaselineFormat?: string;
-  }) => Promise<{ readonly exitCode: 0 | 2; readonly url?: string | null }>;
+  }) => Promise<{
+    readonly exitCode: 0 | 2;
+    readonly url?: string | null;
+    readonly error?: string;
+  }>;
 }
 
 const isModuleNotFound = (error: unknown): boolean => {
@@ -334,12 +338,25 @@ export const executeView = async (
     ...(args.diff ? { diffBaseline: args.diff } : {}),
     ...(args["diff-format"] ? { diffBaselineFormat: args["diff-format"] } : {}),
   });
+  // A companion that failed to boot says why (newer @aact/view); an
+  // older one only printed it to stderr, so fall back to a generic note.
+  const diagnostics: Diagnostic[] =
+    result.exitCode === 2
+      ? [
+          {
+            kind: "view.bootFailed",
+            message: result.error ?? "aact view failed to start",
+            severity: "error",
+          },
+        ]
+      : [];
   return {
     data: {
       companion: "@aact/view",
       url: result.url ?? null,
     },
     exitCode: result.exitCode,
+    ...(diagnostics.length > 0 ? { diagnostics } : {}),
   };
 };
 

@@ -232,6 +232,28 @@ describe("executeView — happy path", () => {
     const result = await executeView(baseConfig, {}, null);
     expect(result.exitCode).toBe(2);
     expect(result.data.url).toBe("http://localhost:7314");
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        kind: "view.bootFailed",
+        message: "aact view failed to start",
+      }),
+    ]);
+  });
+
+  it("puts the companion's boot error into a view.bootFailed diagnostic", async () => {
+    companionState.runWorkbench = vi.fn().mockResolvedValue({
+      exitCode: 2,
+      url: null,
+      error: "baseline file not found: nope.puml",
+    });
+    const { executeView } = await loadView();
+
+    const result = await executeView(baseConfig, {}, null);
+    expect(result.diagnostics?.[0]).toMatchObject({
+      kind: "view.bootFailed",
+      message: "baseline file not found: nope.puml",
+      severity: "error",
+    });
   });
 });
 

@@ -49,6 +49,9 @@ export interface RunWorkbenchResult {
    *  before binding. Surfaced on the core CLI's `ViewData`
    *  envelope so CI / agents can pick up where the session went. */
   readonly url: string | null;
+  /** Why the boot failed, when `exitCode` is `2`. The core CLI turns it
+   *  into a `view.bootFailed` diagnostic so `--json` callers see it. */
+  readonly error?: string;
 }
 
 const sourceOf = (config: AactConfig): string =>
@@ -299,12 +302,7 @@ export const runWorkbench = async (
     return { exitCode: 0, url: server.url };
   } catch (error) {
     if (server) await server.close().catch(() => {});
-    // eslint-disable-next-line no-console
-    console.error(
-      `aact view boot failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-    return { exitCode: 2, url: server?.url ?? null };
+    const message = error instanceof Error ? error.message : String(error);
+    return { exitCode: 2, url: server?.url ?? null, error: message };
   }
 };
