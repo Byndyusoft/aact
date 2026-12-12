@@ -13,8 +13,7 @@ import {
 } from "../output/sarifUri";
 import type { ModelData } from "./model";
 
-const SARIF_SCHEMA =
-  "https://schemastore.azurewebsites.net/schemas/json/sarif-2.1.0-rtm.6.json";
+const SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json";
 const AACT_INFO_URI = "https://github.com/Byndyusoft/aact";
 
 /**

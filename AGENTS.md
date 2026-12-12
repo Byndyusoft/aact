@@ -116,8 +116,8 @@ and jumping happens internally.
 ## Setup (contributors)
 
 Use **pnpm 11**, not npm or yarn. Supported Node.js lines are the
-current LTS lines tested in CI: **22** and **24**. Node 26 is allowed
-while current, but CI support starts when it becomes LTS.
+current LTS lines tested in CI: **22**, **24** and **26**. An odd-numbered
+(non-LTS) release is allowed while current, but is not tested in CI.
 
 ```bash
 pnpm install --frozen-lockfile
