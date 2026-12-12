@@ -27,6 +27,8 @@ import {
   stripInlineDirectives,
   stripOpaqueBlocks,
 } from "./preParse";
+import type { Replacement, RewrittenSource } from "./rewriteMap";
+import { remapLexError, remapRange, remapTokens, rewrite } from "./rewriteMap";
 import { StructurizrLexer } from "./tokens";
 import { toModel } from "./toModel";
 import { buildAst } from "./visitor";
@@ -71,20 +73,14 @@ export const parseSource = (
   text: string,
   filePath: string,
 ): ChevrotainParseResult => {
-  // Pre-lexer pass A: collapse backslash-newline continuations into
-  // a single logical line, mirroring the reference parser's line
-  // preprocessing (`StructurizrDslParser.preProcessLines`). Without
-  // this, fixtures like multi-line.dsl that wrap a long
-  // `softwareSystem` declaration across several lines fail to parse.
-  const joined = joinContinuationLines(text);
-  // Pre-lexer pass B: expand `${NAME}` substitutions sourced from
-  // `!const NAME "VALUE"` / `!var NAME "VALUE"` declarations.
-  // Reference parser does this on every token (`StructurizrDslParser:
-  // 1385-1414`, STRING_SUBSTITUTION_PATTERN). We hoist it to the
-  // pre-lex stage so token positions stay coherent and downstream
-  // grammar doesn't need to think about it.
-  const substituted = expandSubstitutions(joined);
-  const lex = StructurizrLexer.tokenize(substituted);
+  // Pre-lexer rewrite: join backslash-newline continuations into one
+  // logical line (reference `StructurizrDslParser.preProcessLines`) and
+  // expand `${NAME}` substitutions from `!const` / `!var`
+  // (`STRING_SUBSTITUTION_PATTERN`). The rewrite keeps a position map
+  // so every token and range is moved back onto the original text
+  // before anything downstream turns it into a SourceLocation.
+  const source = preLexRewrite(text);
+  const lex = StructurizrLexer.tokenize(source.text);
 
   // Pre-parse passes in order:
   //   1. Normalise keyword case — rewrite lowercase keyword spellings
@@ -100,23 +96,35 @@ export const parseSource = (
   //      their inner tokens never reach the parser.
   //   4. Strip deployment-family blocks — recognised but not modelled.
   //   5. Strip inline `!docs` / `!decisions` / `!adrs` directives.
-  //   6. Convert hard-removed tokens (`!ref`/`enterprise`/…) into
+  //      Runs on rewritten positions, where a continued line is still
+  //      one logical line.
+  //   6. Move token positions back onto the original text.
+  //   7. Convert hard-removed tokens (`!ref`/`enterprise`/…) into
   //      explicit errors with replacement hints.
   const normalizedTokens = normalizeKeywordCase(lex.tokens);
   const archetyped = extractAndApplyArchetypes(normalizedTokens);
   const stripped = stripOpaqueBlocks(archetyped.tokens, filePath);
   const deployment = stripDeploymentBlocks(stripped.tokens, filePath);
   const inlineStripped = stripInlineDirectives(deployment.tokens);
-  const hardRemoved = findHardRemovedTokens(inlineStripped, filePath);
+  const remapped = remapTokens(inlineStripped, source);
+  const hardRemoved = findHardRemovedTokens(remapped, filePath);
+  const opaqueBlocks = stripped.blocks.map((b) => ({
+    ...b,
+    range: remapRange(b.range, source),
+  }));
+  const infoBlocks = deployment.blocks.map((b) => ({
+    ...b,
+    range: remapRange(b.range, source),
+  }));
 
   const { cst, errors: parserErrors } = parseStructurizrDsl(hardRemoved.tokens);
 
   const parseErrors: ChevrotainParseError[] = [];
-  for (const err of lex.errors) {
+  for (const err of lex.errors.map((e) => remapLexError(e, source))) {
     // Lex errors inside an opaque block (e.g. `*` in `include *` inside
     // `views { ... }`) are noise — the block is dropped before parsing,
     // so we drop the diagnostic too.
-    if (isInsideOpaqueBlock(err, stripped.blocks)) continue;
+    if (isInsideOpaqueBlock(err, opaqueBlocks)) continue;
     parseErrors.push({
       message: err.message,
       line: err.line ?? undefined,
@@ -139,14 +147,14 @@ export const parseSource = (
 
   const workspace = buildAst(cst, filePath);
   const loadResult = toModel(workspace);
-  const opaqueIssues = unsupportedOpaqueIssues(stripped.blocks);
+  const opaqueIssues = unsupportedOpaqueIssues(opaqueBlocks);
 
   return {
     model: loadResult.model,
     issues: [...loadResult.issues, ...opaqueIssues],
     parseErrors,
-    opaqueBlocks: stripped.blocks,
-    infoBlocks: deployment.blocks,
+    opaqueBlocks,
+    infoBlocks,
     archetypeAliases: archetyped.aliasMap,
   };
 };
@@ -169,64 +177,58 @@ const isSelectorBlock = (name: string): boolean =>
   name === "!relationship" ||
   name === "!relationships";
 
-/**
- * Replace every `\\\n[whitespace]*` with a single space so the
- * remaining text is one logical line per source line. The reference
- * parser (`StructurizrDslParser:1311-1383`) strips the leading
- * whitespace after the join; we use a single space to keep token
- * separation (`softwareSystem\` joined with `name "X"` becomes
- * `softwareSystem name "X"` rather than `softwareSystemname "X"`).
- *
- * Source positions in the joined string no longer match the original
- * file — line numbers from the lexer point at the joined-line index.
- * For downstream diagnostics this is acceptable: continuation lines
- * are by convention logically one line, and reference parser
- * diagnostics behave the same way.
- */
-/**
- * Walk the source one logical line at a time, collecting
- * `!const NAME "VALUE"` and `!var NAME "VALUE"` declarations into a
- * substitution table. Every `${NAME}` occurrence — in subsequent
- * lines AND inside text-block bodies (`"""..."""`) — is replaced with
- * the table value. Reference parser uses
- * `STRING_SUBSTITUTION_PATTERN = /\$\{([a-zA-Z0-9-_.]+)\}/g` and
- * iterates to a fixed point so a const can reference another const.
- *
- * Unknown `${NAME}` references are left verbatim — the reference
- * parser does the same (it stops substituting when no match is
- * found, leaving the token for the parser to error on).
- */
-const expandSubstitutions = (text: string): string => {
-  const pattern = /\$\{([a-zA-Z0-9_.-]+)\}/g;
-  // Scan declarations first. Permit both `"value"` (StringLiteral)
-  // and `"""value"""` (TextBlock) on the right-hand side; the
-  // declaration line itself is left in source so the grammar can
-  // still see `!const`/`!var` directives at parse time.
-  const constVar =
-    /!(?:const|var)\s+([a-zA-Z0-9_.-]+)\s+(?:"""([\s\S]*?)"""|"((?:[^"\\]|\\.)*)")/g;
-  const table = new Map<string, string>();
-  let match: RegExpExecArray | null;
-  while ((match = constVar.exec(text)) !== null) {
-    const name = match[1];
-    const value = match[2] ?? match[3] ?? "";
-    table.set(name, value);
-  }
-  // Iterate to a fixed point so chained references resolve
-  // (`!const A "${B}"; !const B "X"` → "X"). Bound the loop to 16
-  // passes to avoid runaway expansion on cyclic references.
-  let current = text;
-  for (let i = 0; i < 16; i++) {
-    const next = current.replaceAll(pattern, (raw, name: string) =>
-      table.has(name) ? table.get(name)! : raw,
-    );
-    if (next === current) break;
-    current = next;
-  }
-  return current;
-};
+const SUBSTITUTION = /\$\{([a-zA-Z0-9_.-]+)\}/g;
+const CONTINUATION = /\\\r?\n[ \t]*/g;
+const CONST_OR_VAR =
+  /!(?:const|var)\s+([a-zA-Z0-9_.-]+)\s+(?:"""([\s\S]*?)"""|"((?:[^"\\]|\\.)*)")/g;
 
-const joinContinuationLines = (text: string): string =>
-  text.replaceAll(/\\\r?\n[ \t]*/g, " ");
+/**
+ * Collect the rewrites the lexer needs, as replacements on the
+ * original text:
+ *
+ *  - every `\`-newline-indent continuation becomes one space, so the
+ *    continued lines read as one logical line (the reference strips
+ *    the indent; the space keeps `softwareSystem\` + `"X"` two tokens);
+ *  - every `${NAME}` with a known `!const` / `!var` value becomes that
+ *    value. Values may reference other names and are resolved
+ *    recursively; a cyclic or unknown reference stays verbatim, as in
+ *    the reference parser, for the grammar to error on.
+ *
+ * Declarations are collected from the whole file (on the continuation-
+ * joined text, so a declaration split across lines still counts).
+ */
+const preLexRewrite = (text: string): RewrittenSource => {
+  const table = new Map<string, string>();
+  for (const m of text.replaceAll(CONTINUATION, " ").matchAll(CONST_OR_VAR)) {
+    table.set(m[1], m[2] ?? m[3] ?? "");
+  }
+  const resolve = (value: string, seen: ReadonlySet<string>): string =>
+    value.replaceAll(SUBSTITUTION, (raw, name: string) => {
+      const next = table.get(name);
+      if (next === undefined || seen.has(name)) return raw;
+      return resolve(next, new Set([...seen, name]));
+    });
+
+  const replacements: Replacement[] = [];
+  for (const m of text.matchAll(CONTINUATION)) {
+    replacements.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      text: " ",
+    });
+  }
+  for (const m of text.matchAll(SUBSTITUTION)) {
+    const value = table.get(m[1]);
+    if (value === undefined) continue;
+    replacements.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      text: resolve(value, new Set([m[1]])),
+    });
+  }
+  replacements.sort((x, y) => x.start - y.start);
+  return rewrite(text, replacements);
+};
 
 const hardRemovedToParseError = (
   e: HardRemovedError,
