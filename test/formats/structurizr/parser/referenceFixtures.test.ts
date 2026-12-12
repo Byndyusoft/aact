@@ -65,10 +65,8 @@ maybe("Structurizr parser — reference DSL fixtures", () => {
 
   it("parses big-bank-plc.dsl with no parse errors", () => {
     const src = loadFixture("big-bank-plc.dsl");
-    const { model, parseErrors, opaqueBlocks, infoBlocks } = parseSource(
-      src,
-      "big-bank-plc.dsl",
-    );
+    const { model, parseErrors, opaqueBlocks, infoBlocks, issues } =
+      parseSource(src, "big-bank-plc.dsl");
 
     // The fixture mixes camelCase and lowercase keywords
     // (`softwareSystem` and `softwaresystem`), `group` blocks, deeply
@@ -104,16 +102,18 @@ maybe("Structurizr parser — reference DSL fixtures", () => {
     expect(model.elements["signinController"]?.kind).toBe("Component");
     expect(model.elements["securityComponent"]?.kind).toBe("Component");
 
-    // Explicit relationship: customer → internet banking system
+    // customer → internetBankingSystem targets a system with containers,
+    // which aact models as a boundary; boundaries can't receive relations,
+    // so the edge is dropped with an explaining issue instead of dangling.
     const customer = model.elements["customer"];
     expect(customer?.relations.length).toBeGreaterThan(0);
-    expect(customer?.relations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          to: "internetBankingSystem",
-          description: "Views account balances, and makes payments using",
-        }),
-      ]),
+    expect(customer?.relations.map((r) => r.to)).not.toContain(
+      "internetBankingSystem",
+    );
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        code: "relationship-destination-not-represented",
+      }),
     );
 
     // Only the user-authored tag survives — no implicit styling tags
