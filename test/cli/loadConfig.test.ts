@@ -45,6 +45,31 @@ describe("loadAndValidateConfig", () => {
     await expect(loadAndValidateConfig()).rejects.toThrow();
   });
 
+  it("lets a positional source fill a config that only sets rules", async () => {
+    mockLoadConfig.mockResolvedValue({
+      config: { rules: { crud: false } },
+      configFile: "/proj/aact.config.mjs",
+    });
+
+    await expect(loadAndValidateConfig()).rejects.toThrow();
+    const { config } = await loadAndValidateConfig(undefined, "main.puml");
+    expect(config.rules).toEqual({ crud: false });
+    expect(typeof config.source === "object" && config.source.path).toBe(
+      path.resolve("main.puml"),
+    );
+  });
+
+  it("keeps the config's own source when a positional is also given", async () => {
+    mockLoadConfig.mockResolvedValue({
+      config: { source: "arch.puml" },
+      configFile: "/proj/aact.config.mjs",
+    });
+    const { config } = await loadAndValidateConfig(undefined, "other.puml");
+    expect(typeof config.source === "object" && config.source.path).toBe(
+      "/proj/arch.puml",
+    );
+  });
+
   it("throws on extra fields in strictObject", async () => {
     mockLoadConfig.mockResolvedValue({
       config: {

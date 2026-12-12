@@ -212,7 +212,14 @@ export const cliCommandWithConfig = <TArgs extends ArgsDef, TData>(
       let loadError: unknown = null;
 
       try {
-        const loaded = await loadAndValidateConfig(explicitConfigPath);
+        const positional =
+          typeof ctx.args.source === "string" && ctx.args.source.length > 0
+            ? ctx.args.source
+            : undefined;
+        const loaded = await loadAndValidateConfig(
+          explicitConfigPath,
+          positional,
+        );
         config = loaded.config;
         // Prefer the path c12 actually resolved (covers both explicit
         // `--config <path>` and default discovery in cwd / parents).

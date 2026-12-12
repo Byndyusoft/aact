@@ -301,8 +301,23 @@ export interface LoadedConfig {
 
 export const loadAndValidateConfig = async (
   configPath?: string,
+  /**
+   * A positional SOURCE given on the command line. A config that only
+   * sets `rules` (no `source`) is valid then: the positional fills the
+   * gap before validation, so the config's rules still apply.
+   */
+  positionalSource?: string,
 ): Promise<LoadedConfig> => {
-  const { raw, configFile } = await loadRawConfig(configPath);
+  const loaded = await loadRawConfig(configPath);
+  const { configFile } = loaded;
+  const raw =
+    positionalSource !== undefined &&
+    typeof loaded.raw === "object" &&
+    loaded.raw !== null &&
+    !isAbsent(loaded.raw) &&
+    (loaded.raw as { source?: unknown }).source === undefined
+      ? { ...loaded.raw, source: resolve(positionalSource) }
+      : loaded.raw;
 
   // An explicit `--config` that points nowhere is a typo, not "no config":
   // name the path so it is not mistaken for the discovery fallback.
