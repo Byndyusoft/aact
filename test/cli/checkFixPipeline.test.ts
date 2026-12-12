@@ -458,3 +458,25 @@ describe("check --fix — fixesApplied.introduced counts violations", () => {
     });
   });
 });
+
+describe("check — nothing enabled", () => {
+  it("warns instead of passing silently when no rule runs", async () => {
+    const file = await source("a.puml", 'Container(a, "A")\n');
+    const result = await executeCheck(pumlConfig(file), {});
+    expect(result.exitCode).toBe(0);
+    expect(result.diagnostics?.map((d) => [d.kind, d.severity])).toContainEqual(
+      ["config.noRulesEnabled", "warning"],
+    );
+  });
+
+  it("stays quiet when a rule runs", async () => {
+    const file = await source("a.puml", 'Container(a, "A")\n');
+    const result = await executeCheck(
+      pumlConfig(file, { rules: { acyclic: true } }),
+      {},
+    );
+    expect(result.diagnostics?.map((d) => d.kind)).not.toContain(
+      "config.noRulesEnabled",
+    );
+  });
+});

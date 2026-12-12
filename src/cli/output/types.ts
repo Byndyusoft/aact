@@ -37,6 +37,7 @@ export type DiagnosticKind =
   | "config.invalidCustomRule"
   | "config.outputCollidesWithJson"
   | "config.missingOutputPath"
+  | "config.noRulesEnabled"
   // Format capability
   | "format.unsupportedFix"
   | "format.missingWritePath"

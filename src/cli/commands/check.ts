@@ -771,6 +771,16 @@ export const executeCheck = async (
   for (const issue of issues) diagnostics.push(issueToDiagnostic(issue));
 
   const results = runRules(model, config.rules, effective);
+  // A config without `rules` (or with every rule off) checks nothing; a
+  // clean exit 0 would read as "architecture is fine" in CI.
+  if (results.length === 0) {
+    diagnostics.push({
+      kind: "config.noRulesEnabled",
+      message:
+        "No rules are enabled, so nothing was checked. Enable rules under `rules` in the config (run `aact rule list` to see them).",
+      severity: "warning",
+    });
+  }
   const violations = flattenViolations(results, model);
   const summary = buildSummary(results);
   const mode = resolveMode(args);
