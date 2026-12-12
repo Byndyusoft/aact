@@ -276,3 +276,43 @@ describe("cohesionRule.check", () => {
     expect(bAViolation).toBeDefined();
   });
 });
+
+describe("cohesionRule — distinct edges only", () => {
+  it("a self-relation is not cohesion", () => {
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "a" }, { to: "x" }] },
+        { name: "x" },
+      ],
+      boundaries: [{ name: "s", elementNames: ["a"] }],
+    });
+    expect(cohesionRule.check(model).map((v) => v.message)).toEqual([
+      "coupling (1) > cohesion (0) — more cross-boundary dependencies than internal connections",
+    ]);
+  });
+
+  it("duplicate relations count once on both sides", () => {
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "b" }, { to: "x" }, { to: "x" }] },
+        { name: "b" },
+        { name: "x" },
+      ],
+      boundaries: [{ name: "s", elementNames: ["a", "b"] }],
+    });
+    // cohesion 1 (a → b), coupling 1 (a → x twice) — a tie is fine.
+    expect(cohesionRule.check(model)).toEqual([]);
+
+    const dupInside = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "b" }, { to: "b" }, { to: "x" }] },
+        { name: "b", relations: [{ to: "y" }] },
+        { name: "x" },
+        { name: "y" },
+      ],
+      boundaries: [{ name: "s", elementNames: ["a", "b"] }],
+    });
+    // cohesion 1 (not 2), coupling 2.
+    expect(cohesionRule.check(dupInside)).toHaveLength(1);
+  });
+});

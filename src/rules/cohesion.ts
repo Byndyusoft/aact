@@ -17,6 +17,8 @@ export type CohesionOptions = Record<string, never>;
  *   - cohesion = edges with both ends inside the set;
  *   - coupling = edges from inside the set to a non-external element
  *     outside it (external systems and dangling targets are ignored).
+ * An edge is a distinct (from, to) pair — duplicate relations count once
+ * — and self-relations are ignored.
  * The cascade check compares a parent's *own-level* cohesion (edges
  * inside the parent that are not internal to a single child) with the
  * sum of its children's cohesion.
@@ -50,12 +52,15 @@ const measure = (model: Model, boundary: Boundary): BoundaryMetrics => {
   for (const name of members) {
     const element = getElement(model, name);
     if (!element) continue;
-    for (const r of element.relations) {
-      if (members.has(r.to)) {
+    // Distinct targets: two `Rel`s between the same pair (reads + writes)
+    // are one connection, and a self-relation connects nothing.
+    for (const to of new Set(element.relations.map((r) => r.to))) {
+      if (to === name) continue;
+      if (members.has(to)) {
         cohesion++;
         continue;
       }
-      const target = getElement(model, r.to);
+      const target = getElement(model, to);
       if (target && !target.external) coupling++;
     }
   }
