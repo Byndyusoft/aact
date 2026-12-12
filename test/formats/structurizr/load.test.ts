@@ -1232,7 +1232,7 @@ describe("structurizrDslSyntax helpers", () => {
       structurizrDslSyntax.relationDecl("a", "b", {
         description: "reads",
         technology: "REST",
-        tags: "async",
+        tags: ["async"],
       }),
     ).toBe('a -> b "reads" "REST" {\n    tags "async"\n}');
   });

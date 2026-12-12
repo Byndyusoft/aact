@@ -1,7 +1,7 @@
 import consola from "consola";
 
 import type { FormatSyntax } from "../formats/types";
-import type { Element, Model } from "../model";
+import type { Element, Model, Relation } from "../model";
 import { allElements, getElement, isDatabaseElement, targetOf } from "../model";
 import type { PlannedRelations } from "./lib/boundaryUtils";
 import {
@@ -14,8 +14,13 @@ import {
   matchesAnyName,
 } from "./lib/namingPatterns";
 import type { NamingConvention } from "./lib/namingUtils";
-import { detectNamingConvention, joinName } from "./lib/namingUtils";
+import {
+  detectNamingConvention,
+  joinName,
+  splitScopedName,
+} from "./lib/namingUtils";
 import type {
+  FixContext,
   FixResult,
   RelatedLocation,
   RuleDefinition,
@@ -39,6 +44,29 @@ export interface CrudOptions {
 }
 
 const DEFAULT_REPO_TAGS: readonly string[] = ["repo", "relay"];
+
+/** Outbox relay: reads its DB and publishes to a queue/topic. */
+const RELAY_TAG = "relay";
+
+const isQueueElement = (element: Element | undefined): boolean =>
+  element?.kind === "ContainerQueue" || element?.kind === "ComponentQueue";
+
+/**
+ * Dependencies a repo must not have: anything but a database — except
+ * that a relay may publish to a queue (the transactional-outbox relay
+ * pattern: read the outbox table, push to the broker).
+ */
+const forbiddenRepoRelations = (
+  repo: Element,
+  model: Model,
+): readonly Relation[] => {
+  const relay = repo.tags.includes(RELAY_TAG);
+  return repo.relations.filter((r) => {
+    const target = targetOf(model, r);
+    if (isDatabaseElement(target)) return false;
+    return !(relay && isQueueElement(target));
+  });
+};
 
 /** Repo identity: explicit tag OR name-convention match. Used by both
  *  check (to decide whether direct-db access from `c` is allowed) and
@@ -70,20 +98,44 @@ const stripDbWord = (name: string): string => {
   return name;
 };
 
+// Under Structurizr `!identifiers hierarchical` the DB is `shop.ordersDb`:
+// derive from the last segment and keep the scope prefix, so the new repo
+// is `shop.ordersRepo` (declared as `ordersRepo` next to the DB).
 const deriveRepoName = (
   dbName: string,
   convention: NamingConvention,
 ): string => {
-  const base = stripDbWord(dbName);
-  return joinName(base || dbName, "repo", convention);
+  const { scope, local } = splitScopedName(dbName);
+  const base = stripDbWord(local);
+  return scope + joinName(base || local, "repo", convention);
 };
 
 const deriveRepoLabel = (dbName: string): string => {
-  const base = stripDbWord(dbName);
-  const word = base || dbName;
+  const { local } = splitScopedName(dbName);
+  const base = stripDbWord(local);
+  const word = base || local;
   return (
     word.charAt(0).toUpperCase() + word.slice(1).replaceAll("_", " ") + " Repo"
   );
+};
+
+/**
+ * Edits that tag `element` in place, keeping the rest of its declaration
+ * (nested relationships, properties) intact. `undefined` when the format
+ * or the caller can't provide that.
+ */
+const tagInPlace = (
+  element: Element,
+  tag: string,
+  syntax: FormatSyntax,
+  readSource: FixContext["readSource"],
+): SourceEdit[] | undefined => {
+  const file = element.sourceLocation?.file;
+  const source = file === undefined ? undefined : readSource?.(file);
+  if (source === undefined || !syntax.addTags) return undefined;
+  return syntax
+    .addTags(element, [tag], source)
+    ?.map((e) => ({ kind: "replace", range: e.range, content: e.content }));
 };
 
 const fixNonRepoAccessesDb = (
@@ -93,6 +145,7 @@ const fixNonRepoAccessesDb = (
   options: CrudOptions | undefined,
   convention: NamingConvention,
   planned: PlannedRelations,
+  readSource: FixContext["readSource"],
 ): FixResult | undefined => {
   const ownerTags = options?.repoTags ?? DEFAULT_REPO_TAGS;
   const dbRels = accessor.relations.filter((r) =>
@@ -135,26 +188,30 @@ const fixNonRepoAccessesDb = (
       // If the existing repo was identified by name convention only
       // (no explicit tag), the rewire alone isn't enough — re-running
       // `check` would still flag the same accessor because
-      // `existingRepo.tags` lacks the repo tag. Emit a redeclaration
-      // of the repo with the canonical tag attached so the rule
-      // converges in one --fix pass.
+      // `existingRepo.tags` lacks the repo tag. Add the canonical tag to
+      // the repo's declaration in place so the rule converges in one
+      // --fix pass. Regenerating the whole declaration instead would
+      // drop what the model doesn't carry (DSL nested relationships).
       const repoNeedsTagging = !ownerTags.some((t) =>
         existingRepo.tags.includes(t),
       );
       const canonicalRepoTag = ownerTags[0] ?? "repo";
-      const tagEdits: SourceEdit[] =
-        repoNeedsTagging && existingRepo.sourceLocation
-          ? [
-              {
-                kind: "replace",
-                range: existingRepo.sourceLocation,
-                content: syntax.containerDecl({
-                  ...existingRepo,
-                  tags: [...existingRepo.tags, canonicalRepoTag],
-                }),
-              },
-            ]
-          : [];
+      let tagEdits: SourceEdit[] = [];
+      if (repoNeedsTagging) {
+        const edits = tagInPlace(
+          existingRepo,
+          canonicalRepoTag,
+          syntax,
+          readSource,
+        );
+        if (!edits) {
+          consola.warn(
+            `fix crud: cannot tag "${existingRepo.name}" as ${canonicalRepoTag} in place — route ${accessor.name} through it manually`,
+          );
+          return [];
+        }
+        tagEdits = edits;
+      }
       routes.push(`${db.name} via ${redirectTarget.name}`);
       return [
         ...tagEdits,
@@ -165,7 +222,7 @@ const fixNonRepoAccessesDb = (
           // new one is a call to a repo or a service, so it is dropped.
           content: syntax.relationDecl(accessor.name, redirectTarget.name, {
             description: rel.description,
-            tags: rel.tags.length > 0 ? rel.tags.join("+") : undefined,
+            tags: rel.tags,
           }),
         },
       ];
@@ -200,7 +257,9 @@ const fixNonRepoAccessesDb = (
       syntax.containerDecl({
         name: repoName,
         label: deriveRepoLabel(db.name),
-        kind: "Container",
+        // Same C4 level as the DB it fronts: a repo next to a ComponentDb
+        // is a Component.
+        kind: db.kind.startsWith("Component") ? "Component" : "Container",
         external: false,
         description: "",
         tags: [ownerTags[0] ?? "repo"],
@@ -224,7 +283,7 @@ const fixNonRepoAccessesDb = (
         // service call whose protocol the model doesn't know yet.
         content: syntax.relationDecl(accessor.name, repoName, {
           description: rel.description,
-          tags: rel.tags.length > 0 ? rel.tags.join("+") : undefined,
+          tags: rel.tags,
         }),
       },
     ];
@@ -243,9 +302,7 @@ const fixRepoWithNonDbDeps = (
   repo: Element,
   model: Model,
 ): FixResult | undefined => {
-  const nonDbRels = repo.relations.filter(
-    (r) => !isDatabaseElement(targetOf(model, r)),
-  );
+  const nonDbRels = forbiddenRepoRelations(repo, model);
   if (nonDbRels.length === 0) return undefined;
 
   const edits: SourceEdit[] = nonDbRels.flatMap((rel): SourceEdit[] =>
@@ -325,10 +382,10 @@ Rel(orders_repo, orders_db, "SQL")`,
         });
       }
 
-      const nonDbRels = element.relations.filter(
-        (r) => !isDatabaseElement(targetOf(model, r)),
-      );
-      if (isRepoContainer && nonDbRels.length > 0) {
+      const nonDbRels = isRepoContainer
+        ? forbiddenRepoRelations(element, model)
+        : [];
+      if (nonDbRels.length > 0) {
         const nonDbTargets = nonDbRels.map((r) => r.to).join(", ");
         const firstEdge = nonDbRels[0];
         const related: RelatedLocation[] = [];
@@ -375,6 +432,7 @@ Rel(orders_repo, orders_db, "SQL")`,
             options,
             convention,
             planned,
+            ctx.readSource,
           );
       if (fix) results.push(fix);
     }

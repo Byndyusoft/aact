@@ -39,3 +39,16 @@ export const joinName = (
     }
   }
 };
+
+/**
+ * Split a model name into its scope prefix and local identifier.
+ * Structurizr `!identifiers hierarchical` names elements by dotted path
+ * (`shop.ordersDb`); a name derived for a sibling keeps the prefix and
+ * transforms only the last segment. Flat names have an empty scope.
+ */
+export const splitScopedName = (
+  name: string,
+): { readonly scope: string; readonly local: string } => {
+  const dot = name.lastIndexOf(".");
+  return { scope: name.slice(0, dot + 1), local: name.slice(dot + 1) };
+};

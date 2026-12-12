@@ -134,6 +134,37 @@ describe("dbPerServiceRule.check", () => {
   });
 });
 
+describe("dbPerServiceRule.check — distinct accessors", () => {
+  it("one accessor with several edges to the DB is a single owner", () => {
+    const model = buildModel([
+      {
+        name: "orders_repo",
+        tags: ["repo"],
+        relations: [
+          { to: "orders_db", description: "reads" },
+          { to: "orders_db", description: "writes" },
+        ],
+      },
+      dbSpec("orders_db"),
+    ]);
+    expect(dbPerServiceRule.check(model)).toHaveLength(0);
+  });
+
+  it("names each accessor once in the message", () => {
+    const model = buildModel([
+      {
+        name: "a",
+        relations: [{ to: "orders_db" }, { to: "orders_db" }],
+      },
+      { name: "b", relations: [{ to: "orders_db" }] },
+      dbSpec("orders_db"),
+    ]);
+    const v = dbPerServiceRule.check(model);
+    expect(v).toHaveLength(1);
+    expect(v[0].message).toMatch(/^shared between a, b —/);
+  });
+});
+
 describe("dbPerServiceRule.fix", () => {
   it("returns empty for empty violations", async () => {
     const { model } = await loadPumlString(
@@ -182,29 +213,39 @@ describe("dbPerServiceRule.fix", () => {
     expect(content).toContain('Rel(orders_repo, orders_db, "")');
   });
 
-  it("warns when multiple owners are tagged and uses the first one", async () => {
+  it("does not redirect a co-owner through another repo — warns instead", async () => {
+    const info = vi.spyOn(consola, "info").mockImplementation(() => {});
     const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
     const puml = [
       "@startuml",
       STDLIB,
       'Container(repo_a, "A", $tags="repo")',
       'Container(repo_b, "B", $tags="repo")',
+      'Container(orders, "Orders")',
       'ContainerDb(orders_db, "DB")',
       'Rel(repo_a, orders_db, "")',
       'Rel(repo_b, orders_db, "")',
+      'Rel(orders, orders_db, "")',
       "@enduml",
     ].join("\n");
     const { content } = await pumlFix(puml, "orders_db");
-    expect(warn).toHaveBeenCalled();
-    const msg = String(warn.mock.calls[0][0]);
-    expect(msg).toContain("multiple tagged accessors");
-    expect(msg).toContain("repo_a");
-    expect(msg).toContain("repo_b");
-    // repo_b gets rewired through repo_a (first tagged owner)
-    expect(content).toContain("Rel(repo_b, repo_a");
+    const note = String(info.mock.calls[0][0]);
+    expect(note).toContain("multiple tagged accessors");
+    expect(note).toContain("repo_a");
+    expect(note).toContain("repo_b");
+    // The plain consumer is still routed through the first owner…
+    expect(content).toContain("Rel(orders, repo_a");
+    // …but the co-owner keeps its own DB edge, with a warning.
+    expect(content).toContain('Rel(repo_b, orders_db, "")');
+    expect(content).not.toContain("Rel(repo_b, repo_a");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toMatch(
+      /^fix dbPerService: "repo_b" also owns orders_db/,
+    );
   });
 
-  it("warns when no accessor is tagged and falls back to the first one", async () => {
+  it("notes (without warning) when no accessor is tagged and falls back to the first one", async () => {
+    const info = vi.spyOn(consola, "info").mockImplementation(() => {});
     const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
     const puml = [
       "@startuml",
@@ -217,11 +258,31 @@ describe("dbPerServiceRule.fix", () => {
       "@enduml",
     ].join("\n");
     const { content } = await pumlFix(puml, "orders_db");
-    expect(warn).toHaveBeenCalled();
-    const msg = String(warn.mock.calls[0][0]);
-    expect(msg).toContain("no repo/relay tagged accessor");
+    expect(warn).not.toHaveBeenCalled();
+    expect(String(info.mock.calls[0][0])).toContain(
+      "no repo/relay tagged accessor",
+    );
     // beta gets rewired through alpha (first in declaration order)
     expect(content).toContain("Rel(beta, alpha");
+  });
+
+  it("rewrites every edge from an accessor to the DB, not just the first", async () => {
+    vi.spyOn(consola, "info").mockImplementation(() => {});
+    const puml = [
+      "@startuml",
+      STDLIB,
+      'Container(orders_repo, "Repo", $tags="repo")',
+      'Container(billing, "Billing")',
+      'ContainerDb(orders_db, "DB")',
+      'Rel(orders_repo, orders_db, "")',
+      'Rel(billing, orders_db, "reads")',
+      'Rel(billing, orders_db, "writes")',
+      "@enduml",
+    ].join("\n");
+    const { content } = await pumlFix(puml, "orders_db");
+    expect(content).toContain('Rel(billing, orders_repo, "reads")');
+    expect(content).toContain('Rel(billing, orders_repo, "writes")');
+    expect(content).not.toContain("Rel(billing, orders_db");
   });
 
   it("emits no warning when only one accessor is tagged", async () => {

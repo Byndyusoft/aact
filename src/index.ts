@@ -63,6 +63,7 @@ export {
   type LoadableFormat,
   type LoadResult,
   type RelationDeclOptions,
+  type TextEdit,
 } from "./formats/types";
 // Explicit re-export — `isDuplicateElement` stays internal as a validation
 // helper, while `formatLocation` is public for non-terminal renderers.

@@ -1,6 +1,6 @@
 import type { GenericSchema } from "valibot";
 
-import type { Element, Model, ModelIssue } from "../model";
+import type { Element, Model, ModelIssue, SourceLocation } from "../model";
 
 /**
  * Capability-based Format API. Один Format interface, capabilities
@@ -37,12 +37,34 @@ export interface FormatSyntax {
    * (`from -> to "description" "technology"`).
    */
   relationDecl(from: string, to: string, opts?: RelationDeclOptions): string;
+  /**
+   * Edits that add `tags` to an element's existing declaration in place,
+   * leaving the rest of it (nested relationships, properties, other
+   * arguments) untouched. `source` is the full text of
+   * `element.sourceLocation.file`. Returns `undefined` when the
+   * declaration can't be edited safely — the caller withholds its fix.
+   */
+  addTags?(
+    element: Element,
+    tags: readonly string[],
+    source: string,
+  ): readonly TextEdit[] | undefined;
+}
+
+/**
+ * Replace the text covered by `range` with `content`. A zero-width
+ * range is an insertion. Rules turn these into `replace` SourceEdits.
+ */
+export interface TextEdit {
+  readonly range: SourceLocation;
+  readonly content: string;
 }
 
 export interface RelationDeclOptions {
   readonly description?: string;
   readonly technology?: string;
-  readonly tags?: string;
+  /** Relation tags; each format joins them with its own separator. */
+  readonly tags?: readonly string[];
 }
 
 export interface FixCapability {

@@ -1037,7 +1037,7 @@ describe("plantumlSyntax helpers", () => {
       plantumlSyntax.relationDecl("a", "b", {
         description: "reads",
         technology: "PostgreSQL",
-        tags: "async",
+        tags: ["async"],
       }),
     ).toBe('Rel(a, b, "reads", "PostgreSQL", $tags="async")');
   });

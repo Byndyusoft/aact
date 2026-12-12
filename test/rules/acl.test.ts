@@ -364,3 +364,78 @@ describe("aclRule.fix (structurizr syntax)", () => {
     expect(rel).toBe("my_service_acl -> ext_system");
   });
 });
+
+describe("aclRule — whose calls need an ACL", () => {
+  it("a Person using an external system is a user, not an integration", () => {
+    const model = makeModel({
+      elements: [
+        { name: "user", kind: "Person", relations: [{ to: "ext_system" }] },
+        extSystem,
+      ],
+    });
+    expect(aclRule.check(model)).toHaveLength(0);
+  });
+
+  it("external → external edges are outside our architecture", () => {
+    const model = makeModel({
+      elements: [
+        {
+          name: "bank",
+          kind: "System",
+          external: true,
+          relations: [{ to: "ext_system" }],
+        },
+        extSystem,
+      ],
+    });
+    expect(aclRule.check(model)).toHaveLength(0);
+  });
+
+  it("the fix never puts an ACL in front of a Person", async () => {
+    const { fixes } = await pumlFix(
+      [
+        "@startuml",
+        STDLIB,
+        'Person(user, "User")',
+        'System_Ext(ext_system, "External System")',
+        'Rel(user, ext_system, "")',
+        "@enduml",
+      ].join("\n"),
+      "user",
+    );
+    expect(fixes).toEqual([]);
+  });
+
+  it("an ACL for a Component is a Component", async () => {
+    const { content } = await pumlFix(
+      [
+        "@startuml",
+        STDLIB,
+        'Component(svc, "Svc")',
+        'System_Ext(ext_system, "External System")',
+        'Rel(svc, ext_system, "", $tags="async+http")',
+        "@enduml",
+      ].join("\n"),
+      "svc",
+    );
+    expect(content).toContain('Component(svc_acl, "Svc ACL", $tags="acl")');
+    expect(content).toContain(
+      'Rel(svc_acl, ext_system, "", $tags="async+http")',
+    );
+  });
+
+  it("an ACL for a System is a System", async () => {
+    const { content } = await pumlFix(
+      [
+        "@startuml",
+        STDLIB,
+        'System(shop, "Shop")',
+        'System_Ext(ext_system, "External System")',
+        'Rel(shop, ext_system, "")',
+        "@enduml",
+      ].join("\n"),
+      "shop",
+    );
+    expect(content).toContain('System(shop_acl, "Shop ACL", $tags="acl")');
+  });
+});

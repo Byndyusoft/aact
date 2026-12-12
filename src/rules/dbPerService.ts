@@ -54,16 +54,18 @@ const resolveOwner = (
 ): Element => {
   const tagged = accessors.filter((c) => isOwner(c, options));
 
+  // Informational, not a withheld fix: the fix still goes ahead with the
+  // owner picked here and its description names it.
   if (tagged.length === 0) {
     const tagNames = (options?.ownerTags ?? DEFAULT_OWNER_TAGS).join("/");
-    consola.warn(
+    consola.info(
       `Cannot determine owner of ${dbName}: no ${tagNames} tagged accessor found, using ${accessors[0].name}`,
     );
     return accessors[0];
   }
 
   if (tagged.length > 1) {
-    consola.warn(
+    consola.info(
       `Cannot determine owner of ${dbName}: multiple tagged accessors (${tagged.map((c) => c.name).join(", ")}), using ${tagged[0].name}`,
     );
   }
@@ -136,7 +138,10 @@ Rel(orders_repo, orders_db, "SQL")`,
     }
 
     for (const [dbName, accessorEdges] of dbAccessMap) {
-      if (accessorEdges.length <= 1) continue;
+      // Ownership is per element: one accessor with several edges to the
+      // DB (reads + writes) is still a single owner.
+      const accessorNames = [...new Set(accessorEdges.map((a) => a.name))];
+      if (accessorNames.length <= 1) continue;
 
       const dbElement = getElement(model, dbName);
       const related: RelatedLocation[] = [];
@@ -152,7 +157,7 @@ Rel(orders_repo, orders_db, "SQL")`,
       violations.push({
         target: dbName,
         targetKind: "element" as const,
-        message: `shared between ${accessorEdges.map((a) => a.name).join(", ")} — each database should have a single owner`,
+        message: `shared between ${accessorNames.join(", ")} — each database should have a single owner`,
         // Primary anchor: the DB declaration itself — that's where the
         // "too many owners" property lives. Falls back to first
         // accessor edge if the loader didn't populate the element's
@@ -193,9 +198,22 @@ Rel(orders_repo, orders_db, "SQL")`,
       const edits: SourceEdit[] = accessors
         .filter((c) => c !== owner)
         .flatMap((accessor): SourceEdit[] => {
+          // Another repo/relay is a co-owner, not a consumer: routing it
+          // through `owner` would make one repo call another. Which one
+          // keeps the DB is a design decision, not a rewrite.
+          if (isOwner(accessor, options)) {
+            consola.warn(
+              `fix dbPerService: "${accessor.name}" also owns ${db.name} — not redirecting it through ${owner.name}; merge or split the owners manually`,
+            );
+            return [];
+          }
+          const rels = accessor.relations.flatMap((rel) =>
+            rel.to === db.name && rel.sourceLocation
+              ? [{ rel, range: rel.sourceLocation }]
+              : [],
+          );
           // Stryker disable next-line all
-          const rel = accessor.relations.find((r) => r.to === db.name)!;
-          if (!rel.sourceLocation) return [];
+          if (rels.length === 0) return [];
 
           const redirectTarget = resolveRedirectTarget(
             accessor,
@@ -210,19 +228,20 @@ Rel(orders_repo, orders_db, "SQL")`,
           if (!redirectTarget) return [];
           targets.add(redirectTarget.name);
 
-          const tags = rel.tags.length > 0 ? rel.tags.join("+") : undefined;
-          return [
-            {
+          // Every edge to the DB moves, not just the first — otherwise the
+          // accessor still reaches the DB and the violation stays.
+          return rels.map(
+            ({ rel, range }): SourceEdit => ({
               kind: "replace",
-              range: rel.sourceLocation,
+              range,
               // The DB protocol described the old edge; the new one calls the
               // owner (or the owning context's API), so it is dropped.
               content: syntax.relationDecl(accessor.name, redirectTarget.name, {
                 description: rel.description,
-                tags,
+                tags: rel.tags,
               }),
-            },
-          ];
+            }),
+          );
         });
 
       if (edits.length === 0) continue;

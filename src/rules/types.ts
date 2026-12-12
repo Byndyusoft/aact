@@ -111,6 +111,13 @@ export interface FixContext<O = unknown> {
    * The CLI passes one per `--fix` run; when absent, a rule keeps its own.
    */
   readonly plannedRelations?: PlannedRelations;
+  /**
+   * Text of a source file the model was loaded from (the `file` of a
+   * `SourceLocation`), or `undefined` when it can't be read. Fixes that
+   * edit part of an existing declaration — `FormatSyntax.addTags` —
+   * need it; without it they withhold the fix.
+   */
+  readonly readSource?: (file: string) => string | undefined;
 }
 
 /**

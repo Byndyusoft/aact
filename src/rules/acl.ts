@@ -42,6 +42,20 @@ const isAcl = (element: Element, options: AclOptions | undefined): boolean => {
 };
 
 /**
+ * Whose outgoing calls need an ACL: our own software. A Person talking to
+ * an external system is a user, not an integration; an external element
+ * calling another external one is outside our architecture.
+ */
+const needsAcl = (element: Element): boolean =>
+  element.kind !== "Person" && !element.external;
+
+/** The ACL lives on the same C4 level as the element it fronts. */
+const aclKindFor = (kind: Element["kind"]): Element["kind"] => {
+  if (kind.startsWith("Component")) return "Component";
+  return kind === "System" ? "System" : "Container";
+};
+
+/**
  * Anti-corruption Layer: контейнер, который зовёт внешние системы, должен
  * быть тэгирован как ACL.
  *
@@ -77,6 +91,7 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
     const violations: Violation[] = [];
 
     for (const element of allElements(model)) {
+      if (!needsAcl(element)) continue;
       const externalRelations = element.relations.filter(
         (r) => targetOf(model, r)?.external === true,
       );
@@ -120,7 +135,7 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
 
     for (const violation of violations) {
       const element = model.elements[violation.target];
-      if (!element || !element.sourceLocation) continue;
+      if (!element?.sourceLocation || !needsAcl(element)) continue;
 
       const externalRels = element.relations.filter(
         (r) => targetOf(model, r)?.external === true,
@@ -143,7 +158,7 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
         syntax.containerDecl({
           name: aclName,
           label: `${element.label} ACL`,
-          kind: "Container",
+          kind: aclKindFor(element.kind),
           external: false,
           description: "",
           tags: [tag],
@@ -167,7 +182,7 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
                   content: syntax.relationDecl(aclName, rel.to, {
                     description: rel.description,
                     technology: rel.technology,
-                    tags: rel.tags.length > 0 ? rel.tags.join("+") : undefined,
+                    tags: rel.tags,
                   }),
                 },
               ]
