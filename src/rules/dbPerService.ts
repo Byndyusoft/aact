@@ -79,20 +79,25 @@ const isOwnDatabase = (element: Element | undefined): element is Element =>
   isDatabaseElement(element) && isOwnSoftware(element);
 
 /**
- * Elements that reach `db` directly and count towards its ownership: our
- * own software, minus relays (they read the outbox alongside the owner).
+ * DB name → elements that reach it directly and count towards its
+ * ownership: our own software, minus relays (they read the outbox
+ * alongside the owner). Model order; built once per fix run.
  */
-const accessorsOf = (
+const indexAccessors = (
   model: Model,
-  db: Element,
   options: DbPerServiceOptions | undefined,
-): Element[] =>
-  allElements(model).filter(
-    (c) =>
-      isOwnSoftware(c) &&
-      !isRelay(c, options) &&
-      c.relations.some((r) => r.to === db.name),
-  );
+): Map<string, Element[]> => {
+  const byDb = new Map<string, Element[]>();
+  for (const c of allElements(model)) {
+    if (!isOwnSoftware(c) || isRelay(c, options)) continue;
+    for (const to of new Set(c.relations.map((r) => r.to))) {
+      const list = byDb.get(to) ?? [];
+      list.push(c);
+      byDb.set(to, list);
+    }
+  }
+  return byDb;
+};
 
 /**
  * The accessor closest to `db` in the boundary tree: one in the DB's own
@@ -264,16 +269,13 @@ Rel(orders_repo, orders_db, "SQL")`,
     const planned = ctx.plannedRelations ?? createPlannedRelations();
     const removed = ctx.plannedRemovals ?? createPlannedRelations();
     const results: FixResult[] = [];
+    const accessorsByDb = indexAccessors(model, options);
 
     for (const violation of violations) {
-      // Stryker disable all
-      const db = allElements(model).find(
-        (c) => c.name === violation.target && isOwnDatabase(c),
-      );
-      // Stryker restore all
-      if (!db) continue;
+      const db = getElement(model, violation.target);
+      if (!isOwnDatabase(db)) continue;
 
-      const accessors = accessorsOf(model, db, options);
+      const accessors = accessorsByDb.get(db.name) ?? [];
       // Stryker disable next-line all
       if (accessors.length <= 1) continue;
 

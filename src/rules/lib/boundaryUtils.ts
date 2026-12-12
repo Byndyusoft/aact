@@ -150,18 +150,23 @@ const reaches = (
   planned: PlannedRelations,
   removed: PlannedRelations,
 ): boolean => {
-  const seen = new Set<string>();
+  // Append-only queue, vertices marked when enqueued: linear in the
+  // edges walked, no `shift()` re-indexing and no duplicate entries.
+  const seen = new Set<string>([from]);
   const queue = [from];
-  while (queue.length > 0) {
-    const name = queue.shift()!;
+  const visit = (next: string): void => {
+    if (seen.has(next)) return;
+    seen.add(next);
+    queue.push(next);
+  };
+  // for-of over a growing array visits what `visit` appends.
+  for (const name of queue) {
     if (name === to) return true;
-    if (seen.has(name)) continue;
-    seen.add(name);
     const gone = removed.get(name);
     for (const rel of getElement(model, name)?.relations ?? []) {
-      if (!gone?.has(rel.to)) queue.push(rel.to);
+      if (!gone?.has(rel.to)) visit(rel.to);
     }
-    queue.push(...(planned.get(name) ?? []));
+    for (const next of planned.get(name) ?? []) visit(next);
   }
   return false;
 };

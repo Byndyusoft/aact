@@ -65,15 +65,27 @@ export const DEFAULT_RELAY_NAME_PATTERNS: readonly string[] = Object.freeze([
 
 const hasUppercase = (pattern: string): boolean => /[A-Z]/u.test(pattern);
 
+// picomatch compiles a pattern on every `pm()` call; rules test every
+// element against the same few patterns, so keep the compiled matchers.
+const matchers = new Map<string, (name: string) => boolean>();
+const matcherFor = (pattern: string): ((name: string) => boolean) => {
+  let matcher = matchers.get(pattern);
+  if (!matcher) {
+    matcher = pm(pattern, { nocase: !hasUppercase(pattern) });
+    matchers.set(pattern, matcher);
+  }
+  return matcher;
+};
+
 /**
  * Returns true if `name` matches any picomatch pattern in `patterns`.
  * Smart case: a pattern written in lowercase matches case-insensitively
  * (`user_repo` matches `User_Repo`); a pattern with an uppercase letter
  * matches case-sensitively, because the capital marks a camelCase word
  * boundary — `*Store` matches `OrderStore`, not `restore`. Compiled
- * matchers are cached by picomatch itself.
+ * matchers are cached per pattern.
  */
 export const matchesAnyName = (
   name: string,
   patterns: readonly string[],
-): boolean => patterns.some((p) => pm(p, { nocase: !hasUppercase(p) })(name));
+): boolean => patterns.some((p) => matcherFor(p)(name));

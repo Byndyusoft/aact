@@ -195,6 +195,8 @@ interface CrudFixRun {
   readonly createdRepos: Map<string, string>;
   /** DBs that get a new repo somewhere in this run. */
   readonly pendingRepos: ReadonlySet<string>;
+  /** DB name → existing repos reaching it, tagged ones first. */
+  readonly reposByDb: ReadonlyMap<string, readonly Element[]>;
 }
 
 const isCrossBoundary = (
@@ -212,25 +214,40 @@ const isCrossBoundary = (
 };
 
 /**
- * An existing repo for `db`: a tagged repo first, then one recognised by
- * name. Never a relay — it only reads the outbox to publish events, it is
- * not the API other services fetch and save through.
+ * Existing repos per database: tagged repos first, then ones recognised
+ * by name. Never a relay — it only reads the outbox to publish events, it
+ * is not the API other services fetch and save through. Built once per
+ * fix run so looking a repo up is O(1) per accessor edge.
  */
+const indexReposByDb = (
+  model: Model,
+  options: CrudOptions | undefined,
+): Map<string, Element[]> => {
+  const tagged = new Map<string, Element[]>();
+  const named = new Map<string, Element[]>();
+  for (const c of allElements(model)) {
+    if (!isOwnSoftware(c) || !isRepo(c, options) || isRelay(c, options))
+      continue;
+    const into = hasRepoTag(c, options) ? tagged : named;
+    for (const db of new Set(c.relations.map((r) => r.to))) {
+      const list = into.get(db) ?? [];
+      list.push(c);
+      into.set(db, list);
+    }
+  }
+  for (const [db, repos] of named) {
+    tagged.set(db, [...(tagged.get(db) ?? []), ...repos]);
+  }
+  return tagged;
+};
+
+/** An existing repo for `db` other than `accessor` itself. */
 const findExistingRepo = (
-  run: CrudFixRun,
+  run: Pick<CrudFixRun, "reposByDb">,
   accessor: Element,
   db: Element,
-): Element | undefined => {
-  const repos = allElements(run.model).filter(
-    (c) =>
-      c !== accessor &&
-      isOwnSoftware(c) &&
-      c.relations.some((r) => r.to === db.name) &&
-      isRepo(c, run.options) &&
-      !isRelay(c, run.options),
-  );
-  return repos.find((c) => hasRepoTag(c, run.options)) ?? repos[0];
-};
+): Element | undefined =>
+  run.reposByDb.get(db.name)?.find((c) => c !== accessor);
 
 /**
  * DBs that this run fronts with a new repo: a same-context accessor reaches
@@ -535,6 +552,7 @@ Rel(orders_repo, orders_db, "SQL")`,
       removed,
       readSource: ctx.readSource,
       elementBoundaryMap: buildElementContextMap(model),
+      reposByDb: indexReposByDb(model, options),
       createdRepos: new Map<string, string>(),
     };
     const run: CrudFixRun = {
