@@ -71,6 +71,7 @@ Show structural diff between two architecture models (PR review)
 | `--strict` | boolean | Exit 1 on cosmetic-only changes (default: cosmetic = 0) |
 | `--with-patch` | boolean | Include RFC 6902 patch[] in the JSON envelope (opt-in) |
 | `--rename-threshold` | string | Similarity threshold for rename detection in [0,1] (default 0.65) |
+| `--rename-detection` | boolean | Detect renames heuristically (default) |
 | `--no-rename-detection` | boolean | Disable rename heuristic; surface as pure add/remove |
 | `--config` | string | Path to aact config file (defaults to c12 auto-discovery from cwd) |
 | `--json` | boolean | Emit JSON envelope on stdout (machine-readable for CI / agents) |
@@ -83,6 +84,7 @@ Open the local architecture workbench in a browser (requires @aact/view)
 | --- | --- | --- |
 | `--config` | string | Path to aact config file (defaults to c12 auto-discovery from cwd) |
 | `--port` | string | Port to bind the workbench server (default: auto-pick) |
+| `--open` | boolean | Auto-open the workbench in a browser (default) |
 | `--no-open` | boolean | Print the URL instead of auto-opening a browser (CI / headless) |
 | `--diff` | string | Baseline for diff mode (file path, git ref `main:arch.dsl`, or `-` for stdin). Workbench shows the architectural diff on top of the current model. |
 | `--diff-format` | string | Format hint for the diff baseline (required for stdin or non-canonical extensions) |
@@ -96,6 +98,7 @@ Generate architecture artifacts
 | `<source>` | positional, optional | Architecture source — file or directory. Overrides (or stands in for) aact.config.ts source; format auto-detected from the path. |
 | `--config` | string | Path to aact config file (defaults to c12 auto-discovery from cwd) |
 | `--json` | boolean | Emit JSON envelope on stdout (machine-readable for CI / agents) |
+| `--sarif` | boolean | Emit SARIF v2.1.0 on stdout (uploadable to GitHub Code Scanning, SonarQube, etc.). Outranks --json if both are set. |
 | `--output` | string | Output path: file or directory (trailing '/' or an existing dir), '-' for stdout |
 | `--format` | string | Target format name (plantuml, kubernetes, ...) |
 
@@ -109,6 +112,7 @@ List all effective rules (built-in + custom)
 
 | Argument | Type | Description |
 | --- | --- | --- |
+| `<source>` | positional, optional | Architecture source, as passed to `aact check` — accepted so the listing matches what that check would run (rules come from the config, or every built-in without one). |
 | `--config` | string | Path to aact config file (defaults to c12 auto-discovery from cwd) |
 | `--json` | boolean | Emit JSON envelope on stdout (machine-readable for CI / agents) |
 
