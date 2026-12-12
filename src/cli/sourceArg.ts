@@ -89,10 +89,14 @@ export const applyPositionalSource = async (
     return { ...config, source };
   }
   const source = { path: raw, type };
-
-  // No config to inherit rules from — synthesise one with every built-in
-  // rule enabled, so `aact check architecture.dsl` lints with the full
-  // pattern set out of the box (`model` / `analyze` ignore `rules`).
-  const rules = Object.fromEntries(ruleRegistry.map((r) => [r.name, true]));
-  return { source, rules } satisfies AactConfig;
+  return { source, rules: defaultRules() } satisfies AactConfig;
 };
+
+/**
+ * Rules in force when there is no config at all: every built-in rule
+ * enabled, so `aact check architecture.dsl` lints with the full pattern
+ * set out of the box (`model` / `analyze` ignore `rules`). `rule list`
+ * reports the same set, so the two commands agree in a bare directory.
+ */
+export const defaultRules = (): NonNullable<AactConfig["rules"]> =>
+  Object.fromEntries(ruleRegistry.map((r) => [r.name, true]));
