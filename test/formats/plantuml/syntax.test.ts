@@ -138,3 +138,29 @@ describe("relationDecl — pre-3.1.1 string tags", () => {
     ).toContain('tags "t1,t2"');
   });
 });
+
+describe("plantumlSyntax.restyleRelation", () => {
+  const decl = 'Rel(a, b, "calls")';
+
+  it.each(["Rel_U", "Rel_Neighbor", "Rel_Back", "BiRel", "BiRel_L"])(
+    "keeps the %s macro",
+    (macro) => {
+      expect(
+        plantumlSyntax.restyleRelation!(decl, `${macro}(x, y, "z")`, true),
+      ).toBe(`${macro}(a, b, "calls")`);
+    },
+  );
+
+  it("leaves a plain Rel, RelIndex and non-Rel text alone", () => {
+    expect(plantumlSyntax.restyleRelation!(decl, 'Rel(x, y, "z")', true)).toBe(
+      decl,
+    );
+    expect(
+      plantumlSyntax.restyleRelation!(decl, 'RelIndex(1, x, y, "z")', true),
+    ).toBe(decl);
+    expect(plantumlSyntax.restyleRelation!(decl, "garbage", true)).toBe(decl);
+    expect(
+      plantumlSyntax.restyleRelation!("Container(a)", "Rel_U(x, y)", true),
+    ).toBe("Container(a)");
+  });
+});

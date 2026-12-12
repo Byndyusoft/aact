@@ -49,6 +49,15 @@ export interface FormatSyntax {
     tags: readonly string[],
     source: string,
   ): readonly TextEdit[] | undefined;
+  /**
+   * Adapt `decl` — built by `relationDecl` — to the form of `original`, the
+   * declaration text it replaces, so a fix that rewires a relation changes
+   * its endpoints, not its presentation: a C4-PUML layout macro (`Rel_U`,
+   * `Rel_Neighbor`, `BiRel`…) stays, a Structurizr nested `-> target` keeps
+   * its implicit source when `sameSource`. Without it the plain `decl` is
+   * written.
+   */
+  restyleRelation?(decl: string, original: string, sameSource: boolean): string;
 }
 
 /**

@@ -134,3 +134,20 @@ describe("structurizrDslSyntax.addTags", () => {
     ).toBeUndefined();
   });
 });
+
+describe("structurizrDslSyntax.restyleRelation", () => {
+  const restyle = (decl: string, original: string, same: boolean) =>
+    structurizrDslSyntax.restyleRelation!(decl, original, same);
+
+  it("keeps the implicit source of a nested relationship", () => {
+    expect(restyle('svc -> repo "reads"', '-> db "reads"', true)).toBe(
+      '-> repo "reads"',
+    );
+  });
+
+  it("spells the source out when it changes or was explicit", () => {
+    expect(restyle("acl -> ext", "-> ext", false)).toBe("acl -> ext");
+    expect(restyle("svc -> repo", "svc -> db", true)).toBe("svc -> repo");
+    expect(restyle("weird", "-> db", true)).toBe("weird");
+  });
+});

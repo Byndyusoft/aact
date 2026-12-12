@@ -465,7 +465,7 @@ describe("crudRule.fix — edge cases", () => {
       "@enduml",
     ].join("\n");
     const { content } = await pumlFix(puml, "orders");
-    expect(content).toContain('Rel(orders_repo, orders_db, "", "SQL")');
+    expect(content).toContain('Rel(orders_repo, orders_db, "reads", "SQL")');
     expect(content).toContain('Rel(orders, orders_repo, "reads")');
     expect(content).not.toMatch(/Rel\(orders, orders_repo, "reads", "SQL"\)/);
   });
@@ -796,5 +796,110 @@ describe("crudRule.fix — Structurizr !identifiers hierarchical", () => {
       after.elements["shop.ordersRepo"].relations.map((r) => r.to),
     ).toEqual(["shop.ordersDb"]);
     expect(crudRule.check(after)).toHaveLength(0);
+  });
+});
+
+// The whole crud pass over every violation, as the CLI runs it.
+const pumlFixAll = async (body: readonly string[]) => {
+  const { model, source } = await loadPumlString(
+    ["@startuml", ...body, "@enduml", ""].join("\n"),
+  );
+  const fixes = crudRule.fix!({
+    model,
+    violations: crudRule.check(model),
+    syntax: plantumlSyntax,
+    options: undefined,
+    readSource: () => source,
+  });
+  const { content } = applyEdits(
+    source,
+    fixes.flatMap((f) => f.edits),
+  );
+  const after = await loadPumlString(content);
+  return { fixes, content, remaining: crudRule.check(after.model) };
+};
+
+describe("crudRule.fix — one pass converges", () => {
+  it("a removal in the same pass unblocks a redirect it used to cycle with", async () => {
+    const { content, remaining } = await pumlFixAll([
+      'Container(svc, "Svc")',
+      'ContainerDb(db, "DB")',
+      'Container(store, "Store", $tags="repo")',
+      'Rel(store, db, "r")',
+      'Rel(svc, db, "q")',
+      'Rel(store, svc, "x")',
+    ]);
+    expect(remaining).toEqual([]);
+    expect(content).toContain('Rel(svc, store, "q")');
+    // The removed line leaves no blank line behind.
+    expect(content).toContain('Rel(svc, store, "q")\n@enduml');
+  });
+
+  it("two accessors of one DB share the repo the pass creates", async () => {
+    const { content, remaining } = await pumlFixAll([
+      'Container(a, "A")',
+      'Container(b, "B")',
+      'ContainerDb(db, "DB")',
+      'Rel(a, db, "reads")',
+      'Rel(b, db, "writes")',
+    ]);
+    expect(remaining).toEqual([]);
+    expect(content.match(/Container\(db_repo/g)).toHaveLength(1);
+    expect(content).toContain('Rel(a, db_repo, "reads")');
+    expect(content).toContain('Rel(b, db_repo, "writes")');
+  });
+
+  it("a cross-context accessor goes to the API of a context that gets a repo this pass", async () => {
+    const { content, remaining } = await pumlFixAll([
+      'System_Boundary(a, "A") {',
+      '  Container(x, "X")',
+      "}",
+      'System_Boundary(b, "B") {',
+      '  Container(api, "API")',
+      '  ContainerDb(db, "DB")',
+      "}",
+      'Rel(x, db, "reads")',
+      'Rel(api, db, "rw")',
+    ]);
+    expect(remaining).toEqual([]);
+    expect(content).toContain('Rel(x, api, "reads")');
+    expect(content).toContain('  Container(db_repo, "Db Repo", $tags="repo")');
+  });
+
+  it("keeps a layout macro and indents the new repo like its DB", async () => {
+    const { content } = await pumlFixAll([
+      'System_Boundary(b, "B") {',
+      '  Container(svc, "Svc")',
+      '  ContainerDb(db, "DB")',
+      "}",
+      'Rel_U(svc, db, "q", "SQL")',
+    ]);
+    expect(content).toContain('Rel_U(svc, db_repo, "q")');
+    expect(content).toContain(
+      '  ContainerDb(db, "DB")\n  Container(db_repo, "Db Repo", $tags="repo")\n  Rel(db_repo, db, "q", "SQL")\n',
+    );
+  });
+});
+
+describe("crudRule.fix — cross-context targets are services, not stores", () => {
+  it("never routes DB access to a queue or a repo recognised by name", async () => {
+    const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
+    const { fixes } = await pumlFixAll([
+      'System_Boundary(a, "A") {',
+      '  Container(svc, "Svc")',
+      "}",
+      'System_Boundary(b, "B") {',
+      '  ContainerDb(db, "DB")',
+      '  Container(relay, "Relay", $tags="relay")',
+      '  Container(orders_store, "Store")',
+      '  ContainerQueue(q, "Events")',
+      "}",
+      'Rel(relay, db, "r")',
+      'Rel(relay, q, "publish")',
+      'Rel(orders_store, db, "r")',
+      'Rel(svc, db, "reads", "SQL")',
+    ]);
+    expect(fixes.filter((f) => f.description.includes("svc"))).toEqual([]);
+    expect(String(warn.mock.calls.at(-1)?.[0])).toContain("no public API");
   });
 });

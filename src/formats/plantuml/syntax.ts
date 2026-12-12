@@ -96,6 +96,20 @@ const addTags = (
   return at(close, close, `, $tags=${quotePlantumlArg(tags.join("+"))}`);
 };
 
+/**
+ * Relation macros that share `Rel`'s argument layout `(from, to, label, …)`:
+ * the direction / layout variants and their bidirectional twins. `RelIndex`
+ * (dynamic views) takes an index first, so it isn't one of them.
+ */
+const SAME_LAYOUT_REL = /^(?:Bi)?Rel(?:_\w+)?$/;
+
+const restyleRelation = (decl: string, original: string): string => {
+  const macro = /^\s*([A-Za-z_]\w*)\s*\(/.exec(original)?.[1];
+  if (!macro || !SAME_LAYOUT_REL.test(macro) || !decl.startsWith("Rel("))
+    return decl;
+  return macro + decl.slice("Rel".length);
+};
+
 export const plantumlSyntax: FormatSyntax = {
   containerDecl: (element) => {
     const parts = [element.name, quotePlantumlText(element.label)];
@@ -131,4 +145,5 @@ export const plantumlSyntax: FormatSyntax = {
     return `Rel(${parts.join(", ")})`;
   },
   addTags,
+  restyleRelation,
 };

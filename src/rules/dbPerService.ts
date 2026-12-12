@@ -7,6 +7,7 @@ import {
   createPlannedRelations,
   resolveRedirectTarget,
 } from "./lib/boundaryUtils";
+import { replaceRelation } from "./lib/fixText";
 import {
   DEFAULT_REPO_NAME_PATTERNS,
   matchesAnyName,
@@ -172,9 +173,9 @@ Rel(orders_repo, orders_db, "SQL")`,
 
   fix(ctx) {
     const { model, violations, syntax, options } = ctx;
-    const ownerTags = options?.ownerTags ?? DEFAULT_OWNER_TAGS;
     const elementBoundaryMap = buildElementBoundaryMap(model);
     const planned = ctx.plannedRelations ?? createPlannedRelations();
+    const removed = ctx.plannedRemovals ?? createPlannedRelations();
     const results: FixResult[] = [];
 
     for (const violation of violations) {
@@ -219,28 +220,30 @@ Rel(orders_repo, orders_db, "SQL")`,
             accessor,
             db,
             owner,
-            ownerTags,
+            (e) => isOwner(e, options),
             model,
             elementBoundaryMap,
             "dbPerService",
             planned,
+            removed,
           );
           if (!redirectTarget) return [];
           targets.add(redirectTarget.name);
 
           // Every edge to the DB moves, not just the first — otherwise the
           // accessor still reaches the DB and the violation stays.
-          return rels.map(
-            ({ rel, range }): SourceEdit => ({
-              kind: "replace",
-              range,
-              // The DB protocol described the old edge; the new one calls the
-              // owner (or the owning context's API), so it is dropped.
-              content: syntax.relationDecl(accessor.name, redirectTarget.name, {
-                description: rel.description,
-                tags: rel.tags,
-              }),
-            }),
+          return rels.map(({ rel, range }) =>
+            // The DB protocol described the old edge; the new one calls the
+            // owner (or the owning context's API), so it is dropped.
+            replaceRelation(
+              { ...rel, sourceLocation: range },
+              accessor.name,
+              accessor.name,
+              redirectTarget.name,
+              { description: rel.description, tags: rel.tags },
+              syntax,
+              ctx.readSource,
+            ),
           );
         });
 

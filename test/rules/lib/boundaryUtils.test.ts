@@ -1,5 +1,6 @@
 import consola from "consola";
 
+import type { Element } from "../../../src/model";
 import { getElement } from "../../../src/model";
 import {
   buildElementBoundaryMap,
@@ -23,6 +24,11 @@ const build = ({ elements, boundaries }: Scenario) => {
   const model = makeModel({ elements, boundaries });
   return { model, map: buildElementBoundaryMap(model) };
 };
+
+const byTags =
+  (tags: readonly string[]) =>
+  (element: Element): boolean =>
+    tags.some((t) => element.tags.includes(t));
 
 const dbSpec = (name: string): ElementSpec => ({ name, kind: "ContainerDb" });
 
@@ -58,7 +64,7 @@ describe("findPublicApiCandidate", () => {
     });
 
     expect(
-      findPublicApiCandidate(model.boundaries.bc, ["repo"], model, map),
+      findPublicApiCandidate(model.boundaries.bc, byTags(["repo"]), model, map),
     ).toBeUndefined();
   });
 
@@ -69,7 +75,8 @@ describe("findPublicApiCandidate", () => {
     });
 
     expect(
-      findPublicApiCandidate(model.boundaries.bc, ["repo"], model, map)?.name,
+      findPublicApiCandidate(model.boundaries.bc, byTags(["repo"]), model, map)
+        ?.name,
     ).toBe("orders_api");
   });
 
@@ -93,7 +100,12 @@ describe("findPublicApiCandidate", () => {
     });
 
     expect(
-      findPublicApiCandidate(model.boundaries.orders, ["repo"], model, map),
+      findPublicApiCandidate(
+        model.boundaries.orders,
+        byTags(["repo"]),
+        model,
+        map,
+      ),
     ).toBe(getElement(model, "orders_gateway"));
   });
 
@@ -120,7 +132,12 @@ describe("findPublicApiCandidate", () => {
     });
 
     expect(
-      findPublicApiCandidate(model.boundaries.orders, ["repo"], model, map),
+      findPublicApiCandidate(
+        model.boundaries.orders,
+        byTags(["repo"]),
+        model,
+        map,
+      ),
     ).toBe(getElement(model, "a_api"));
   });
 
@@ -148,7 +165,12 @@ describe("findPublicApiCandidate", () => {
     });
 
     expect(
-      findPublicApiCandidate(model.boundaries.orders, ["repo"], model, map),
+      findPublicApiCandidate(
+        model.boundaries.orders,
+        byTags(["repo"]),
+        model,
+        map,
+      ),
     ).toBe(getElement(model, "winner_api"));
   });
 });
@@ -177,7 +199,7 @@ describe("resolveRedirectTarget", () => {
         api,
         db,
         repo,
-        ["repo"],
+        byTags(["repo"]),
         model,
         map,
         "test",
@@ -212,7 +234,7 @@ describe("resolveRedirectTarget", () => {
         accessor,
         db,
         repo,
-        ["repo"],
+        byTags(["repo"]),
         model,
         map,
         "test",
@@ -242,7 +264,7 @@ describe("resolveRedirectTarget", () => {
       accessor,
       db,
       repo,
-      ["repo"],
+      byTags(["repo"]),
       model,
       map,
       "dbPerService",
@@ -279,7 +301,7 @@ describe("resolveRedirectTarget", () => {
       accessor,
       db,
       owner,
-      ["repo"],
+      byTags(["repo"]),
       model,
       map,
       "crud",
@@ -310,7 +332,7 @@ describe("resolveRedirectTarget", () => {
 
     const result = findPublicApiCandidate(
       model.boundaries.bc,
-      ["repo"],
+      byTags(["repo"]),
       model,
       map,
     );
@@ -341,7 +363,7 @@ describe("resolveRedirectTarget", () => {
         accessor,
         db,
         repo,
-        ["repo"],
+        byTags(["repo"]),
         model,
         map,
         "test",
@@ -372,7 +394,7 @@ describe("resolveRedirectTarget", () => {
         accessor,
         db,
         repo,
-        ["repo", "relay"],
+        byTags(["repo", "relay"]),
         model,
         map,
         "test",
@@ -408,10 +430,107 @@ describe("resolveRedirectTarget", () => {
         accessor,
         db,
         owner,
-        ["repo"],
+        byTags(["repo"]),
         model,
         map,
         "test",
+        createPlannedRelations(),
+      ),
+    ).toBeUndefined();
+  });
+});
+
+describe("findPublicApiCandidate — data stores and owners are not APIs", () => {
+  it("skips queues and whatever the owner predicate claims", () => {
+    const { model, map } = build({
+      elements: [
+        dbSpec("db"),
+        { name: "events", kind: "ContainerQueue" },
+        { name: "events2", kind: "ComponentQueue" },
+        svcSpec("orders_store"),
+      ],
+      boundaries: [
+        {
+          name: "b",
+          elementNames: ["db", "events", "events2", "orders_store"],
+        },
+      ],
+    });
+    expect(
+      findPublicApiCandidate(
+        model.boundaries.b,
+        (e) => e.name.endsWith("_store"),
+        model,
+        map,
+      ),
+    ).toBeUndefined();
+  });
+});
+
+describe("resolveRedirectTarget — planned removals", () => {
+  const scenario = () =>
+    build({
+      elements: [
+        dbSpec("db"),
+        svcSpec("store", [{ to: "db" }, { to: "svc" }], ["repo"]),
+        svcSpec("svc", [{ to: "db" }]),
+      ],
+      boundaries: [],
+    });
+
+  it("an edge another fix removes no longer closes a cycle", () => {
+    const { model, map } = scenario();
+    const [svc, db, store] = ["svc", "db", "store"].map(
+      (n) => getElement(model, n)!,
+    );
+    const removed = createPlannedRelations();
+    removed.set("store", new Set(["svc"]));
+    expect(
+      resolveRedirectTarget(
+        svc,
+        db,
+        store,
+        byTags(["repo"]),
+        model,
+        map,
+        "crud",
+        createPlannedRelations(),
+        removed,
+      ),
+    ).toBe(store);
+  });
+
+  it("without it the redirect is refused as a cycle", () => {
+    const { model, map } = scenario();
+    const [svc, db, store] = ["svc", "db", "store"].map(
+      (n) => getElement(model, n)!,
+    );
+    vi.spyOn(consola, "warn").mockImplementation(() => {});
+    expect(
+      resolveRedirectTarget(
+        svc,
+        db,
+        store,
+        byTags(["repo"]),
+        model,
+        map,
+        "crud",
+        createPlannedRelations(),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("same-boundary access with no owner yet has nowhere to go", () => {
+    const { model, map } = scenario();
+    expect(
+      resolveRedirectTarget(
+        getElement(model, "svc")!,
+        getElement(model, "db")!,
+        undefined,
+        byTags(["repo"]),
+        model,
+        map,
+        "crud",
         createPlannedRelations(),
       ),
     ).toBeUndefined();

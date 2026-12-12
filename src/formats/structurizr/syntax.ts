@@ -101,6 +101,22 @@ const addTags = (
   ];
 };
 
+/**
+ * A relationship nested in its source's block may omit the source
+ * (`-> target`). Keep that form when the rewired relation still starts at
+ * the same element; an explicit source is valid there too, but the
+ * shorthand is what the author wrote.
+ */
+const restyleRelation = (
+  decl: string,
+  original: string,
+  sameSource: boolean,
+): string => {
+  if (!sameSource || !original.trimStart().startsWith("->")) return decl;
+  const arrow = decl.indexOf(" -> ");
+  return arrow === -1 ? decl : decl.slice(arrow + 1);
+};
+
 export const structurizrDslSyntax: FormatSyntax = {
   containerDecl: (element) => {
     const lines = bodyLines(element);
@@ -129,4 +145,5 @@ export const structurizrDslSyntax: FormatSyntax = {
     return head;
   },
   addTags,
+  restyleRelation,
 };

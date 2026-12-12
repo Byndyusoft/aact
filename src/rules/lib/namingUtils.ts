@@ -15,7 +15,8 @@ export const detectNamingConvention = (model: Model): NamingConvention => {
 
   const withUnderscore = names.filter((n) => n.includes("_")).length;
   const withHyphen = names.filter((n) => n.includes("-")).length;
-  const withCamel = names.filter((n) => /[a-z][A-Z]/.test(n)).length;
+  // A digit before the hump counts too: `service1Db` is camelCase.
+  const withCamel = names.filter((n) => /[a-z\d][A-Z]/.test(n)).length;
 
   if (withHyphen > withUnderscore && withHyphen > withCamel) return "kebab";
   if (withCamel > withUnderscore) return "camel";

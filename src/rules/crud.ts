@@ -1,14 +1,22 @@
 import consola from "consola";
 
 import type { FormatSyntax } from "../formats/types";
-import type { Element, Model, Relation } from "../model";
+import type {
+  Boundary,
+  Element,
+  Model,
+  Relation,
+  SourceLocation,
+} from "../model";
 import { allElements, getElement, isDatabaseElement, targetOf } from "../model";
 import type { PlannedRelations } from "./lib/boundaryUtils";
 import {
   buildElementBoundaryMap,
   createPlannedRelations,
+  planRelation,
   resolveRedirectTarget,
 } from "./lib/boundaryUtils";
+import { insertLinesAfter, replaceRelation } from "./lib/fixText";
 import {
   DEFAULT_REPO_NAME_PATTERNS,
   matchesAnyName,
@@ -138,51 +146,130 @@ const tagInPlace = (
     ?.map((e) => ({ kind: "replace", range: e.range, content: e.content }));
 };
 
+/** State one `crud` fix pass shares across its violations. */
+interface CrudFixRun {
+  readonly model: Model;
+  readonly syntax: FormatSyntax;
+  readonly options: CrudOptions | undefined;
+  readonly convention: NamingConvention;
+  readonly planned: PlannedRelations;
+  readonly removed: PlannedRelations;
+  readonly readSource: FixContext["readSource"];
+  readonly elementBoundaryMap: Map<string, Boundary>;
+  /** DB name → repo this run creates for it (declared by the first fix). */
+  readonly createdRepos: Map<string, string>;
+  /** DBs that get a new repo somewhere in this run. */
+  readonly pendingRepos: ReadonlySet<string>;
+}
+
+const isCrossBoundary = (
+  run: CrudFixRun,
+  accessor: Element,
+  db: Element,
+): boolean => {
+  const accessorBoundary = run.elementBoundaryMap.get(accessor.name);
+  const dbBoundary = run.elementBoundaryMap.get(db.name);
+  return (
+    accessorBoundary !== undefined &&
+    dbBoundary !== undefined &&
+    accessorBoundary !== dbBoundary
+  );
+};
+
+/** An existing repo for `db` — tagged or recognised by name. */
+const findExistingRepo = (
+  run: CrudFixRun,
+  accessor: Element,
+  db: Element,
+): Element | undefined =>
+  // Stryker disable next-line ConditionalExpression
+  allElements(run.model).find(
+    (c) =>
+      c !== accessor &&
+      c.relations.some((r) => r.to === db.name) &&
+      isRepo(c, run.options),
+  );
+
+/**
+ * DBs that this run fronts with a new repo: a same-context accessor reaches
+ * one directly and no repo exists yet. Known up front so a cross-context
+ * accessor of the same DB can be routed to that context's API whichever
+ * violation comes first.
+ */
+const dbsGettingNewRepo = (
+  run: Omit<CrudFixRun, "pendingRepos">,
+  accessors: readonly Element[],
+): Set<string> => {
+  const out = new Set<string>();
+  const probe = { ...run, pendingRepos: out };
+  for (const accessor of accessors) {
+    for (const rel of accessor.relations) {
+      const db = targetOf(run.model, rel);
+      if (!db || !isDatabaseElement(db)) continue;
+      if (!db.sourceLocation || !rel.sourceLocation) continue;
+      if (isCrossBoundary(probe, accessor, db)) continue;
+      if (findExistingRepo(probe, accessor, db)) continue;
+      if (deriveRepoName(db.name, run.convention) in run.model.elements)
+        continue;
+      out.add(db.name);
+    }
+  }
+  return out;
+};
+
 const fixNonRepoAccessesDb = (
   accessor: Element,
-  model: Model,
-  syntax: FormatSyntax,
-  options: CrudOptions | undefined,
-  convention: NamingConvention,
-  planned: PlannedRelations,
-  readSource: FixContext["readSource"],
+  run: CrudFixRun,
 ): FixResult | undefined => {
+  const { model, syntax, options, readSource } = run;
   const ownerTags = options?.repoTags ?? DEFAULT_REPO_TAGS;
+  const isOwner = (e: Element): boolean => isRepo(e, options);
   const dbRels = accessor.relations.filter((r) =>
     isDatabaseElement(targetOf(model, r)),
   );
-  const elementBoundaryMap = buildElementBoundaryMap(model);
   // What each rewired DB edge now goes through — for the fix description,
   // which has to name the real target (a repo, or another context's API).
   const routes: string[] = [];
+
+  const reroute = (
+    rel: Relation & { readonly sourceLocation: SourceLocation },
+    to: string,
+  ): SourceEdit =>
+    // The DB protocol (SQL, PostgreSQL…) described the old edge; the new
+    // one is a call to a repo or a service, so it is dropped.
+    replaceRelation(
+      rel,
+      accessor.name,
+      accessor.name,
+      to,
+      { description: rel.description, tags: rel.tags },
+      syntax,
+      readSource,
+    );
 
   const edits: SourceEdit[] = dbRels.flatMap((rel): SourceEdit[] => {
     const db = targetOf(model, rel);
     if (!db) return [];
     if (!rel.sourceLocation) return [];
+    const located = { ...rel, sourceLocation: rel.sourceLocation };
 
     // Find any existing repo for `db` — including one identified by
     // name convention (e.g. `user_repository` in a legacy archive
     // without explicit `repo` tags). Per Safin's feedback: prefer
     // re-using an existing container over creating a new one.
-    // Stryker disable next-line ConditionalExpression
-    const existingRepo = allElements(model).find(
-      (c) =>
-        c !== accessor &&
-        c.relations.some((r) => r.to === db.name) &&
-        isRepo(c, options),
-    );
+    const existingRepo = findExistingRepo(run, accessor, db);
 
     if (existingRepo) {
       const redirectTarget = resolveRedirectTarget(
         accessor,
         db,
         existingRepo,
-        ownerTags,
+        isOwner,
         model,
-        elementBoundaryMap,
+        run.elementBoundaryMap,
         "crud",
-        planned,
+        run.planned,
+        run.removed,
       );
       if (!redirectTarget) return [];
       // If the existing repo was identified by name convention only
@@ -213,35 +300,42 @@ const fixNonRepoAccessesDb = (
         tagEdits = edits;
       }
       routes.push(`${db.name} via ${redirectTarget.name}`);
-      return [
-        ...tagEdits,
-        {
-          kind: "replace",
-          range: rel.sourceLocation,
-          // The DB protocol (SQL, PostgreSQL…) described the old edge; the
-          // new one is a call to a repo or a service, so it is dropped.
-          content: syntax.relationDecl(accessor.name, redirectTarget.name, {
-            description: rel.description,
-            tags: rel.tags,
-          }),
-        },
-      ];
+      return [...tagEdits, reroute(located, redirectTarget.name)];
     }
 
-    const accessorBoundary = elementBoundaryMap.get(accessor.name);
-    const dbBoundary = elementBoundaryMap.get(db.name);
-    if (
-      accessorBoundary !== undefined &&
-      dbBoundary !== undefined &&
-      accessorBoundary !== dbBoundary
-    ) {
+    if (isCrossBoundary(run, accessor, db)) {
+      // No repo yet, but this run adds one inside the DB's context: the
+      // cross-context accessor then calls that context's API.
+      if (run.pendingRepos.has(db.name)) {
+        const redirectTarget = resolveRedirectTarget(
+          accessor,
+          db,
+          undefined,
+          isOwner,
+          model,
+          run.elementBoundaryMap,
+          "crud",
+          run.planned,
+          run.removed,
+        );
+        if (!redirectTarget) return [];
+        routes.push(`${db.name} via ${redirectTarget.name}`);
+        return [reroute(located, redirectTarget.name)];
+      }
       consola.warn(
         `fix crud: "${accessor.name}" accesses "${db.name}" cross-boundary with no existing repo — fix manually`,
       );
       return [];
     }
 
-    const repoName = deriveRepoName(db.name, convention);
+    // A repo another accessor's fix declares in this run: just use it.
+    const created = run.createdRepos.get(db.name);
+    if (created !== undefined) {
+      routes.push(`${db.name} via new repo ${created}`);
+      return [reroute(located, created)];
+    }
+
+    const repoName = deriveRepoName(db.name, run.convention);
     if (repoName in model.elements) {
       consola.warn(
         `fix crud: cannot create repo for "${db.name}" — "${repoName}" already exists`,
@@ -265,27 +359,20 @@ const fixNonRepoAccessesDb = (
         tags: [ownerTags[0] ?? "repo"],
         relations: [],
       }),
+      // The DB protocol moves to repo → db; the label keeps saying what
+      // the access was for.
       syntax.relationDecl(repoName, db.name, {
+        description: rel.description,
         technology: rel.technology,
       }),
-    ].join("\n");
+    ];
+    run.createdRepos.set(db.name, repoName);
     routes.push(`${db.name} via new repo ${repoName}`);
     return [
-      {
-        kind: "insert-after",
-        anchor: db.sourceLocation,
-        content: `\n${newDecls}`,
-      },
-      {
-        kind: "replace",
-        range: rel.sourceLocation,
-        // The DB protocol moves to repo → db above; accessor → repo is a
-        // service call whose protocol the model doesn't know yet.
-        content: syntax.relationDecl(accessor.name, repoName, {
-          description: rel.description,
-          tags: rel.tags,
-        }),
-      },
+      insertLinesAfter(db.sourceLocation, newDecls, readSource),
+      // accessor → repo is a service call whose protocol the model
+      // doesn't know yet.
+      reroute(located, repoName),
     ];
   });
 
@@ -301,6 +388,7 @@ const fixNonRepoAccessesDb = (
 const fixRepoWithNonDbDeps = (
   repo: Element,
   model: Model,
+  removed: PlannedRelations,
 ): FixResult | undefined => {
   const nonDbRels = forbiddenRepoRelations(repo, model);
   if (nonDbRels.length === 0) return undefined;
@@ -309,6 +397,14 @@ const fixRepoWithNonDbDeps = (
     rel.sourceLocation ? [{ kind: "remove", range: rel.sourceLocation }] : [],
   );
   if (edits.length === 0) return undefined;
+
+  // Tell later redirects in this run the edge is gone — unless another
+  // declaration of it (one without a location) survives.
+  for (const target of new Set(nonDbRels.map((r) => r.to))) {
+    const all = repo.relations.filter((r) => r.to === target);
+    if (all.every((r) => r.sourceLocation))
+      planRelation(removed, repo.name, target);
+  }
 
   return {
     ruleId: "crud",
@@ -416,27 +512,47 @@ Rel(orders_repo, orders_db, "SQL")`,
   fix(ctx) {
     const { model, violations, syntax, options } = ctx;
     const convention = detectNamingConvention(model);
-    const planned = ctx.plannedRelations ?? createPlannedRelations();
-    const results: FixResult[] = [];
+    const removed = ctx.plannedRemovals ?? createPlannedRelations();
 
-    for (const violation of violations) {
-      const element = model.elements[violation.target];
-      if (!element) continue;
+    const elements = violations.flatMap((v) => {
+      const element = getElement(model, v.target);
+      return element ? [element] : [];
+    });
+    const repos = elements.filter((e) => isRepo(e, options));
+    const accessors = elements.filter((e) => !isRepo(e, options));
 
-      const fix = isRepo(element, options)
-        ? fixRepoWithNonDbDeps(element, model)
-        : fixNonRepoAccessesDb(
-            element,
-            model,
-            syntax,
-            options,
-            convention,
-            planned,
-            ctx.readSource,
-          );
-      if (fix) results.push(fix);
+    // Removals first: a redirect checked for cycles later in this pass
+    // must not count an edge the same pass deletes.
+    const byElement = new Map<Element, FixResult>();
+    for (const repo of repos) {
+      const fix = fixRepoWithNonDbDeps(repo, model, removed);
+      if (fix) byElement.set(repo, fix);
     }
 
-    return results;
+    const base = {
+      model,
+      syntax,
+      options,
+      convention,
+      planned: ctx.plannedRelations ?? createPlannedRelations(),
+      removed,
+      readSource: ctx.readSource,
+      elementBoundaryMap: buildElementBoundaryMap(model),
+      createdRepos: new Map<string, string>(),
+    };
+    const run: CrudFixRun = {
+      ...base,
+      pendingRepos: dbsGettingNewRepo(base, accessors),
+    };
+    for (const accessor of accessors) {
+      const fix = fixNonRepoAccessesDb(accessor, run);
+      if (fix) byElement.set(accessor, fix);
+    }
+
+    // Report in violation order, whatever order they were computed in.
+    return elements.flatMap((e) => {
+      const fix = byElement.get(e);
+      return fix ? [fix] : [];
+    });
   },
 };

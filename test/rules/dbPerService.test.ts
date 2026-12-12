@@ -535,3 +535,31 @@ describe("dbPerServiceRule.fix — cross-boundary redirect", () => {
     );
   });
 });
+
+describe("dbPerServiceRule.fix — keeps the relation's macro", () => {
+  it("rewires a Rel_D without turning it into Rel", async () => {
+    const { model, source } = await loadPumlString(
+      [
+        "@startuml",
+        'Container(orders_repo, "Repo", $tags="repo")',
+        'Container(billing, "Billing")',
+        'ContainerDb(orders_db, "Orders DB")',
+        'Rel(orders_repo, orders_db, "SQL")',
+        'Rel_D(billing, orders_db, "reads", "SQL")',
+        "@enduml",
+      ].join("\n"),
+    );
+    const fixes = dbPerServiceRule.fix!({
+      model,
+      violations: dbPerServiceRule.check(model),
+      syntax: plantumlSyntax,
+      options: undefined,
+      readSource: () => source,
+    });
+    const { content } = applyEdits(
+      source,
+      fixes.flatMap((f) => f.edits),
+    );
+    expect(content).toContain('Rel_D(billing, orders_repo, "reads")');
+  });
+});

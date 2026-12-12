@@ -19,24 +19,30 @@ export const buildElementBoundaryMap = (
   return map;
 };
 
+/** Whether an element is a data-store owner (repo / relay) — by tag or by
+ *  name, as the calling rule defines it. */
+export type OwnerPredicate = (element: Element) => boolean;
+
+const isQueueElement = (element: Element): boolean =>
+  element.kind === "ContainerQueue" || element.kind === "ComponentQueue";
+
 /**
  * Находит "public API" container в boundary — predicate for redirect target.
  * Prefers containers с highest in-degree (incoming relations from outside).
- * Excludes DBs и repo-tagged containers (они internal).
+ * Excludes data stores (DBs, queues) and owners (repos / relays, by the
+ * rule's own tag + name logic) — none of them is an API another context
+ * should call instead of the database.
  */
 export const findPublicApiCandidate = (
   targetBoundary: Boundary,
-  ownerTags: readonly string[],
+  isOwner: OwnerPredicate,
   model: Model,
   elementBoundaryMap: Map<string, Boundary>,
 ): Element | undefined => {
   const candidates = targetBoundary.elementNames
     .map((name) => getElement(model, name))
     .filter((c): c is Element => c !== undefined)
-    .filter(
-      (c) =>
-        !isDatabaseElement(c) && !ownerTags.some((t) => c.tags.includes(t)),
-    );
+    .filter((c) => !isDatabaseElement(c) && !isQueueElement(c) && !isOwner(c));
 
   // Stryker disable next-line ConditionalExpression
   if (candidates.length === 0) return undefined;
@@ -71,18 +77,30 @@ export type PlannedRelations = Map<string, Set<string>>;
 
 export const createPlannedRelations = (): PlannedRelations => new Map();
 
+/** Record `from → to` in a planned-relations map. */
+export const planRelation = (
+  planned: PlannedRelations,
+  from: string,
+  to: string,
+): void => {
+  const targets = planned.get(from) ?? new Set<string>();
+  targets.add(to);
+  planned.set(from, targets);
+};
+
 /**
  * Whether `from` can already reach `to` by following relations, planned
- * ones included. Used to refuse a redirect that would close a dependency
- * cycle: rewiring `accessor → db` to `accessor → target` adds the edge
- * accessor → target, which is a cycle exactly when target already reaches
- * accessor.
+ * ones included and edges another fix in this run removes excluded. Used
+ * to refuse a redirect that would close a dependency cycle: rewiring
+ * `accessor → db` to `accessor → target` adds the edge accessor → target,
+ * which is a cycle exactly when target already reaches accessor.
  */
 const reaches = (
   model: Model,
   from: string,
   to: string,
   planned: PlannedRelations,
+  removed: PlannedRelations,
 ): boolean => {
   const seen = new Set<string>();
   const queue = [from];
@@ -91,8 +109,9 @@ const reaches = (
     if (name === to) return true;
     if (seen.has(name)) continue;
     seen.add(name);
+    const gone = removed.get(name);
     for (const rel of getElement(model, name)?.relations ?? []) {
-      queue.push(rel.to);
+      if (!gone?.has(rel.to)) queue.push(rel.to);
     }
     queue.push(...(planned.get(name) ?? []));
   }
@@ -104,17 +123,23 @@ const reaches = (
  * safe target exists (the caller then leaves the violation for a human).
  * Same boundary → the owner (repo); cross-boundary → the public API of the
  * DB's boundary. A returned target is recorded in `planned`, so later
- * redirects in the same run see the new edge.
+ * redirects in the same run see the new edge; edges in `removed` (other
+ * fixes of this run delete them) don't count towards a cycle.
+ *
+ * `owner` may be `undefined` when the DB's owner doesn't exist in the
+ * model yet (a repo this run creates): only a cross-boundary redirect is
+ * possible then.
  */
 export const resolveRedirectTarget = (
   accessor: Element,
   db: Element,
-  owner: Element,
-  ownerTags: readonly string[],
+  owner: Element | undefined,
+  isOwner: OwnerPredicate,
   model: Model,
   elementBoundaryMap: Map<string, Boundary>,
   ruleName: string,
   planned: PlannedRelations,
+  removed: PlannedRelations = new Map(),
 ): Element | undefined => {
   const accessorBoundary = elementBoundaryMap.get(accessor.name);
   const dbBoundary = elementBoundaryMap.get(db.name);
@@ -125,13 +150,11 @@ export const resolveRedirectTarget = (
     accessorBoundary !== dbBoundary;
 
   const unlessCycle = (target: Element): Element | undefined => {
-    if (!reaches(model, target.name, accessor.name, planned)) {
-      const targets = planned.get(accessor.name) ?? new Set<string>();
-      targets.add(target.name);
-      planned.set(accessor.name, targets);
+    if (!reaches(model, target.name, accessor.name, planned, removed)) {
+      planRelation(planned, accessor.name, target.name);
       return target;
     }
-    const why = reaches(model, target.name, accessor.name, new Map())
+    const why = reaches(model, target.name, accessor.name, new Map(), removed)
       ? `"${target.name}" already reaches "${accessor.name}"`
       : `another fix in this run already routes "${target.name}" towards "${accessor.name}"`;
     consola.warn(
@@ -140,11 +163,11 @@ export const resolveRedirectTarget = (
     return undefined;
   };
 
-  if (!isCrossBoundary) return unlessCycle(owner);
+  if (!isCrossBoundary) return owner ? unlessCycle(owner) : undefined;
 
   const publicApi = findPublicApiCandidate(
     dbBoundary,
-    ownerTags,
+    isOwner,
     model,
     elementBoundaryMap,
   );

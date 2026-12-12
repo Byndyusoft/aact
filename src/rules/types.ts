@@ -112,6 +112,13 @@ export interface FixContext<O = unknown> {
    */
   readonly plannedRelations?: PlannedRelations;
   /**
+   * Relations other fixes in the same run remove (`from` → its removed
+   * targets). A removed edge no longer closes a cycle, so a redirect it
+   * used to block can land in the same run. Same lifetime as
+   * `plannedRelations`.
+   */
+  readonly plannedRemovals?: PlannedRelations;
+  /**
    * Text of a source file the model was loaded from (the `file` of a
    * `SourceLocation`), or `undefined` when it can't be read. Fixes that
    * edit part of an existing declaration — `FormatSyntax.addTags` —
