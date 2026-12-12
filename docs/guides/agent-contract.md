@@ -24,10 +24,10 @@ exit-коды. aact в этой связке — **детерминирован�
     /* проблемы загрузчика / инструмента */
   ],
   "meta": {
-    "aactVersion": "3.0.0",
-    "durationMs": 2,
-    "configPath": null,
-    "source": "…",
+    "aactVersion": "3.1.0", // версия установленного aact
+    "durationMs": 33,
+    "configPath": null, // абсолютный путь к aact.config.ts или null
+    "source": "/abs/path/architecture.dsl",
   },
 }
 ```
@@ -72,10 +72,13 @@ Model, что видят правила**, — так что reasoning аген�
       "severity": "error",         // "error" | "warning" | "info"
       "message": "directly accesses database orders-db — add a repo or relay",
       "sourceLocation": {
-        "file": "architecture.dsl",
+        "file": "/abs/path/architecture.dsl",              // абсолютный путь
         "start": { "line": 9, "col": 9, "offset": 259 },   // offset — UTF-16 code units
         "end":   { "line": 9, "col": 43, "offset": 293 }
-      }
+      },
+      "relatedLocations": [                                 // вторичные якоря (↳ в тексте)
+        { "message": "database: orders-db", "sourceLocation": { "file": "/abs/path/architecture.dsl", … } }
+      ]
     }
   ],
   "rules": [ /* RuleMetadata по каждому правилу */ ],
@@ -86,7 +89,8 @@ Model, что видят правила**, — так что reasoning аген�
 `summary.passed`/`failed` считают **правила**, `violations` — **находки**.
 `ruleId` совпадает с `result.ruleId` в SARIF и с `rules[].ruleId` — джойнить по
 одному ключу, не по тексту. `sourceLocation` точно указывает на проблемное место
-(агент чинит ровно там).
+(агент чинит ровно там). `file` в `sourceLocation` — абсолютный путь, даже если
+источник передан относительным.
 
 ## Узнать правила: `aact rule list` / `rule explain`
 
