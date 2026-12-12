@@ -68,27 +68,29 @@ const rangeFromTokens = (
   end: sourcePosFromTokenEnd(last),
 });
 
+/**
+ * Unescape a `"..."` token. The reference (`Tokens.get`) only turns
+ * `\"` into `"` and `\n` into a newline and keeps every other
+ * backslash verbatim — `"a \ b"` and `"C:\temp"` read back unchanged.
+ * aact additionally honours `\\` and `\r`, which its own writer
+ * (`generate.ts`) emits for a literal backslash and a carriage return.
+ */
 const unwrapStringLiteral = (image: string): string => {
   const inner = image.slice(1, -1);
-  return inner.replaceAll(/\\(.)/g, (_match, char: string) => {
+  return inner.replaceAll(/\\([\s\S])/g, (match, char: string) => {
     switch (char) {
       case "n": {
         return "\n";
       }
-      case "t": {
-        return "\t";
-      }
       case "r": {
         return "\r";
       }
-      case '"': {
-        return '"';
-      }
+      case '"':
       case "\\": {
-        return "\\";
+        return char;
       }
       default: {
-        return char;
+        return match;
       }
     }
   });
