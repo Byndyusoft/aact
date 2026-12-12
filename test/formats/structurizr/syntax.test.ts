@@ -151,3 +151,81 @@ describe("structurizrDslSyntax.restyleRelation", () => {
     expect(restyle("weird", "-> db", true)).toBe("weird");
   });
 });
+
+describe("structurizrDslSyntax.rewriteRelation", () => {
+  const rewrite: NonNullable<typeof structurizrDslSyntax.rewriteRelation> = (
+    ...args
+  ) => structurizrDslSyntax.rewriteRelation!(...args);
+  const rel = { from: "a", to: "b", description: "reads", technology: "SQL" };
+
+  it("keeps the identifier and the { … } block when redirecting", async () => {
+    const decl = 'r1 = a -> b "reads" "SQL" {\n  url "https://x"\n}';
+    const text = rewrite(decl, rel, { ...rel, to: "c", technology: undefined });
+    expect(text).toBe('r1 = a -> c "reads" {\n  url "https://x"\n}');
+    const model = await loadDslString(
+      [
+        "workspace {",
+        "  model {",
+        "    s = softwareSystem S {",
+        "      a = container A",
+        "      b = container B",
+        "      c = container C",
+        `      ${text}`,
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
+    );
+    expect(model.elements.a.relations[0]).toMatchObject({
+      to: "c",
+      description: "reads",
+      link: "https://x",
+    });
+    expect(model.elements.a.relations[0].technology).toBeUndefined();
+  });
+
+  it("re-sources an explicit source, or names the implicit one", () => {
+    expect(rewrite('a -> b "reads" "SQL"', rel, { ...rel, from: "acl" })).toBe(
+      'acl -> b "reads" "SQL"',
+    );
+    expect(rewrite('-> b "reads" "SQL"', rel, { ...rel, from: "acl" })).toBe(
+      'acl -> b "reads" "SQL"',
+    );
+    expect(rewrite("a->b", rel, { ...rel, to: "c" })).toBe("a->c");
+  });
+
+  it("rewrites the description / technology strings, keeping the tags string", () => {
+    expect(
+      rewrite('a -> b "reads" "SQL" "t1,t2"', rel, {
+        ...rel,
+        technology: undefined,
+      }),
+    ).toBe('a -> b "reads" "" "t1,t2"');
+    const bare = { ...rel, description: undefined, technology: undefined };
+    expect(rewrite("a -> b", bare, { ...bare, technology: "gRPC" })).toBe(
+      'a -> b "" "gRPC"',
+    );
+    expect(rewrite("a -> b", bare, { ...bare, description: "x" })).toBe(
+      'a -> b "x"',
+    );
+    expect(
+      rewrite(
+        'a -> b "" "SQL"',
+        { ...rel, description: undefined },
+        {
+          ...rel,
+          description: undefined,
+          technology: undefined,
+        },
+      ),
+    ).toBe("a -> b");
+  });
+
+  it("gives up on what it can't edit in place", () => {
+    expect(rewrite("a -> b", rel, { ...rel, tags: ["x"] })).toBeUndefined();
+    expect(rewrite('a = container "A"', rel, rel)).toBeUndefined();
+    expect(rewrite('a -> "b"', rel, rel)).toBeUndefined();
+    expect(rewrite('a -> b "x" // note', rel, rel)).toBeUndefined();
+    expect(rewrite('a -> b "unterminated', rel, rel)).toBeUndefined();
+  });
+});

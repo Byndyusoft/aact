@@ -4,7 +4,7 @@ import {
   offsetsOutsideQuotes,
   textEdit,
 } from "../_shared/textEdit";
-import type { FormatSyntax, TextEdit } from "../types";
+import type { FormatSyntax, RelationState, TextEdit } from "../types";
 
 const quote = (value: string): string => {
   const escaped = value
@@ -117,6 +117,119 @@ const restyleRelation = (
   return arrow === -1 ? decl : decl.slice(arrow + 1);
 };
 
+interface Token {
+  readonly kind: "string" | "arrow" | "equals" | "brace" | "word";
+  readonly start: number;
+  readonly end: number;
+}
+
+/** Tokens of a relationship's head line — up to its `{` block, if any. */
+const headTokens = (text: string): Token[] | undefined => {
+  const tokens: Token[] = [];
+  const pattern =
+    /\s+|("(?:\\.|[^"\\\n])*")|(->)|(=)|(\{)|((?:(?!->)[^\s"{}=])+)/y;
+  let match: RegExpExecArray | null;
+  while (pattern.lastIndex < text.length && (match = pattern.exec(text))) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (match[1]) tokens.push({ kind: "string", start, end });
+    else if (match[2]) tokens.push({ kind: "arrow", start, end });
+    else if (match[3]) tokens.push({ kind: "equals", start, end });
+    else if (match[4]) return tokens;
+    else if (match[5]) tokens.push({ kind: "word", start, end });
+  }
+  return pattern.lastIndex < text.length ? undefined : tokens;
+};
+
+const sameTags = (
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean => (a ?? []).join("\u0000") === (b ?? []).join("\u0000");
+
+/**
+ * The new `"description" "technology" "tags"` tail — `undefined` keeps a
+ * slot as written, a gap before a later slot is filled with `""`.
+ */
+const stringsTail = (
+  raw: readonly (string | undefined)[],
+  before: RelationState,
+  after: RelationState,
+): string | undefined => {
+  const descriptionChanged =
+    (after.description ?? "") !== (before.description ?? "");
+  const technology = after.technology || undefined;
+  const technologyChanged = technology !== (before.technology || undefined);
+  if (!descriptionChanged && !technologyChanged) return undefined;
+  const slots = [...raw];
+  if (descriptionChanged) slots[0] = quote(after.description ?? "");
+  if (technologyChanged)
+    slots[1] = technology === undefined ? undefined : quote(technology);
+  while (slots.length > 0 && slots.at(-1) === undefined) slots.pop();
+  // A lone empty description says nothing.
+  if (slots.length === 1 && slots[0] === '""') slots.pop();
+  return slots.map((slot) => ` ${slot ?? '""'}`).join("");
+};
+
+/**
+ * Edit a relationship statement in place: the source / destination
+ * identifiers and the description / technology strings that change. An
+ * identifier (`r1 = …`), the tags string and a `{ … }` block are kept.
+ */
+const rewriteRelation = (
+  original: string,
+  before: RelationState,
+  after: RelationState,
+): string | undefined => {
+  if (!sameTags(before.tags, after.tags)) return undefined;
+  const tokens = headTokens(original);
+  if (!tokens) return undefined;
+  const arrow = tokens.findIndex((t) => t.kind === "arrow");
+  if (arrow === -1) return undefined;
+  const source = tokens.at(arrow - 1);
+  const explicitSource =
+    arrow > 0 && source?.kind === "word" ? source : undefined;
+  const dest = tokens.at(arrow + 1);
+  if (dest?.kind !== "word") return undefined;
+  const strings = tokens.slice(arrow + 2);
+  if (strings.some((t) => t.kind !== "string") || strings.length > 3)
+    return undefined;
+
+  const edits: { start: number; end: number; content: string }[] = [];
+  const tail = stringsTail(
+    [0, 1, 2].map((i) => {
+      const t = strings.at(i);
+      return t && original.slice(t.start, t.end);
+    }),
+    before,
+    after,
+  );
+  if (tail !== undefined)
+    edits.push({
+      start: dest.end,
+      end: strings.at(-1)?.end ?? dest.end,
+      content: tail,
+    });
+  if (after.to !== before.to)
+    edits.push({ start: dest.start, end: dest.end, content: after.to });
+  if (after.from !== before.from) {
+    const at = explicitSource ?? {
+      start: tokens[arrow].start,
+      end: tokens[arrow].start,
+    };
+    edits.push({
+      start: at.start,
+      end: at.end,
+      content: explicitSource ? after.from : `${after.from} `,
+    });
+  }
+
+  let text = original;
+  for (const e of edits.toSorted((a, b) => b.start - a.start)) {
+    text = text.slice(0, e.start) + e.content + text.slice(e.end);
+  }
+  return text;
+};
+
 export const structurizrDslSyntax: FormatSyntax = {
   containerDecl: (element) => {
     const lines = bodyLines(element);
@@ -146,4 +259,5 @@ export const structurizrDslSyntax: FormatSyntax = {
   },
   addTags,
   restyleRelation,
+  rewriteRelation,
 };

@@ -58,6 +58,30 @@ export interface FormatSyntax {
    * written.
    */
   restyleRelation?(decl: string, original: string, sameSource: boolean): string;
+  /**
+   * Rewrite the relation declaration `original` in place from `before` to
+   * `after`, touching only the parts that change — an endpoint, the
+   * description, the technology — so everything else the author wrote
+   * (links, sprites, extra arguments, an identifier, a properties block)
+   * survives. A bidirectional declaration becomes one-way unless
+   * `after.keepBidirectional`. Returns `undefined` when the declaration
+   * can't be edited that way; the caller then falls back to
+   * `relationDecl` + `restyleRelation`.
+   */
+  rewriteRelation?(
+    original: string,
+    before: RelationState,
+    after: RelationState & { readonly keepBidirectional?: boolean },
+  ): string | undefined;
+}
+
+/** What `rewriteRelation` compares: a relation's endpoints and labels. */
+export interface RelationState {
+  readonly from: string;
+  readonly to: string;
+  readonly description?: string;
+  readonly technology?: string;
+  readonly tags?: readonly string[];
 }
 
 /**

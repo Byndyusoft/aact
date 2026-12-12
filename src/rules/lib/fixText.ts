@@ -61,11 +61,31 @@ export const isWithin = (
   inner.start.offset >= outer.start.offset &&
   inner.end.offset <= outer.end.offset;
 
+/** `RelationDeclOptions.tags` as a list (a legacy plain string is one tag). */
+const tagList = (
+  tags: RelationDeclOptions["tags"],
+): readonly string[] | undefined => (typeof tags === "string" ? [tags] : tags);
+
+export interface ReplaceRelationOptions {
+  /**
+   * Keep a bidirectional declaration (C4-PUML `BiRel`) bidirectional.
+   * Off by default: the rewired edge is `from → to`, and the reverse
+   * edge `to → from` would be new architecture nobody asked for.
+   */
+  readonly keepBidirectional?: boolean;
+}
+
 /**
- * Replace `rel` (declared on `originalFrom`) with a relation `from → to`,
- * keeping its presentation — layout macro, implicit nested source,
- * indentation of a multi-line declaration — through
- * `FormatSyntax.restyleRelation`.
+ * Replace `rel` (declared on `originalFrom`) with a relation `from → to`
+ * carrying `opts` (an absent `technology` drops the old one).
+ *
+ * When the format can, only what changes is edited in place —
+ * `FormatSyntax.rewriteRelation` swaps an endpoint or a label and keeps
+ * the rest of the declaration (`$link`, `$sprite`, extra arguments, a
+ * `RelIndex` index, a Structurizr identifier or `{ … }` block) as the
+ * author wrote it. Otherwise the declaration is regenerated from
+ * `relationDecl`, keeping its presentation — layout macro, implicit
+ * nested source, indentation — through `FormatSyntax.restyleRelation`.
  */
 export const replaceRelation = (
   rel: Relation & { readonly sourceLocation: SourceLocation },
@@ -75,12 +95,35 @@ export const replaceRelation = (
   opts: RelationDeclOptions,
   syntax: FormatSyntax,
   readSource?: ReadSource,
+  options?: ReplaceRelationOptions,
 ): SourceEdit => {
   const range = rel.sourceLocation;
   const source = sourceAt(readSource, range);
+  const original = source?.slice(range.start.offset, range.end.offset);
+  if (original !== undefined && syntax.rewriteRelation) {
+    const rewritten = syntax.rewriteRelation(
+      original,
+      {
+        from: originalFrom,
+        to: rel.to,
+        description: rel.description,
+        technology: rel.technology,
+        tags: rel.tags,
+      },
+      {
+        from,
+        to,
+        description: opts.description,
+        technology: opts.technology,
+        tags: tagList(opts.tags) ?? [],
+        keepBidirectional: options?.keepBidirectional,
+      },
+    );
+    if (rewritten !== undefined)
+      return { kind: "replace", range, content: rewritten };
+  }
   let decl = syntax.relationDecl(from, to, opts);
-  if (source !== undefined && syntax.restyleRelation) {
-    const original = source.slice(range.start.offset, range.end.offset);
+  if (original !== undefined && syntax.restyleRelation) {
     decl = syntax.restyleRelation(decl, original, from === originalFrom);
   }
   return {

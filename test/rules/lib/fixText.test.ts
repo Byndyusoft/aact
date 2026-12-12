@@ -60,6 +60,8 @@ describe("replaceRelation", () => {
     const edit = replaceRelation(
       {
         to: "db",
+        description: "reads",
+        technology: "SQL",
         tags: [],
         sourceLocation: at(source, 'Rel_U(svc, db, "reads", "SQL")'),
       },
@@ -102,5 +104,63 @@ describe("replaceRelation", () => {
       plantumlSyntax,
     );
     expect(edit).toMatchObject({ content: 'Rel(svc, repo, "")' });
+  });
+});
+
+describe("replaceRelation — in place vs regenerated", () => {
+  const source =
+    'BiRel(svc, ext, "sync", "gRPC", $link="https://x", $tags="t")\n';
+  const rel = {
+    to: "ext",
+    description: "sync",
+    technology: "gRPC",
+    tags: ["t"],
+    sourceLocation: at(source, source.trimEnd()),
+  };
+
+  it("edits only the endpoint, keeping BiRel when asked", () => {
+    const edit = replaceRelation(
+      rel,
+      "svc",
+      "acl",
+      "ext",
+      { description: "sync", technology: "gRPC", tags: rel.tags },
+      plantumlSyntax,
+      () => source,
+      { keepBidirectional: true },
+    );
+    expect(edit).toMatchObject({
+      content: 'BiRel(acl, ext, "sync", "gRPC", $link="https://x", $tags="t")',
+    });
+  });
+
+  it("accepts legacy string tags", () => {
+    const edit = replaceRelation(
+      rel,
+      "svc",
+      "acl",
+      "ext",
+      { description: "sync", technology: "gRPC", tags: "t" },
+      plantumlSyntax,
+      () => source,
+    );
+    expect(edit).toMatchObject({
+      content: 'Rel(acl, ext, "sync", "gRPC", $link="https://x", $tags="t")',
+    });
+  });
+
+  it("regenerates the declaration when the change can't be made in place", () => {
+    const edit = replaceRelation(
+      rel,
+      "svc",
+      "acl",
+      "ext",
+      { description: "sync", technology: "gRPC", tags: ["other"] },
+      plantumlSyntax,
+      () => source,
+    );
+    expect(edit).toMatchObject({
+      content: 'Rel(acl, ext, "sync", "gRPC", $tags="other")',
+    });
   });
 });
