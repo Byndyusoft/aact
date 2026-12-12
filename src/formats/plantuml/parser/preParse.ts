@@ -170,6 +170,107 @@ const rangeOf = (
 export const stripPreprocessor = (text: string): string =>
   text.replaceAll(/^[ \t]*!.*$/gm, (line) => blank(line));
 
+/** `!procedure` / `!function` (optionally `!unquoted` / `!final`) and
+ *  `!definelong` open a body that only runs when called. */
+const DEFINITION_OPEN_RE =
+  /^[ \t]*!(?:(?:unquoted|final)[ \t]+)*(procedure|function)\b|^[ \t]*!(definelong)\b/;
+const definitionCloseRe = (kind: string): RegExp =>
+  new RegExp(String.raw`^[ \t]*!end[ \t]*${kind}\b`);
+const IF_OPEN_RE = /^[ \t]*!(?:if|ifdef|ifndef)\b/;
+const ELSE_RE = /^[ \t]*!(?:else|elseif)\b/;
+const ENDIF_RE = /^[ \t]*!endif\b/;
+
+interface IfFrame {
+  /** True once an `!else` / `!elseif` of this block was reached. */
+  skipping: boolean;
+}
+
+/**
+ * Blank preprocessor bodies the linter cannot expand, emitting an
+ * info issue for each:
+ *
+ *   - `!procedure` / `!function` / `!definelong` bodies up to their
+ *     `!end…` closer — left in place, the body's macros (`Container(
+ *     $alias, …)`) leak out as top-level statements with phantom
+ *     `$alias` elements. A one-line `!function f() !return x` has no
+ *     body.
+ *   - every `!else` / `!elseif` branch of an `!if` / `!ifdef` /
+ *     `!ifndef` block — conditions are not evaluated, so only the
+ *     first branch is kept (keeping all of them declared both
+ *     alternatives).
+ *
+ * The directive lines themselves are left for `stripPreprocessor`.
+ */
+export const stripPreprocessorBlocks = (
+  text: string,
+  file: string,
+): { text: string; issues: PreParseIssue[] } => {
+  const lines = text.split("\n");
+  const issues: PreParseIssue[] = [];
+  const ifStack: IfFrame[] = [];
+  const lineStarts: number[] = [];
+  let at = 0;
+  for (const line of lines) {
+    lineStarts.push(at);
+    at += line.length + 1;
+  }
+  const issueAt = (from: number, to: number, message: string): void => {
+    issues.push({
+      kind: "info",
+      message,
+      range: rangeOf(
+        text,
+        lineStarts[from],
+        lineStarts[to] + lines[to].length,
+        file,
+      ),
+    });
+  };
+
+  let i = -1;
+  while (++i < lines.length) {
+    const line = lines[i];
+    const definition = DEFINITION_OPEN_RE.exec(line);
+    if (definition && !/!return\b/.test(line)) {
+      const kind = definition[1] ?? definition[2];
+      const closer = definitionCloseRe(kind);
+      let end = i + 1;
+      while (end < lines.length && !closer.test(lines[end])) end++;
+      if (end === lines.length) end = i;
+      for (let j = i + 1; j < end; j++) lines[j] = blank(lines[j]);
+      issueAt(
+        i,
+        end,
+        `\`!${kind}\` body was not expanded — macros declared inside it are not part of the model.`,
+      );
+      i = end;
+      continue;
+    }
+    if (IF_OPEN_RE.test(line)) {
+      ifStack.push({ skipping: false });
+      continue;
+    }
+    const frame = ifStack.at(-1);
+    if (frame && ELSE_RE.test(line)) {
+      if (!ifStack.some((f) => f.skipping)) {
+        issueAt(
+          i,
+          i,
+          "`!if` conditions are not evaluated — only the first branch is linted; `!else` / `!elseif` branches were ignored.",
+        );
+      }
+      frame.skipping = true;
+      continue;
+    }
+    if (frame && ENDIF_RE.test(line)) {
+      ifStack.pop();
+      continue;
+    }
+    if (ifStack.some((f) => f.skipping)) lines[i] = blank(line);
+  }
+  return { text: lines.join("\n"), issues };
+};
+
 const INCLUDE_DIRECTIVES = ["!include_once", "!include_many", "!include"];
 
 const includeTarget = (line: string): string | undefined => {
@@ -334,6 +435,7 @@ const PLANTUML_NATIVE_LEADERS = [
   "caption",
   "header",
   "footer",
+  String.raw`(?:left|right|center)[ \t]+(?:header|footer)`,
   "hide",
   "show",
   "scale",
@@ -360,17 +462,166 @@ const PLANTUML_NATIVE_LEADERS = [
 
 const PLANTUML_NATIVE_RE = new RegExp(
   String.raw`^[ \t]*(?:${PLANTUML_NATIVE_LEADERS.join("|")})\b.*$`,
-  "gim",
+  "i",
 );
 
-export const stripPlantumlNative = (text: string): string => {
-  // First pass — single-line statements.
-  let out = text.replaceAll(PLANTUML_NATIVE_RE, (line) => blank(line));
-  // Second pass — `note ... end note` / `note ... endnote` blocks.
-  out = out.replaceAll(/note\b[\s\S]*?\bend\s*note\b/gi, (block) =>
-    blank(block),
-  );
+/** `note` / `hnote` / `rnote` opener. A `:` on the line makes it a
+ *  one-liner (`note right of a : text`), and so does a quoted text
+ *  right after the keyword (`note "text" as N1`). Anything else opens
+ *  a multi-line block closed by `end note` / `endnote`. */
+const NOTE_OPEN_RE = /^[ \t]*[hr]?note\b/i;
+const NOTE_QUOTED_RE = /^[ \t]*[hr]?note[ \t]+"/i;
+const isInlineNote = (line: string): boolean =>
+  line.includes(":") || NOTE_QUOTED_RE.test(line);
+const NOTE_CLOSE_RE = /^[ \t]*end[ \t]*[hr]?note\b/i;
+
+/** `legend` is always a block (`legend right` … `endlegend`). */
+const LEGEND_OPEN_RE = /^[ \t]*legend\b/i;
+const LEGEND_CLOSE_RE = /^[ \t]*end[ \t]*legend\b/i;
+
+/** `title` / `header` / `footer` alone on their line open a block
+ *  closed by `end title` / `endheader` / … — with text after the
+ *  keyword they are one-liners. */
+const TEXT_BLOCK_OPEN_RE =
+  /^[ \t]*(?:(?:left|right|center)[ \t]+)?(title|header|footer)[ \t]*$/i;
+const textBlockCloseRe = (keyword: string): RegExp =>
+  new RegExp(String.raw`^[ \t]*end[ \t]*${keyword}\b`, "i");
+
+/** PlantUML grouping blocks whose `{ … }` body may hold C4 macros:
+ *  the opener line and its matching `}` are blanked, the body is
+ *  parsed. Lowercase only — `Node(` / `Component(` are C4 macros. */
+const GROUPING_KEYWORDS = [
+  "together",
+  "package",
+  "namespace",
+  "rectangle",
+  "node",
+  "frame",
+  "folder",
+  "cloud",
+  "database",
+  "card",
+  "artifact",
+  "storage",
+  "queue",
+  "stack",
+  "file",
+  "hexagon",
+  "component",
+];
+const GROUPING_OPEN_RE = new RegExp(
+  String.raw`^[ \t]*(?:${GROUPING_KEYWORDS.join("|")})(?:[ \t][^\r\n]*)?\{[ \t]*\r?$`,
+);
+
+/** UML declarations whose `{ … }` body is member syntax, not C4. The
+ *  whole span from opener to matching `}` is blanked. */
+const UML_BODY_OPEN_RE =
+  /^[ \t]*(?:class|interface|abstract|enum|object|state|map|json|struct|entity)\b[^\r\n]*\{[ \t]*\r?$/i;
+
+const findCloser = (
+  lines: readonly string[],
+  from: number,
+  closer: RegExp,
+): number => {
+  for (let j = from; j < lines.length; j++) {
+    if (closer.test(lines[j])) return j;
+    if (/^[ \t]*@enduml\b/.test(lines[j])) return -1;
+  }
+  return -1;
+};
+
+/** Index of the line holding the `}` that balances the `{` opened on
+ *  `lines[from]`, or -1. Double-quoted strings are skipped. */
+const findBalancedBrace = (lines: readonly string[], from: number): number => {
+  let depth = 0;
+  for (let j = from; j < lines.length; j++) {
+    for (const ch of unquotedBraces(lines[j])) {
+      depth += ch.char === "{" ? 1 : -1;
+      if (depth === 0) return j;
+    }
+  }
+  return -1;
+};
+
+/** `{` / `}` outside double-quoted strings, with their line index. */
+const unquotedBraces = (line: string): { char: "{" | "}"; index: number }[] => {
+  const found: { char: "{" | "}"; index: number }[] = [];
+  let quoted = false;
+  for (let k = 0; k < line.length; k++) {
+    const ch = line[k];
+    if (quoted && ch === "\\") k++;
+    else if (ch === '"') quoted = !quoted;
+    else if (!quoted && (ch === "{" || ch === "}")) {
+      found.push({ char: ch, index: k });
+    }
+  }
+  return found;
+};
+
+/**
+ * `{` / `}` bookkeeping for grouping blocks on a kept line: every `{`
+ * pushes `false` (kept), every `}` pops; a popped `true` means the
+ * brace closes a blanked grouping opener and is blanked too.
+ */
+const blankGroupingClosers = (line: string, stack: boolean[]): string => {
+  let out = line;
+  for (const brace of unquotedBraces(line)) {
+    if (brace.char === "{") stack.push(false);
+    else if (stack.pop() === true) {
+      out = `${out.slice(0, brace.index)} ${out.slice(brace.index + 1)}`;
+    }
+  }
   return out;
+};
+
+export const stripPlantumlNative = (text: string): string => {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  const braces: boolean[] = [];
+  let i = 0;
+  const blankThrough = (end: number): void => {
+    for (let j = i; j <= end; j++) out.push(blank(lines[j]));
+    i = end + 1;
+  };
+  while (i < lines.length) {
+    const line = lines[i];
+
+    if (NOTE_OPEN_RE.test(line) && !isInlineNote(line)) {
+      blankThrough(Math.max(i, findCloser(lines, i + 1, NOTE_CLOSE_RE)));
+      continue;
+    }
+    if (LEGEND_OPEN_RE.test(line)) {
+      blankThrough(Math.max(i, findCloser(lines, i + 1, LEGEND_CLOSE_RE)));
+      continue;
+    }
+    const textBlock = TEXT_BLOCK_OPEN_RE.exec(line);
+    if (textBlock) {
+      const closer = textBlockCloseRe(textBlock[1]);
+      blankThrough(Math.max(i, findCloser(lines, i + 1, closer)));
+      continue;
+    }
+    if (UML_BODY_OPEN_RE.test(line)) {
+      blankThrough(Math.max(i, findBalancedBrace(lines, i)));
+      continue;
+    }
+    if (GROUPING_OPEN_RE.test(line)) {
+      braces.push(true);
+      out.push(blank(line));
+      i++;
+      continue;
+    }
+    if (PLANTUML_NATIVE_RE.test(line)) {
+      out.push(blank(line));
+      i++;
+      continue;
+    }
+    out.push(blankGroupingClosers(line, braces));
+    i++;
+  }
+  // Inline `note … end note` spans that are not line-leading.
+  return out
+    .join("\n")
+    .replaceAll(/note\b[\s\S]*?\bend\s*note\b/gi, (block) => blank(block));
 };
 
 // ── Pass 4: opaque C4 macros ────────────────────────────────────────
@@ -419,7 +670,18 @@ const OPAQUE_MACRO_NAMES = [
   "UpdateContainerBoundaryStyle",
   "UpdateEnterpriseBoundaryStyle",
   "UpdateSystemBoundaryStyle",
+  "UpdateSkinparamsAndLegendEntry",
+  // C4_Sequence.puml / C4.puml presentation procedures
+  "SHOW_ELEMENT_DESCRIPTIONS",
+  "SHOW_FOOT_BOXES",
+  "SHOW_INDEX",
+  "Boundary_End",
+  "C4VersionDetails",
+  // C4_Dynamic.puml index counter procedures — `setIndex(5)` /
+  // `increment()` as statements only move the auto-number counter.
   "increment",
+  "setIndex",
+  "SetIndex",
 ];
 
 const OPAQUE_MACRO_RE = new RegExp(
@@ -526,6 +788,14 @@ const arithmeticTailLength = (text: string, start: number): number => {
   return i > digitsStart ? i - start : 0;
 };
 
+/** Mirrors the lexer's `SingleStringLiteral` rule: a `'` opens a
+ *  string only right after `(`, `,` or `=`. */
+const opensSingleQuotedArg = (text: string, index: number): boolean => {
+  let k = index - 1;
+  while (k >= 0 && /[ \t\r\n]/u.test(text[k])) k--;
+  return k >= 0 && "(,=".includes(text[k]);
+};
+
 export const stripArithmeticAfterFunctionCalls = (text: string): string => {
   let out = "";
   let i = 0;
@@ -542,6 +812,17 @@ export const stripArithmeticAfterFunctionCalls = (text: string): string => {
       }
       if (ch === quote) quote = undefined;
       i++;
+      continue;
+    }
+
+    if (ch === "'" && !opensSingleQuotedArg(text, i)) {
+      // A `'` outside argument position starts a line comment — copy
+      // it through untouched so an apostrophe in its prose (`' it's`)
+      // does not open a phantom string spanning the following lines.
+      const eol = text.indexOf("\n", i);
+      const end = eol === -1 ? text.length : eol;
+      out += text.slice(i, end);
+      i = end;
       continue;
     }
 
@@ -611,7 +892,7 @@ export const stripDeploymentBlocks = (
   const issues: PreParseIssue[] = [];
   // Iterative scan: walk through `text`, replacing each matched
   // deployment span with whitespace of equal length.
-  const chars = [...text];
+  let out = text;
   let scanFrom = 0;
   while (scanFrom < text.length) {
     DEPLOYMENT_HEAD_RE.lastIndex = scanFrom;
@@ -648,10 +929,13 @@ export const stripDeploymentBlocks = (
       }
       if (bDepth === 0) end = q;
     }
-    // Whitespace out [matchStart, end).
-    for (let k = matchStart; k < end; k++) {
-      if (chars[k] !== "\n" && chars[k] !== "\r") chars[k] = " ";
-    }
+    // Whitespace out [matchStart, end). Slicing by UTF-16 offset (not
+    // `[...text]`, which splits by code point) keeps astral characters
+    // earlier in the file from shifting the blanked span.
+    out =
+      out.slice(0, matchStart) +
+      blank(out.slice(matchStart, end)) +
+      out.slice(end);
     issues.push({
       kind: "info",
       message:
@@ -660,7 +944,7 @@ export const stripDeploymentBlocks = (
     });
     scanFrom = end;
   }
-  return { text: chars.join(""), issues };
+  return { text: out, issues };
 };
 
 // ── Pass 6: keep only the first diagram ─────────────────────────────
@@ -682,18 +966,14 @@ export const keepFirstDiagram = (
   if (nextStart < 0) return { text, issues: [] };
   const absNextStart = afterFirst + nextStart;
   // Whitespace out [absNextStart .. end of text).
-  const chars = [...text];
-  for (let k = absNextStart; k < chars.length; k++) {
-    if (chars[k] !== "\n" && chars[k] !== "\r") chars[k] = " ";
-  }
   return {
-    text: chars.join(""),
+    text: text.slice(0, absNextStart) + blank(text.slice(absNextStart)),
     issues: [
       {
         kind: "info",
         message:
           "Multiple `@startuml ... @enduml` diagrams in file — only the first is processed.",
-        range: rangeOf(text, absNextStart, chars.length, file),
+        range: rangeOf(text, absNextStart, text.length, file),
       },
     ],
   };
@@ -959,8 +1239,12 @@ export const extractAttachedProperties = (
  */
 export const preParse = (text: string, file: string): PreParseResult => {
   const preprocessorIssues = collectIgnoredLocalIncludes(text, file);
-  const simpleConstants = extractSimpleConstants(text);
-  let cur = stripPreprocessor(text);
+  const blocks = stripPreprocessorBlocks(
+    text.replaceAll(/^\uFEFF/gm, " "),
+    file,
+  );
+  const simpleConstants = extractSimpleConstants(blocks.text);
+  let cur = stripPreprocessor(blocks.text);
   cur = stripLineComments(cur);
   cur = stripPlantumlNative(cur);
   const attachedProperties = extractAttachedProperties(cur);
@@ -972,7 +1256,12 @@ export const preParse = (text: string, file: string): PreParseResult => {
   cur = diag.text;
   return {
     text: cur,
-    issues: [...preprocessorIssues, ...dep.issues, ...diag.issues],
+    issues: [
+      ...preprocessorIssues,
+      ...blocks.issues,
+      ...dep.issues,
+      ...diag.issues,
+    ],
     attachedProperties,
     simpleConstants,
   };

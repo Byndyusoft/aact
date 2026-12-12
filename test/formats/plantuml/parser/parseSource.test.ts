@@ -143,7 +143,7 @@ referenceDescribe("parseSource canonical fixtures", () => {
 
   // Full reference corpus pass — every in-scope static fixture must
   // produce a populated Model with zero parse errors. Out-of-scope
-  // fixtures (deployment, sequence, old-format Dynamic) are excluded
+  // fixtures (deployment, sequence) are excluded
   // because aact's Model is C4 static + dynamic relations, not
   // deployment topology.
   const IN_SCOPE_FIXTURES: readonly string[] = [
@@ -159,6 +159,8 @@ referenceDescribe("parseSource canonical fixtures", () => {
     "C4_Context Diagram Sample - enterprise.puml",
     "C4_Dynamic Diagram Sample - bigbankplc.puml",
     "C4_Dynamic Diagram Sample - message bus.puml",
+    // Was out of scope only because `setIndex(5)` aborted the load.
+    "C4_Dynamic Diagram Sample - message bus - old format.puml",
   ];
 
   it.each(IN_SCOPE_FIXTURES)(
@@ -187,14 +189,13 @@ referenceDescribe("parseSource canonical fixtures", () => {
     },
   );
 
-  // The two out-of-scope fixtures are pinned as "expected to fail" so
+  // The out-of-scope fixtures are pinned as "expected to fail" so
   // a regression in scope is visible (if a sequence fixture suddenly
   // starts passing, somebody added sequence grammar without a
   // grammar.md update).
   const OUT_OF_SCOPE_FIXTURES: readonly string[] = [
     "C4_Sequence Diagram Sample - bigbankplc.puml",
     "C4_Sequence Diagram Sample - complex.puml",
-    "C4_Dynamic Diagram Sample - message bus - old format.puml",
   ];
 
   it.each(OUT_OF_SCOPE_FIXTURES)(

@@ -13,14 +13,17 @@
  * than `Container` + `XYZ`.
  */
 
+import type { IToken } from "chevrotain";
 import { createToken, Lexer } from "chevrotain";
 
 // ── Whitespace and comments ────────────────────────────────────────────
 
-/** Skipped horizontal whitespace. */
+/** Skipped horizontal whitespace. A UTF-8 BOM (`U+FEFF`) counts as
+ *  whitespace so a BOM-prefixed file (or `!include`d file) lexes
+ *  without the BOM being removed — offsets stay aligned with disk. */
 export const WhiteSpace = createToken({
   name: "WhiteSpace",
-  pattern: /[ \t]+/,
+  pattern: /[ \t\uFEFF]+/,
   group: Lexer.SKIPPED,
 });
 
@@ -48,10 +51,30 @@ export const StringLiteral = createToken({
   pattern: /"(?:[^"\\]|\\.)*"/,
 });
 
-/** `'...'` — accepted by PlantUML/C4 examples for labels. */
+/** `(`, `,` or `=` — the tokens after which a macro argument starts. */
+const ARG_START_TOKENS = new Set(["LParen", "Comma", "Equals"]);
+const SINGLE_STRING_RE = /'(?:[^'\\\r\n]|\\.)*'/y;
+
+/**
+ * `'...'` — accepted by PlantUML/C4 examples for labels, but only in
+ * argument position (right after `(`, `,` or `=`). Anywhere else a
+ * `'` starts a line comment: `Rel(a, b, "x") ' it's async` must not
+ * lex `' it'` as a string.
+ */
 export const SingleStringLiteral = createToken({
   name: "SingleStringLiteral",
-  pattern: /'(?:[^'\\\r\n]|\\.)*'/,
+  pattern: {
+    exec: (text: string, offset: number, tokens: readonly IToken[]) => {
+      const previous = tokens.at(-1)?.tokenType.name;
+      if (previous === undefined || !ARG_START_TOKENS.has(previous)) {
+        return null;
+      }
+      SINGLE_STRING_RE.lastIndex = offset;
+      return SINGLE_STRING_RE.exec(text);
+    },
+  },
+  start_chars_hint: ["'"],
+  line_breaks: false,
 });
 
 /** PUML line comment — starts with a single quote `'` and runs to end
@@ -85,13 +108,23 @@ export const Equals = createToken({ name: "Equals", pattern: /=/ });
 // ── Identifier + named-arg key ─────────────────────────────────────────
 
 /**
- * PUML aliases are word characters; stdlib macros use camelCase /
- * `snake_case` for the alias slot. Leading char must be a letter or
- * underscore; digits and underscores allowed after.
+ * Identifier character classes. PlantUML accepts Unicode letters in
+ * aliases (`Container(заказы, …)`), so beyond ASCII the classes use the
+ * BMP letter ranges of XML `NameStartChar` / `NameChar` — spelled as
+ * explicit ranges because chevrotain cannot analyse `\p{L}`. `U+FEFF`
+ * (BOM) is carved out: it is whitespace. Combining marks are left out
+ * too (NFC text never needs them).
+ */
+export const IDENTIFIER_START_CHARS = String.raw`A-Za-z_\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFEFE\uFF00-\uFFFD`;
+export const IDENTIFIER_PART_CHARS = String.raw`${IDENTIFIER_START_CHARS}0-9\u00B7\u203F-\u2040`;
+
+/**
+ * PUML aliases: a letter or underscore, then letters, digits and
+ * underscores (Unicode letters included, see above).
  */
 export const Identifier = createToken({
   name: "Identifier",
-  pattern: /[a-zA-Z_]\w*/,
+  pattern: new RegExp(`[${IDENTIFIER_START_CHARS}][${IDENTIFIER_PART_CHARS}]*`),
 });
 
 /**
