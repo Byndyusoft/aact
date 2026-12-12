@@ -2,8 +2,8 @@ import { acyclicRule } from "../../src/rules";
 import { makeModel } from "../helpers/makeModel";
 
 describe("acyclicRule.check", () => {
-  it("names the shortest cycle through each element, in edge direction", () => {
-    // a → b → a is shorter than a → c → d → a; both start at a.
+  it("one violation per tangle: the shortest cycle plus the other members", () => {
+    // a → b → a is shorter than a → c → d → a; all four are one SCC.
     const model = makeModel({
       elements: [
         { name: "a", relations: [{ to: "c" }, { to: "b" }] },
@@ -12,50 +12,81 @@ describe("acyclicRule.check", () => {
         { name: "d", relations: [{ to: "a" }] },
       ],
     });
-    const byTarget = new Map(
-      acyclicRule.check(model).map((v) => [v.target, v]),
-    );
-    expect(byTarget.get("a")?.message).toBe(
-      "participates in a dependency cycle: a → b → a",
-    );
-    expect(byTarget.get("c")?.message).toBe(
-      "participates in a dependency cycle: c → d → a → c",
+    const violations = acyclicRule.check(model);
+    expect(violations).toHaveLength(1);
+    expect(violations[0].target).toBe("a");
+    expect(violations[0].message).toBe(
+      "participates in a dependency cycle: a → b → a; 4 elements depend on each other: a, b, c, d",
     );
     // Related locations walk the loop itself, not every outgoing edge.
-    expect(byTarget.get("a")?.relatedLocations?.map((r) => r.message)).toEqual([
+    expect(violations[0].relatedLocations?.map((r) => r.message)).toEqual([
       "relation: a → b",
       "relation: b → a",
     ]);
   });
 
-  it("returns no violations for acyclic graph", () => {
+  it("separate cycles are separate violations", () => {
     const model = makeModel({
       elements: [
         { name: "a", relations: [{ to: "b" }] },
-        { name: "b", relations: [{ to: "c" }] },
-        { name: "c" },
+        { name: "b", relations: [{ to: "a" }, { to: "c" }] },
+        { name: "c", relations: [{ to: "d" }] },
+        { name: "d", relations: [{ to: "c" }] },
+        { name: "s", relations: [{ to: "s" }] },
+        { name: "free", relations: [{ to: "a" }] },
       ],
     });
-    expect(acyclicRule.check(model)).toHaveLength(0);
+    expect(acyclicRule.check(model).map((v) => v.message)).toEqual([
+      "participates in a dependency cycle: a → b → a",
+      "participates in a dependency cycle: c → d → c",
+      "participates in a dependency cycle: s → s",
+    ]);
   });
 
-  it("detects self-loop", () => {
+  it("shortens a long ring and caps its related locations", () => {
+    const n = 300;
     const model = makeModel({
-      elements: [{ name: "a", relations: [{ to: "a" }] }],
+      elements: Array.from({ length: n }, (_, i) => ({
+        name: `e${i}`,
+        relations: [{ to: `e${(i + 1) % n}` }],
+      })),
     });
-    const v = acyclicRule.check(model);
-    expect(v.length).toBeGreaterThan(0);
-    expect(v[0].target).toBe("a");
+    const violations = acyclicRule.check(model);
+    expect(violations).toHaveLength(1);
+    expect(violations[0].message).toBe(
+      "participates in a dependency cycle: e0 → e1 → e2 → … (300 elements) → e299 → e0",
+    );
+    expect(violations[0].relatedLocations).toHaveLength(25);
   });
 
-  it("detects 2-cycle", () => {
+  it("shortens a long member list", () => {
+    // Hub-and-spokes: every spoke cycles through the hub, the shortest
+    // loop is hub → s00 → hub, the other 11 members are listed.
+    const spokes = Array.from(
+      { length: 12 },
+      (_, i) => `s${String(i).padStart(2, "0")}`,
+    );
     const model = makeModel({
       elements: [
-        { name: "a", relations: [{ to: "b" }] },
-        { name: "b", relations: [{ to: "a" }] },
+        { name: "hub", relations: spokes.map((to) => ({ to })) },
+        ...spokes.map((name) => ({ name, relations: [{ to: "hub" }] })),
       ],
     });
-    expect(acyclicRule.check(model).length).toBeGreaterThan(0);
+    const [v] = acyclicRule.check(model);
+    expect(v.message).toBe(
+      "participates in a dependency cycle: hub → s00 → hub; 13 elements depend on each other: hub, s00, s01, s02, s03, s04, s05, s06, s07, s08, … (3 more)",
+    );
+  });
+
+  it("handles a deep chain without recursion", () => {
+    const n = 20_000;
+    const model = makeModel({
+      elements: Array.from({ length: n }, (_, i) => ({
+        name: `e${i}`,
+        relations: i + 1 < n ? [{ to: `e${i + 1}` }] : [],
+      })),
+    });
+    expect(acyclicRule.check(model)).toEqual([]);
   });
 
   it("detects 3-cycle", () => {
@@ -66,7 +97,7 @@ describe("acyclicRule.check", () => {
         { name: "c", relations: [{ to: "a" }] },
       ],
     });
-    expect(acyclicRule.check(model)).toHaveLength(3);
+    expect(acyclicRule.check(model)).toHaveLength(1);
   });
 
   it("dangling relation does not crash", () => {
@@ -125,7 +156,7 @@ describe("acyclicRule — only our own software, async breaks cycles", () => {
         { name: "p", kind: "Person", relations: [{ to: "a" }] },
       ],
     });
-    expect(acyclicRule.check(model).map((v) => v.target)).toEqual(["a", "b"]);
+    expect(acyclicRule.check(model).map((v) => v.target)).toEqual(["a"]);
   });
 
   it("documents the exclusions in its metadata", () => {
