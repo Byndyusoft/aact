@@ -189,21 +189,21 @@ referenceDescribe("parseSource canonical fixtures", () => {
     },
   );
 
-  // The out-of-scope fixtures are pinned as "expected to fail" so
-  // a regression in scope is visible (if a sequence fixture suddenly
-  // starts passing, somebody added sequence grammar without a
-  // grammar.md update).
+  // C4 sequence diagrams are out of scope: they parse, but loading one
+  // must say so rather than return a silently incomplete Model.
   const OUT_OF_SCOPE_FIXTURES: readonly string[] = [
     "C4_Sequence Diagram Sample - bigbankplc.puml",
     "C4_Sequence Diagram Sample - complex.puml",
   ];
 
   it.each(OUT_OF_SCOPE_FIXTURES)(
-    "out-of-scope fixture %s produces parse errors but does not throw",
+    "out-of-scope sequence fixture %s says it is not supported",
     (filename) => {
       const src = readFixture(filename);
       const result = parseSource(src, FILE);
-      expect(result.parseErrors.length).toBeGreaterThan(0);
+      expect(
+        result.preParseIssues.some((i) => /sequence diagram/.test(i.message)),
+      ).toBe(true);
     },
   );
 
@@ -224,5 +224,35 @@ Container(api, "API")
     // Despite the parse error, the parser recovers and the in-scope
     // Container survives.
     expect(result.model.elements["api"]).toBeDefined();
+  });
+});
+
+describe("parseSource — C4 sequence diagrams", () => {
+  it("flags Boundary_End() once and leaves static diagrams alone", () => {
+    const seq = parseSource(
+      `@startuml
+System_Boundary(b, "B")
+Container(a, "A")
+Boundary_End()
+@enduml
+`,
+      "seq.puml",
+    );
+    const notes = seq.preParseIssues.filter((i) =>
+      /sequence diagram/.test(i.message),
+    );
+    expect(notes).toHaveLength(1);
+    expect(notes[0].range.start.line).toBe(4);
+
+    const plain = parseSource(
+      `@startuml
+Container(a, "A")
+@enduml
+`,
+      "plain.puml",
+    );
+    expect(
+      plain.preParseIssues.some((i) => /sequence diagram/.test(i.message)),
+    ).toBe(false);
   });
 });

@@ -1334,6 +1334,35 @@ export const stripDeploymentBlocks = (
   return { text: out, issues };
 };
 
+/** An include of C4_Sequence, or `Boundary_End()`, which closes a
+ *  boundary only in C4_Sequence. */
+const SEQUENCE_MARKER_RE =
+  /^[ \t]*(?:!include\w*[ \t]+\S*C4_Sequence\b|Boundary_End[ \t]*\()/m;
+
+/**
+ * A C4 sequence diagram (`C4_Sequence.puml`) is out of aact's scope:
+ * its boundaries are `X_Boundary(…)` … `Boundary_End()` pairs, which
+ * load as empty boundaries with the members at top level. Say so once
+ * instead of returning a silently wrong Model.
+ */
+export const sequenceViewIssue = (
+  text: string,
+  file: string,
+): PreParseIssue[] => {
+  const m = SEQUENCE_MARKER_RE.exec(text);
+  if (!m) return [];
+  const start = m.index + m[0].length - m[0].trimStart().length;
+  const lineEnd = text.indexOf("\n", start);
+  return [
+    {
+      kind: "info",
+      message:
+        "C4 sequence diagram recognised but not supported — aact's C4 scope is Static + Dynamic views only; boundaries closed by Boundary_End() load empty.",
+      range: rangeOf(text, start, lineEnd === -1 ? text.length : lineEnd, file),
+    },
+  ];
+};
+
 // ── Pass 5.5: calls to user-defined macros (info-issue) ─────────────
 
 /** `!procedure Name(`, `!unquoted function $name(`, `!definelong
@@ -1662,6 +1691,7 @@ export const preParse = (text: string, file: string): PreParseResult => {
   cur = stripArithmeticAfterFunctionCalls(cur);
   const dep = stripDeploymentBlocks(cur, file);
   cur = dep.text;
+  const sequence = sequenceViewIssue(blocks.text, file);
   const calls = stripMacroCalls(cur, macros, file);
   cur = calls.text;
   const diag = keepFirstDiagram(cur, file);
@@ -1682,6 +1712,7 @@ export const preParse = (text: string, file: string): PreParseResult => {
       ...preprocessorIssues,
       ...blocks.issues,
       ...dep.issues,
+      ...sequence,
       ...calls.issues,
       ...diag.issues,
     ],
