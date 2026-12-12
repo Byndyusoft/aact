@@ -1,7 +1,15 @@
-import { MarkerType, type Edge, type Node } from "@xyflow/svelte";
+import type { Edge, Node } from "@xyflow/svelte";
 
-import type { Boundary, Element, Model } from "./types.ts";
-import { runElkLayout } from "./layoutWorkerClient.ts";
+import type {
+  Boundary,
+  BoundaryKind,
+  Element,
+  Model,
+  SourceLocation,
+} from "./types.ts";
+// Extensionless so the root test suite (no allowImportingTsExtensions)
+// can import this module directly.
+import { runElkLayout } from "./layoutWorkerClient";
 
 /**
  * Three layout strategies sharing one ELK pipeline:
@@ -19,40 +27,100 @@ import { runElkLayout } from "./layoutWorkerClient.ts";
  *                      starts expanded; user sees the whole tree at
  *                      once. Useful for an overview or print.
  *
- * Nested and Flat both share the same ELK `INCLUDE_CHILDREN` tree
- * and `parentId` flattening — Flat is just "expanded = every
- * boundary name" preconfigured.
+ * Every mode resolves relations the same way: each relation attaches
+ * to the deepest visible node (the element itself, or its collapsed
+ * boundary), relations that end inside one node are hidden, and the
+ * rest are grouped by (source, target) with direction kept. One
+ * relation keeps its own label; several become "N relationships"
+ * with the union of their technologies. The underlying relations
+ * travel with the edge so the inspector can list them.
+ *
+ * ELK routes the edges and places their labels; the route comes back
+ * in root coordinates (`elk.json.edgeCoords: ROOT`) and is drawn by
+ * `C4Edge.svelte` as one path with rounded bends.
  *
  * The id-prefix convention (`b:` for boundaries, `e:` for elements)
  * is exported so node components and click handlers can decode IDs.
  */
-const LEAF_WIDTH = 220;
-const LEAF_HEIGHT = 110;
-const PERSON_WIDTH = 200;
-const PERSON_HEIGHT = 130;
-const BOUNDARY_MIN_WIDTH = 260;
-const BOUNDARY_MIN_HEIGHT = 160;
+export const NODE_WIDTH = 224;
+export const NODE_HEIGHT = 112;
+export const PERSON_HEIGHT = 136;
+const BOUNDARY_PADDING = "[top=56, left=32, bottom=32, right=32]";
 
 export const elementId = (name: string): string => `e:${name}`;
 export const boundaryId = (name: string): string => `b:${name}`;
 
-const leafSize = (kind: Element["kind"]): { width: number; height: number } =>
-  kind === "Person"
-    ? { width: PERSON_WIDTH, height: PERSON_HEIGHT }
-    : { width: LEAF_WIDTH, height: LEAF_HEIGHT };
+export type Identity =
+  | "person"
+  | "system"
+  | "container"
+  | "component"
+  | "external";
+export type Shape = "box" | "person" | "db" | "queue";
+
+export const elementIdentity = (
+  e: Pick<Element, "kind" | "external">,
+): Identity => {
+  if (e.kind === "Person") return e.external ? "external" : "person";
+  if (e.external) return "external";
+  if (e.kind.startsWith("System")) return "system";
+  if (e.kind.startsWith("Container")) return "container";
+  return "component";
+};
+
+export const elementShape = (kind: Element["kind"]): Shape => {
+  if (kind === "Person") return "person";
+  if (kind.endsWith("Db")) return "db";
+  if (kind.endsWith("Queue")) return "queue";
+  return "box";
+};
+
+const KIND_NAME: Readonly<Record<string, string>> = {
+  Person: "Person",
+  System: "Software System",
+  Container: "Container",
+  Component: "Component",
+  Enterprise: "Enterprise",
+};
+
+const baseKind = (kind: string): string => kind.replace(/(Db|Queue)$/, "");
+
+/** C4 type line: `Container: PostgreSQL`, `Software System, external`. */
+export const elementTypeLine = (
+  e: Pick<Element, "kind" | "external" | "technology">,
+): string => {
+  const base = KIND_NAME[baseKind(e.kind)] ?? e.kind;
+  const tech = e.technology ? `: ${e.technology}` : "";
+  return `${base}${tech}${e.external ? ", external" : ""}`;
+};
+
+export const boundaryTypeLine = (kind: BoundaryKind): string =>
+  KIND_NAME[kind] ?? kind;
+
+const CHILD_NOUN: Readonly<Record<BoundaryKind, [string, string]>> = {
+  Enterprise: ["system", "systems"],
+  System: ["container", "containers"],
+  Container: ["component", "components"],
+  Component: ["element", "elements"],
+};
+
+export const childCountLabel = (kind: BoundaryKind, count: number): string => {
+  const [one, many] = CHILD_NOUN[kind] ?? ["element", "elements"];
+  return `${count} ${count === 1 ? one : many}`;
+};
 
 const elementNodeType = (kind: Element["kind"]): string => {
-  if (kind === "Person") return "person";
-  if (kind === "SystemDb" || kind === "ContainerDb" || kind === "ComponentDb")
-    return "database";
-  if (
-    kind === "SystemQueue" ||
-    kind === "ContainerQueue" ||
-    kind === "ComponentQueue"
-  )
-    return "queue";
+  const shape = elementShape(kind);
+  if (shape === "person") return "person";
+  if (shape === "db") return "database";
+  if (shape === "queue") return "queue";
   return "element";
 };
+
+const leafSize = (kind: Element["kind"]): { width: number; height: number } =>
+  kind === "Person"
+    ? { width: NODE_WIDTH, height: PERSON_HEIGHT }
+    : { width: NODE_WIDTH, height: NODE_HEIGHT };
 
 const elementNodeData = (e: Element): Record<string, unknown> => ({
   name: e.name,
@@ -62,31 +130,102 @@ const elementNodeData = (e: Element): Record<string, unknown> => ({
   external: e.external,
   technology: e.technology ?? "",
   tags: e.tags,
+  identity: elementIdentity(e),
+  shape: elementShape(e.kind),
+  typeLine: elementTypeLine(e),
 });
 
 const boundaryNodeData = (
   b: Boundary,
   options: { expanded: boolean; canExpand: boolean },
-): Record<string, unknown> => ({
-  name: b.name,
-  label: b.label,
-  kind: b.kind,
-  childCount: b.elementNames.length + b.boundaryNames.length,
-  expanded: options.expanded,
-  canExpand: options.canExpand,
-});
+): Record<string, unknown> => {
+  const childCount = b.elementNames.length + b.boundaryNames.length;
+  return {
+    name: b.name,
+    label: b.label,
+    kind: b.kind,
+    description: b.description ?? "",
+    childCount,
+    childLabel: childCountLabel(b.kind, childCount),
+    typeLine: boundaryTypeLine(b.kind),
+    expanded: options.expanded,
+    canExpand: options.canExpand,
+  };
+};
+
+/** One model relation as it travels with a drawn edge. */
+export interface RelationRef {
+  readonly from: string;
+  readonly to: string;
+  readonly description?: string;
+  readonly technology?: string;
+  readonly sourceLocation?: SourceLocation;
+}
+
+export interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** Payload of every edge `C4Edge.svelte` draws. */
+export interface EdgeData extends Record<string, unknown> {
+  readonly relations: readonly RelationRef[];
+  readonly crossBoundary: boolean;
+  /** Label lines: the description (or "N relationships"), then `[tech]`. */
+  readonly lines: readonly string[];
+  /** ELK route in flow coordinates; null until laid out. */
+  readonly points: readonly Point[] | null;
+  /** ELK label box (top-left + size) in flow coordinates. */
+  readonly labelBox: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  } | null;
+}
+
+export const edgeLines = (relations: readonly RelationRef[]): string[] => {
+  if (relations.length === 1) {
+    const r = relations[0]!;
+    const out: string[] = [];
+    if (r.description) out.push(r.description);
+    if (r.technology) out.push(`[${r.technology}]`);
+    return out;
+  }
+  const techs = [
+    ...new Set(relations.map((r) => r.technology).filter(Boolean)),
+  ] as string[];
+  const out = [`${relations.length} relationships`];
+  if (techs.length) out.push(`[${techs.join(", ")}]`);
+  return out;
+};
+
+const LABEL_MAX = 180;
+/** Rough text metrics for ELK's label reservation (13px UI font). */
+export const labelSize = (
+  lines: readonly string[],
+): { width: number; height: number } => {
+  if (!lines.length) return { width: 0, height: 0 };
+  const widths = lines.map((line, i) => line.length * (i === 0 ? 7 : 6.4) + 12);
+  return {
+    width: Math.min(LABEL_MAX, Math.ceil(Math.max(...widths))),
+    height: lines.length === 1 ? 18 : 34,
+  };
+};
 
 export interface LayoutScope {
   readonly elements: readonly Element[];
   readonly boundaries: readonly Boundary[];
-  readonly relations: ReadonlyArray<{
-    readonly from: string;
-    readonly to: string;
-    readonly label?: string;
-    readonly count?: number;
-    readonly fromKind?: "element" | "boundary";
-    readonly toKind?: "element" | "boundary";
-  }>;
+  readonly relations: readonly ScopeRelation[];
+}
+
+export interface ScopeRelation {
+  readonly from: string;
+  readonly to: string;
+  readonly fromKind: "element" | "boundary";
+  readonly toKind: "element" | "boundary";
+  readonly relations: readonly RelationRef[];
+  readonly crossBoundary: boolean;
 }
 
 export interface LayoutResult {
@@ -94,128 +233,30 @@ export interface LayoutResult {
   readonly edges: Edge[];
 }
 
-// Dense C4 landscapes routinely have 50+ relations passing through a
-// shared API gateway. Bumping `edgeEdge` / `edgeNode` spacing keeps
-// parallel edges visually separated while letting ELK pick the
-// routing strategy that works for the node layout. The xyflow-side
-// edge type (bezier / smoothstep / step) is chosen by the user from
-// the topbar — see `EdgeStyle` in App.svelte.
-const layeredOptions = {
+const layeredOptions: Record<string, string> = {
   "elk.algorithm": "layered",
   "elk.direction": "RIGHT",
-  "elk.layered.spacing.nodeNodeBetweenLayers": "90",
-  "elk.spacing.nodeNode": "50",
-  "elk.spacing.edgeEdge": "20",
-  "elk.spacing.edgeNode": "30",
-  "elk.layered.spacing.edgeEdgeBetweenLayers": "20",
-  "elk.layered.spacing.edgeNodeBetweenLayers": "30",
-  "elk.padding": "[top=48, left=44, bottom=44, right=44]",
+  "elk.edgeRouting": "ORTHOGONAL",
+  "elk.layered.spacing.nodeNodeBetweenLayers": "56",
+  "elk.spacing.nodeNode": "56",
+  "elk.spacing.edgeEdge": "16",
+  "elk.spacing.edgeNode": "24",
+  "elk.spacing.edgeLabel": "4",
+  "elk.layered.spacing.edgeEdgeBetweenLayers": "16",
+  "elk.layered.spacing.edgeNodeBetweenLayers": "24",
+  "elk.padding": "[top=32, left=32, bottom=32, right=32]",
+  "elk.json.edgeCoords": "ROOT",
 };
 
-const formatEdgeLabel = (
-  label: string | undefined,
-  count: number | undefined,
-): string | undefined => {
-  if (!count || count <= 1) return label;
-  return label ? `${label} · ×${count}` : `×${count}`;
-};
-
-/** ----------------------------------------------------------------
- *  Drill mode (existing behaviour). One scope, flat layout.
- *  ---------------------------------------------------------------- */
-
-export const layoutScope = async (
-  scope: LayoutScope,
-): Promise<LayoutResult> => {
-  const edgeId = (
-    r: LayoutScope["relations"][number],
-  ): { source: string; target: string } => ({
-    source: r.fromKind === "boundary" ? boundaryId(r.from) : elementId(r.from),
-    target: r.toKind === "boundary" ? boundaryId(r.to) : elementId(r.to),
-  });
-
-  const elkChildren = [
-    ...scope.boundaries.map((b) => ({
-      id: boundaryId(b.name),
-      width: BOUNDARY_MIN_WIDTH,
-      height: BOUNDARY_MIN_HEIGHT,
-    })),
-    ...scope.elements.map((e) => ({
-      id: elementId(e.name),
-      ...leafSize(e.kind),
-    })),
-  ];
-  const elkEdges = scope.relations.map((r, index) => {
-    const { source, target } = edgeId(r);
-    return { id: `edge-${index}`, sources: [source], targets: [target] };
-  });
-
-  const result = await runElkLayout<ElkResultNode>({
-    id: "root",
-    layoutOptions: layeredOptions,
-    children: elkChildren,
-    edges: elkEdges,
-  });
-
-  const nodes: Node[] = [];
-  for (const b of scope.boundaries) {
-    const id = boundaryId(b.name);
-    const laid = result.children?.find((c) => c.id === id);
-    nodes.push({
-      id,
-      type: "boundary",
-      position: { x: laid?.x ?? 0, y: laid?.y ?? 0 },
-      data: boundaryNodeData(b, { expanded: false, canExpand: false }),
-      style: `width: ${laid?.width ?? BOUNDARY_MIN_WIDTH}px; height: ${laid?.height ?? BOUNDARY_MIN_HEIGHT}px;`,
-    });
-  }
-  for (const e of scope.elements) {
-    const id = elementId(e.name);
-    const laid = result.children?.find((c) => c.id === id);
-    const { width, height } = leafSize(e.kind);
-    nodes.push({
-      id,
-      type: elementNodeType(e.kind),
-      position: { x: laid?.x ?? 0, y: laid?.y ?? 0 },
-      data: elementNodeData(e),
-      style: `width: ${width}px; height: ${height}px;`,
-    });
-  }
-
-  const edges: Edge[] = scope.relations.map((r, index) => {
-    const { source, target } = edgeId(r);
-    return {
-      id: `edge-${index}`,
-      source,
-      target,
-      label: formatEdgeLabel(r.label, r.count),
-      type: "default",
-      animated: false,
-      // Drill mode aggregates by construction — every surviving
-      // relation crosses a Bounded Context boundary (intra-boundary
-      // relations were filtered out by buildScopeRelations).
-      data: { crossBoundary: true },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        width: 24,
-        height: 24,
-        color: "#cbd5e1",
-      },
-      // @xyflow/svelte 1.x renders the label as an HTML <div>, so
-      // styling goes through CSS / CSS variables (see App.svelte).
-      // The SVG-era `labelBgStyle` / `labelBgPadding` props are
-      // no-ops here — omitting them keeps the edge payload clean.
-      style: "stroke: #94a3b8; stroke-width: 1.8;",
-    };
-  });
-
-  return { nodes, edges };
+const containerLayoutOptions: Record<string, string> = {
+  "elk.padding": BOUNDARY_PADDING,
 };
 
 /** ----------------------------------------------------------------
- *  Shared ownership infrastructure (Drill aggregation + Nested
- *  endpoint resolution).
+ *  Relation resolution shared by every mode.
  *  ---------------------------------------------------------------- */
+
+type Owner = { kind: "element" | "boundary"; name: string };
 
 const buildParentMap = (model: Model): Map<string, string> => {
   const parent = new Map<string, string>();
@@ -226,337 +267,12 @@ const buildParentMap = (model: Model): Map<string, string> => {
   return parent;
 };
 
-const buildOwnership = (
-  model: Model,
-  visibleBoundaryNames: ReadonlySet<string>,
-  visibleElementNames: ReadonlySet<string>,
-): Map<string, { kind: "element" | "boundary"; name: string }> => {
-  const owner = new Map<
-    string,
-    { kind: "element" | "boundary"; name: string }
-  >();
-
-  for (const name of visibleElementNames) {
-    owner.set(name, { kind: "element", name });
-  }
-
-  const walk = (b: Boundary, top: Boundary): void => {
-    for (const n of b.elementNames) {
-      if (!owner.has(n)) {
-        owner.set(n, { kind: "boundary", name: top.name });
-      }
-    }
-    for (const child of b.boundaryNames) {
-      const cb = model.boundaries[child];
-      if (!cb) continue;
-      walk(cb, top);
-    }
-  };
-  for (const name of visibleBoundaryNames) {
-    const b = model.boundaries[name];
-    if (b) walk(b, b);
-  }
-
-  return owner;
-};
-
-const buildScopeRelations = (
-  model: Model,
-  owner: ReadonlyMap<string, { kind: "element" | "boundary"; name: string }>,
-): LayoutScope["relations"] => {
-  const out = new Map<string, LayoutScope["relations"][number]>();
-  for (const el of Object.values(model.elements)) {
-    for (const rel of el.relations) {
-      const fromOwner = owner.get(el.name);
-      const toOwner = owner.get(rel.to);
-      if (!fromOwner || !toOwner) continue;
-      const fromKey =
-        fromOwner.kind === "boundary"
-          ? boundaryId(fromOwner.name)
-          : elementId(fromOwner.name);
-      const toKey =
-        toOwner.kind === "boundary"
-          ? boundaryId(toOwner.name)
-          : elementId(toOwner.name);
-      if (fromKey === toKey) continue;
-      const key = `${fromKey}->${toKey}`;
-      const existing = out.get(key);
-      if (existing) {
-        out.set(key, {
-          ...existing,
-          count: (existing.count ?? 1) + 1,
-        });
-        continue;
-      }
-      out.set(key, {
-        from: fromOwner.name,
-        to: toOwner.name,
-        label:
-          fromOwner.kind === "boundary" || toOwner.kind === "boundary"
-            ? undefined
-            : rel.description,
-        fromKind: fromOwner.kind,
-        toKind: toOwner.kind,
-        count: 1,
-      });
-    }
-  }
-  return [...out.values()];
-};
-
-export const sliceModel = (
-  model: Model,
-  breadcrumb: readonly {
-    readonly kind: "landscape" | "boundary";
-    readonly name?: string;
-  }[],
-): LayoutScope => {
-  const top = breadcrumb[breadcrumb.length - 1] ?? { kind: "landscape" };
-
-  if (top.kind === "landscape") {
-    const rootBoundaries = (model.rootBoundaryNames ?? [])
-      .map((n) => model.boundaries[n])
-      .filter((b): b is Boundary => Boolean(b));
-    const visibleBoundaryNames = new Set(rootBoundaries.map((b) => b.name));
-    const bounded = new Set<string>();
-    const walk = (b: Boundary): void => {
-      for (const n of b.elementNames) bounded.add(n);
-      for (const child of b.boundaryNames) {
-        const cb = model.boundaries[child];
-        if (cb) walk(cb);
-      }
-    };
-    for (const b of rootBoundaries) walk(b);
-    const standalone = Object.values(model.elements).filter(
-      (e) => !bounded.has(e.name),
-    );
-    const visibleElementNames = new Set(standalone.map((e) => e.name));
-    const owner = buildOwnership(
-      model,
-      visibleBoundaryNames,
-      visibleElementNames,
-    );
-    return {
-      boundaries: rootBoundaries,
-      elements: standalone,
-      relations: buildScopeRelations(model, owner),
-    };
-  }
-
-  const b = top.name ? model.boundaries[top.name] : undefined;
-  if (!b) return { boundaries: [], elements: [], relations: [] };
-
-  const elements = b.elementNames
-    .map((n) => model.elements[n])
-    .filter((e): e is Element => Boolean(e));
-  const boundaries = b.boundaryNames
-    .map((n) => model.boundaries[n])
-    .filter((nb): nb is Boundary => Boolean(nb));
-  const visibleBoundaryNames = new Set(boundaries.map((nb) => nb.name));
-  const visibleElementNames = new Set(elements.map((e) => e.name));
-  const owner = buildOwnership(
-    model,
-    visibleBoundaryNames,
-    visibleElementNames,
-  );
-  return {
-    boundaries,
-    elements,
-    relations: buildScopeRelations(model, owner),
-  };
-};
-
-/** ----------------------------------------------------------------
- *  Nested / Flat modes — hierarchical layout with `parentId`.
- *  ---------------------------------------------------------------- */
-
-interface ElkInputNode {
-  id: string;
-  width?: number;
-  height?: number;
-  children?: ElkInputNode[];
-  edges?: ElkInputEdge[];
-  layoutOptions?: Record<string, string>;
-}
-
-// Expanded boundaries reserve extra top-padding so children render
-// below the BoundaryNode's header (kind chip + label + meta line)
-// instead of being painted on top of it. The header is ~76px tall —
-// 96 gives a clean margin.
-const containerLayoutOptions: Record<string, string> = {
-  ...layeredOptions,
-  "elk.padding": "[top=96, left=44, bottom=44, right=44]",
-};
-
-interface ElkInputEdge {
-  id: string;
-  sources: string[];
-  targets: string[];
-}
-
-const buildNestedTree = (
-  model: Model,
-  expanded: ReadonlySet<string>,
-  rootBoundaries: readonly Boundary[],
-  standalone: readonly Element[],
-  edges: readonly ElkInputEdge[],
-): ElkInputNode => {
-  const renderBoundary = (b: Boundary): ElkInputNode => {
-    if (!expanded.has(b.name)) {
-      return {
-        id: boundaryId(b.name),
-        width: BOUNDARY_MIN_WIDTH,
-        height: BOUNDARY_MIN_HEIGHT,
-      };
-    }
-    const children: ElkInputNode[] = [];
-    for (const childName of b.boundaryNames) {
-      const child = model.boundaries[childName];
-      if (child) children.push(renderBoundary(child));
-    }
-    for (const childName of b.elementNames) {
-      const child = model.elements[childName];
-      if (child) {
-        children.push({
-          id: elementId(child.name),
-          ...leafSize(child.kind),
-        });
-      }
-    }
-    return {
-      id: boundaryId(b.name),
-      children,
-      layoutOptions: containerLayoutOptions,
-    };
-  };
-
-  return {
-    id: "root",
-    layoutOptions: {
-      ...layeredOptions,
-      // INCLUDE_CHILDREN lets edges cross hierarchy levels — without
-      // it `layered` errors on edges that span containers. With
-      // edges in the input, ELK has the dependency data it needs to
-      // build proper left-to-right layers; otherwise it stacks
-      // everything in a single column.
-      "elk.hierarchyHandling": "INCLUDE_CHILDREN",
-    },
-    children: [
-      ...rootBoundaries.map(renderBoundary),
-      ...standalone.map((e) => ({
-        id: elementId(e.name),
-        ...leafSize(e.kind),
-      })),
-    ],
-    edges: [...edges],
-  };
-};
-
-/**
- * Resolve a relation endpoint to the deepest visible node id.
- * Walks up the parent chain; if a parent isn't expanded, the
- * collapsed parent becomes the visible endpoint instead.
- */
-const visibleEndpoint = (
-  name: string,
-  kindHint: "element" | "boundary",
-  expanded: ReadonlySet<string>,
-  parentMap: ReadonlyMap<string, string>,
-): { id: string; kind: "element" | "boundary"; name: string } => {
-  let current = name;
-  let kind: "element" | "boundary" = kindHint;
-  for (;;) {
-    const parent = parentMap.get(current);
-    if (parent === undefined || expanded.has(parent)) {
-      return {
-        id: kind === "boundary" ? boundaryId(current) : elementId(current),
-        kind,
-        name: current,
-      };
-    }
-    current = parent;
-    kind = "boundary";
-  }
-};
-
-interface ElkResultNode {
-  id: string;
-  x?: number;
-  y?: number;
-  width?: number;
-  height?: number;
-  children?: readonly ElkResultNode[];
-}
-
-/**
- * Flatten ELK's nested result into Svelte Flow nodes. ELK returns
- * child positions relative to their parent — exactly what
- * `parentId` + `extent: "parent"` expects.
- */
-const flattenElkResult = (
-  results: readonly ElkResultNode[],
-  model: Model,
-  expanded: ReadonlySet<string>,
-  parentId: string | undefined,
-): Node[] => {
-  const out: Node[] = [];
-  for (const r of results) {
-    const x = r.x ?? 0;
-    const y = r.y ?? 0;
-    const width = r.width ?? 0;
-    const height = r.height ?? 0;
-    const isBoundary = r.id.startsWith("b:");
-    const name = r.id.slice(2);
-    if (isBoundary) {
-      const b = model.boundaries[name];
-      if (!b) continue;
-      const isExpanded = expanded.has(name);
-      const node: Node = {
-        id: r.id,
-        type: "boundary",
-        position: { x, y },
-        data: boundaryNodeData(b, { expanded: isExpanded, canExpand: true }),
-        style: `width: ${width}px; height: ${height}px;`,
-      };
-      if (parentId) {
-        node.parentId = parentId;
-        node.extent = "parent";
-      }
-      out.push(node);
-      if (isExpanded && r.children?.length) {
-        out.push(...flattenElkResult(r.children, model, expanded, r.id));
-      }
-    } else {
-      const el = model.elements[name];
-      if (!el) continue;
-      const { width: dw, height: dh } = leafSize(el.kind);
-      const node: Node = {
-        id: r.id,
-        type: elementNodeType(el.kind),
-        position: { x, y },
-        data: elementNodeData(el),
-        style: `width: ${width || dw}px; height: ${height || dh}px;`,
-      };
-      if (parentId) {
-        node.parentId = parentId;
-        node.extent = "parent";
-      }
-      out.push(node);
-    }
-  }
-  return out;
-};
-
 /**
  * "Cross-boundary" is a property of the original relation, not of
- * its visible-endpoint resolution. We compute it from the elements'
- * immediate boundary parents:
- *   - both elements share a non-null immediate parent → intra
- *   - everything else (different parents, one at root) → cross
- *
- * The flag travels with the edge as `data.crossBoundary` so
- * App.svelte's "cross-boundary only" filter can dim intra edges
- * without re-running ELK.
+ * its visible-endpoint resolution: both elements share a non-null
+ * immediate parent → intra, everything else → cross. The flag lets
+ * the "cross-boundary only" filter quieten intra edges without
+ * re-running ELK.
  */
 const isCrossBoundary = (
   fromName: string,
@@ -568,64 +284,50 @@ const isCrossBoundary = (
   return fp === null || tp === null || fp !== tp;
 };
 
-const collectVisibleEdges = (
+const resolveRelations = (
   model: Model,
-  expanded: ReadonlySet<string>,
-  parentMap: ReadonlyMap<string, string>,
-): Edge[] => {
-  const seen = new Map<string, Edge>();
-  let index = 0;
+  ownerOf: (elementName: string) => Owner | undefined,
+): ScopeRelation[] => {
+  const parentMap = buildParentMap(model);
+  const out = new Map<string, ScopeRelation>();
   for (const el of Object.values(model.elements)) {
     for (const rel of el.relations) {
-      const from = visibleEndpoint(el.name, "element", expanded, parentMap);
-      const to = visibleEndpoint(rel.to, "element", expanded, parentMap);
-      if (from.id === to.id) continue;
-      const key = `${from.id}->${to.id}`;
-      const crossBoundary = isCrossBoundary(el.name, rel.to, parentMap);
-      const existing = seen.get(key);
-      if (existing) {
-        const data = existing.data as
-          | {
-              readonly crossBoundary?: boolean;
-              readonly primaryLabel?: string;
-              readonly relationCount?: number;
+      const from = ownerOf(el.name);
+      const to = ownerOf(rel.to);
+      if (!from || !to) continue;
+      const fromKey = `${from.kind}:${from.name}`;
+      const toKey = `${to.kind}:${to.name}`;
+      if (fromKey === toKey) continue;
+      const ref: RelationRef = {
+        from: el.name,
+        to: rel.to,
+        description: rel.description,
+        technology: rel.technology,
+        sourceLocation: rel.sourceLocation,
+      };
+      const cross = isCrossBoundary(el.name, rel.to, parentMap);
+      const key = `${fromKey}->${toKey}`;
+      const existing = out.get(key);
+      out.set(
+        key,
+        existing
+          ? {
+              ...existing,
+              relations: [...existing.relations, ref],
+              crossBoundary: existing.crossBoundary || cross,
             }
-          | undefined;
-        const relationCount = (data?.relationCount ?? 1) + 1;
-        seen.set(key, {
-          ...existing,
-          label: formatEdgeLabel(data?.primaryLabel, relationCount),
-          data: {
-            ...data,
-            crossBoundary: Boolean(data?.crossBoundary) || crossBoundary,
-            relationCount,
-          },
-        });
-        continue;
-      }
-      const primaryLabel =
-        from.kind === "element" && to.kind === "element"
-          ? rel.description
-          : undefined;
-      seen.set(key, {
-        id: `edge-${index++}`,
-        source: from.id,
-        target: to.id,
-        label: primaryLabel,
-        type: "default",
-        animated: false,
-        data: { crossBoundary, primaryLabel, relationCount: 1 },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          width: 24,
-          height: 24,
-          color: "#cbd5e1",
-        },
-        style: "stroke: #94a3b8; stroke-width: 1.8;",
-      });
+          : {
+              from: from.name,
+              to: to.name,
+              fromKind: from.kind,
+              toKind: to.kind,
+              relations: [ref],
+              crossBoundary: cross,
+            },
+      );
     }
   }
-  return [...seen.values()];
+  return [...out.values()];
 };
 
 const collectStandaloneAndRoots = (
@@ -649,31 +351,451 @@ const collectStandaloneAndRoots = (
   return { rootBoundaries, standalone };
 };
 
+/** Owner lookup for Drill mode: visible elements own themselves,
+ *  everything inside a visible boundary is owned by it. */
+const drillOwnership = (
+  model: Model,
+  visibleBoundaries: readonly Boundary[],
+  visibleElements: readonly Element[],
+): Map<string, Owner> => {
+  const owner = new Map<string, Owner>();
+  for (const e of visibleElements)
+    owner.set(e.name, { kind: "element", name: e.name });
+  const walk = (b: Boundary, top: Boundary): void => {
+    for (const n of b.elementNames) {
+      if (!owner.has(n)) owner.set(n, { kind: "boundary", name: top.name });
+    }
+    for (const child of b.boundaryNames) {
+      const cb = model.boundaries[child];
+      if (cb) walk(cb, top);
+    }
+  };
+  for (const b of visibleBoundaries) walk(b, b);
+  return owner;
+};
+
+export const sliceModel = (
+  model: Model,
+  breadcrumb: readonly {
+    readonly kind: "landscape" | "boundary";
+    readonly name?: string;
+  }[],
+): LayoutScope => {
+  const top = breadcrumb[breadcrumb.length - 1] ?? { kind: "landscape" };
+
+  let boundaries: Boundary[];
+  let elements: Element[];
+  if (top.kind === "landscape") {
+    const roots = collectStandaloneAndRoots(model);
+    boundaries = roots.rootBoundaries;
+    elements = roots.standalone;
+  } else {
+    const b = top.name ? model.boundaries[top.name] : undefined;
+    if (!b) return { boundaries: [], elements: [], relations: [] };
+    elements = b.elementNames
+      .map((n) => model.elements[n])
+      .filter((e): e is Element => Boolean(e));
+    boundaries = b.boundaryNames
+      .map((n) => model.boundaries[n])
+      .filter((nb): nb is Boundary => Boolean(nb));
+  }
+  const owner = drillOwnership(model, boundaries, elements);
+  return {
+    boundaries,
+    elements,
+    relations: resolveRelations(model, (n) => owner.get(n)),
+  };
+};
+
+/**
+ * Resolve a relation endpoint to the deepest visible node. Walks up
+ * the parent chain; if a parent isn't expanded, the collapsed parent
+ * becomes the visible endpoint instead.
+ */
+const visibleEndpoint = (
+  name: string,
+  expanded: ReadonlySet<string>,
+  parentMap: ReadonlyMap<string, string>,
+): Owner => {
+  let current = name;
+  let kind: Owner["kind"] = "element";
+  for (;;) {
+    const parent = parentMap.get(current);
+    if (parent === undefined || expanded.has(parent)) {
+      return { kind, name: current };
+    }
+    current = parent;
+    kind = "boundary";
+  }
+};
+
+/** ----------------------------------------------------------------
+ *  ELK round-trip.
+ *  ---------------------------------------------------------------- */
+
+interface ElkInputNode {
+  id: string;
+  width?: number;
+  height?: number;
+  children?: ElkInputNode[];
+  layoutOptions?: Record<string, string>;
+}
+
+interface ElkInputEdge {
+  id: string;
+  sources: string[];
+  targets: string[];
+  labels?: { text: string; width: number; height: number }[];
+}
+
+interface ElkResultNode {
+  id: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  children?: readonly ElkResultNode[];
+  edges?: readonly ElkResultEdge[];
+}
+
+interface ElkResultEdge {
+  id: string;
+  sections?: readonly {
+    startPoint: Point;
+    endPoint: Point;
+    bendPoints?: readonly Point[];
+  }[];
+  labels?: readonly {
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+  }[];
+}
+
+const endpointId = (kind: Owner["kind"], name: string): string =>
+  kind === "boundary" ? boundaryId(name) : elementId(name);
+
+const toElkEdges = (relations: readonly ScopeRelation[]): ElkInputEdge[] =>
+  relations.map((r) => {
+    const source = endpointId(r.fromKind, r.from);
+    const target = endpointId(r.toKind, r.to);
+    const lines = edgeLines(r.relations);
+    const size = labelSize(lines);
+    return {
+      id: `${source}->${target}`,
+      sources: [source],
+      targets: [target],
+      ...(lines.length
+        ? { labels: [{ text: lines.join("\n"), ...size }] }
+        : {}),
+    };
+  });
+
+/** ELK lists hierarchy-crossing edges on the root graph or on a
+ *  compound node; collect them from every level by id. */
+const collectEdgeResults = (
+  root: ElkResultNode,
+  out = new Map<string, ElkResultEdge>(),
+): Map<string, ElkResultEdge> => {
+  for (const e of root.edges ?? []) out.set(e.id, e);
+  for (const c of root.children ?? []) collectEdgeResults(c, out);
+  return out;
+};
+
+const toFlowEdges = (
+  relations: readonly ScopeRelation[],
+  laid: ReadonlyMap<string, ElkResultEdge>,
+): Edge[] =>
+  relations.map((r) => {
+    const source = endpointId(r.fromKind, r.from);
+    const target = endpointId(r.toKind, r.to);
+    const id = `${source}->${target}`;
+    const result = laid.get(id);
+    const section = result?.sections?.[0];
+    const label = result?.labels?.[0];
+    const data: EdgeData = {
+      relations: r.relations,
+      crossBoundary: r.crossBoundary,
+      lines: edgeLines(r.relations),
+      points: section
+        ? [section.startPoint, ...(section.bendPoints ?? []), section.endPoint]
+        : null,
+      labelBox:
+        label && label.x !== undefined && label.y !== undefined
+          ? {
+              x: label.x,
+              y: label.y,
+              width: label.width ?? 0,
+              height: label.height ?? 0,
+            }
+          : null,
+    };
+    return { id, source, target, type: "c4", data };
+  });
+
+/**
+ * Nodes carry their ELK size as fixed dimensions. Without them xyflow
+ * re-measures (and hides) every node whenever the decorated node
+ * array is rebuilt — on each selection — which swallows the second
+ * click of a double-click.
+ */
+const fixedSize = (
+  width: number,
+  height: number,
+): Pick<Node, "width" | "height" | "style"> => ({
+  width,
+  height,
+  style: `width: ${width}px; height: ${height}px;`,
+});
+
+/** ----------------------------------------------------------------
+ *  Drill mode. One scope, flat layout.
+ *  ---------------------------------------------------------------- */
+
+export const layoutScope = async (
+  scope: LayoutScope,
+  aspect?: number,
+): Promise<LayoutResult> => {
+  if (aspect === undefined) return layoutScopeIn(scope, "RIGHT");
+  const candidates = await Promise.all([
+    layoutScopeIn(scope, "RIGHT"),
+    layoutScopeIn(scope, "DOWN"),
+  ]);
+  return pickByAspect(candidates, aspect);
+};
+
+const layoutScopeIn = async (
+  scope: LayoutScope,
+  direction: "RIGHT" | "DOWN",
+): Promise<LayoutResult> => {
+  const children: ElkInputNode[] = [
+    ...scope.boundaries.map((b) => ({
+      id: boundaryId(b.name),
+      width: NODE_WIDTH,
+      height: NODE_HEIGHT,
+    })),
+    ...scope.elements.map((e) => ({
+      id: elementId(e.name),
+      ...leafSize(e.kind),
+    })),
+  ];
+  const result = await runElkLayout<ElkResultNode>({
+    id: "root",
+    layoutOptions: { ...layeredOptions, "elk.direction": direction },
+    children,
+    edges: toElkEdges(scope.relations),
+  });
+  const placed = new Map((result.children ?? []).map((c) => [c.id, c]));
+
+  const nodes: Node[] = [];
+  for (const b of scope.boundaries) {
+    const id = boundaryId(b.name);
+    const laid = placed.get(id);
+    nodes.push({
+      id,
+      type: "boundary",
+      position: { x: laid?.x ?? 0, y: laid?.y ?? 0 },
+      data: boundaryNodeData(b, { expanded: false, canExpand: false }),
+      ...fixedSize(NODE_WIDTH, NODE_HEIGHT),
+    });
+  }
+  for (const e of scope.elements) {
+    const id = elementId(e.name);
+    const laid = placed.get(id);
+    const { width, height } = leafSize(e.kind);
+    nodes.push({
+      id,
+      type: elementNodeType(e.kind),
+      position: { x: laid?.x ?? 0, y: laid?.y ?? 0 },
+      data: elementNodeData(e),
+      ...fixedSize(width, height),
+    });
+  }
+  return {
+    nodes,
+    edges: toFlowEdges(scope.relations, collectEdgeResults(result)),
+  };
+};
+
+/** ----------------------------------------------------------------
+ *  Nested / Flat modes — hierarchical layout with `parentId`.
+ *  ---------------------------------------------------------------- */
+
+const buildNestedTree = (
+  model: Model,
+  expanded: ReadonlySet<string>,
+  rootBoundaries: readonly Boundary[],
+  standalone: readonly Element[],
+  edges: readonly ElkInputEdge[],
+): ElkInputNode & {
+  layoutOptions: Record<string, string>;
+  edges: ElkInputEdge[];
+} => {
+  const renderBoundary = (b: Boundary): ElkInputNode => {
+    if (!expanded.has(b.name)) {
+      return { id: boundaryId(b.name), width: NODE_WIDTH, height: NODE_HEIGHT };
+    }
+    const children: ElkInputNode[] = [];
+    for (const childName of b.boundaryNames) {
+      const child = model.boundaries[childName];
+      if (child) children.push(renderBoundary(child));
+    }
+    for (const childName of b.elementNames) {
+      const child = model.elements[childName];
+      if (child)
+        children.push({ id: elementId(child.name), ...leafSize(child.kind) });
+    }
+    return {
+      id: boundaryId(b.name),
+      children,
+      layoutOptions: containerLayoutOptions,
+    };
+  };
+
+  return {
+    id: "root",
+    layoutOptions: {
+      ...layeredOptions,
+      // INCLUDE_CHILDREN lets edges cross hierarchy levels — without
+      // it `layered` errors on edges that span containers.
+      "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+    },
+    children: [
+      ...rootBoundaries.map(renderBoundary),
+      ...standalone.map((e) => ({
+        id: elementId(e.name),
+        ...leafSize(e.kind),
+      })),
+    ],
+    edges: [...edges],
+  };
+};
+
+/**
+ * Flatten ELK's nested result into Svelte Flow nodes. ELK returns
+ * child positions relative to their parent — exactly what
+ * `parentId` + `extent: "parent"` expects.
+ */
+const flattenElkResult = (
+  results: readonly ElkResultNode[],
+  model: Model,
+  expanded: ReadonlySet<string>,
+  parentId: string | undefined,
+): Node[] => {
+  const out: Node[] = [];
+  for (const r of results) {
+    const position = { x: r.x ?? 0, y: r.y ?? 0 };
+    const name = r.id.slice(2);
+    let node: Node | null = null;
+    if (r.id.startsWith("b:")) {
+      const b = model.boundaries[name];
+      if (!b) continue;
+      const isExpanded = expanded.has(name);
+      node = {
+        id: r.id,
+        type: "boundary",
+        position,
+        data: boundaryNodeData(b, { expanded: isExpanded, canExpand: true }),
+        ...fixedSize(r.width ?? NODE_WIDTH, r.height ?? NODE_HEIGHT),
+      };
+      if (parentId) {
+        node.parentId = parentId;
+        node.extent = "parent";
+      }
+      out.push(node);
+      if (isExpanded && r.children?.length) {
+        out.push(...flattenElkResult(r.children, model, expanded, r.id));
+      }
+      continue;
+    }
+    const el = model.elements[name];
+    if (!el) continue;
+    const size = leafSize(el.kind);
+    node = {
+      id: r.id,
+      type: elementNodeType(el.kind),
+      position,
+      data: elementNodeData(el),
+      ...fixedSize(r.width || size.width, r.height || size.height),
+    };
+    if (parentId) {
+      node.parentId = parentId;
+      node.extent = "parent";
+    }
+    out.push(node);
+  }
+  return out;
+};
+
+/** Top-level extent of a laid-out graph. */
+const extent = (nodes: readonly Node[]): { width: number; height: number } => {
+  let width = 0;
+  let height = 0;
+  for (const n of nodes) {
+    if (n.parentId) continue;
+    width = Math.max(width, n.position.x + (n.width ?? 0));
+    height = Math.max(height, n.position.y + (n.height ?? 0));
+  }
+  return { width, height };
+};
+
+/**
+ * Compound layouts read left to right but grow into long strips; for
+ * a canvas of the given aspect ratio (width / height) lay the graph
+ * out both rightwards and downwards and keep whichever fits larger.
+ */
+export const pickByAspect = (
+  candidates: readonly LayoutResult[],
+  aspect: number,
+): LayoutResult => {
+  let best = candidates[0]!;
+  let bestScale = -1;
+  for (const c of candidates) {
+    const { width, height } = extent(c.nodes);
+    const scale = Math.min(
+      aspect / Math.max(width, 1),
+      1 / Math.max(height, 1),
+    );
+    if (scale > bestScale + 1e-9) {
+      best = c;
+      bestScale = scale;
+    }
+  }
+  return best;
+};
+
 export const layoutNested = async (
   model: Model,
   expanded: ReadonlySet<string>,
+  aspect?: number,
+): Promise<LayoutResult> => {
+  if (aspect === undefined) return layoutNestedIn(model, expanded, "RIGHT");
+  const candidates = await Promise.all([
+    layoutNestedIn(model, expanded, "RIGHT"),
+    layoutNestedIn(model, expanded, "DOWN"),
+  ]);
+  return pickByAspect(candidates, aspect);
+};
+
+const layoutNestedIn = async (
+  model: Model,
+  expanded: ReadonlySet<string>,
+  direction: "RIGHT" | "DOWN",
 ): Promise<LayoutResult> => {
   const { rootBoundaries, standalone } = collectStandaloneAndRoots(model);
   const parentMap = buildParentMap(model);
-  const edges = collectVisibleEdges(model, expanded, parentMap);
-
-  // ELK and Svelte Flow share the same edge identity. ELK uses the
-  // edges to compute layers (without them the layered algorithm
-  // collapses to a single vertical column); Svelte Flow uses them
-  // to render the lines after we hand back the layout result.
-  const elkEdges: ElkInputEdge[] = edges.map((e) => ({
-    id: e.id,
-    sources: [e.source],
-    targets: [e.target],
-  }));
-
+  const relations = resolveRelations(model, (n) =>
+    model.elements[n] ? visibleEndpoint(n, expanded, parentMap) : undefined,
+  );
   const tree = buildNestedTree(
     model,
     expanded,
     rootBoundaries,
     standalone,
-    elkEdges,
+    toElkEdges(relations),
   );
+  tree.layoutOptions["elk.direction"] = direction;
   const result = await runElkLayout<ElkResultNode>(tree);
   const nodes = flattenElkResult(
     result.children ?? [],
@@ -681,7 +803,7 @@ export const layoutNested = async (
     expanded,
     undefined,
   );
-  return { nodes, edges };
+  return { nodes, edges: toFlowEdges(relations, collectEdgeResults(result)) };
 };
 
 /**
@@ -689,7 +811,10 @@ export const layoutNested = async (
  * start. Use this for a single overview rendering of the full
  * tree (good for print / read-only big-picture view).
  */
-export const layoutFlat = (model: Model): Promise<LayoutResult> => {
+export const layoutFlat = (
+  model: Model,
+  aspect?: number,
+): Promise<LayoutResult> => {
   const everyBoundary = new Set(Object.keys(model.boundaries));
-  return layoutNested(model, everyBoundary);
+  return layoutNested(model, everyBoundary, aspect);
 };
