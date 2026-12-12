@@ -29,6 +29,8 @@ const DATABASE_TECHS: readonly string[] = Object.freeze([
   "bigquery",
   "database",
   "db",
+  "sql server",
+  "cosmosdb",
 ]);
 
 const QUEUE_TECHS: readonly string[] = Object.freeze([
@@ -45,25 +47,65 @@ const QUEUE_TECHS: readonly string[] = Object.freeze([
   "redpanda",
   "eventbridge",
   "servicebus",
+  "service bus",
+  "event hubs",
+  "pubsub",
+  "pub sub",
 ]);
 
-const matchesAny = (text: string, patterns: readonly string[]): boolean =>
-  patterns.some((p) => text.includes(p));
+/** Structurizr idiom: `tags "Database"` paired with a cylinder style,
+ * `tags "Queue"` / `"Message Bus"` with a pipe style. Compared
+ * case-insensitively against whole tags. */
+const DATABASE_TAGS: ReadonlySet<string> = new Set(["database"]);
+const QUEUE_TAGS: ReadonlySet<string> = new Set([
+  "queue",
+  "message queue",
+  "message bus",
+]);
 
 /**
- * Определить kind по technology / name. Database/Queue heuristic. Defaults
- * to "Container" для unknown. Используется Structurizr loader'ом, future
- * Compose loader'ом.
+ * Lower-case `text`, split it into letter runs and re-join them with
+ * single spaces, padded at both ends — `"Java/JDBC"` → `" java jdbc "`,
+ * `"PostgreSQL 15"` → `" postgresql "`. Patterns then match whole
+ * words only, so `db` no longer fires inside `jdbc`.
+ */
+const words = (text: string): string => {
+  const parts = text
+    .toLowerCase()
+    .split(/[^a-z]+/u)
+    .filter(Boolean);
+  return ` ${parts.join(" ")} `;
+};
+
+const matchesAny = (text: string, patterns: readonly string[]): boolean => {
+  const padded = words(text);
+  return patterns.some((p) => padded.includes(` ${p} `));
+};
+
+const hasTag = (
+  tags: readonly string[] | undefined,
+  wanted: ReadonlySet<string>,
+): boolean => (tags ?? []).some((t) => wanted.has(t.trim().toLowerCase()));
+
+/**
+ * Определить kind по tags / technology / name. Database/Queue heuristic.
+ * Defaults to "Container" для unknown. Используется Structurizr loader'ом.
+ *
+ * Order: an explicit tag wins, then a whole-word technology match, then
+ * the name suffix.
  */
 export const inferKindFromTechnology = (
   technology?: string,
   name?: string,
+  tags?: readonly string[],
 ): ElementKind => {
-  const techLower = technology?.toLowerCase() ?? "";
+  const tech = technology ?? "";
   const nameLower = name?.toLowerCase() ?? "";
 
-  if (matchesAny(techLower, DATABASE_TECHS)) return "ContainerDb";
-  if (matchesAny(techLower, QUEUE_TECHS)) return "ContainerQueue";
+  if (hasTag(tags, DATABASE_TAGS)) return "ContainerDb";
+  if (hasTag(tags, QUEUE_TAGS)) return "ContainerQueue";
+  if (matchesAny(tech, DATABASE_TECHS)) return "ContainerDb";
+  if (matchesAny(tech, QUEUE_TECHS)) return "ContainerQueue";
 
   // Name-based fallback — "Orders DB" / "user_db" / "events queue"
   if (

@@ -771,7 +771,7 @@ const handleLeaf = (
 ): void => {
   const displayName = element.name.value;
   const agg = aggregateBody(element);
-  const kind = kindFromLeaf(element, agg.technology);
+  const kind = kindFromLeaf(element, agg.technology, agg.tags);
   const external =
     element.kind === "softwareSystem" && hasExternalTag(agg.tags);
   containers.push({
@@ -902,9 +902,10 @@ const handleElement = (
 const kindFromLeaf = (
   element: Exclude<ElementNode, { kind: "group" }>,
   technology: string | undefined,
+  tags: readonly string[],
 ): ElementKind => {
   if (element.kind === "container") {
-    return inferKindFromTechnology(technology, element.name.value);
+    return inferKindFromTechnology(technology, element.name.value, tags);
   }
   return kindFromAstKind(element.kind);
 };
@@ -1219,7 +1220,7 @@ const mergeContainerBody = (
   return {
     ...c,
     description: delta.description ?? c.description,
-    kind: inferKindForExistingContainer(c, technology),
+    kind: inferKindForExistingContainer(c, technology, tags),
     external: c.kind === "System" ? hasExternalTag(tags) : c.external,
     technology,
     tags,
@@ -1231,13 +1232,14 @@ const mergeContainerBody = (
 const inferKindForExistingContainer = (
   c: Element,
   technology: string | undefined,
+  tags: readonly string[],
 ): ElementKind => {
   if (
     c.kind === "Container" ||
     c.kind === "ContainerDb" ||
     c.kind === "ContainerQueue"
   ) {
-    return inferKindFromTechnology(technology, c.label ?? c.name);
+    return inferKindFromTechnology(technology, c.label ?? c.name, tags);
   }
   return c.kind;
 };

@@ -133,7 +133,7 @@ const buildInternalSystemContainer = (
 const buildContainer = (c: StructurizrContainer): Element => ({
   name: dslId(c.id, c.properties),
   label: c.name,
-  kind: inferKindFromTechnology(c.technology, c.name),
+  kind: inferKindFromTechnology(c.technology, c.name, parseCsvTags(c.tags)),
   external: false,
   description: c.description ?? "",
   technology: c.technology,
@@ -146,8 +146,13 @@ const buildContainer = (c: StructurizrContainer): Element => ({
 const componentKindFromTechnology = (
   technology: string | undefined,
   name: string,
+  tags: string | undefined,
 ): ElementKind => {
-  const inferred = inferKindFromTechnology(technology, name);
+  const inferred = inferKindFromTechnology(
+    technology,
+    name,
+    parseCsvTags(tags),
+  );
   if (inferred === "ContainerDb") return "ComponentDb";
   if (inferred === "ContainerQueue") return "ComponentQueue";
   return "Component";
@@ -156,7 +161,7 @@ const componentKindFromTechnology = (
 const buildComponent = (c: StructurizrComponent): Element => ({
   name: dslId(c.id, c.properties),
   label: c.name,
-  kind: componentKindFromTechnology(c.technology, c.name),
+  kind: componentKindFromTechnology(c.technology, c.name, c.tags),
   external: false,
   description: c.description ?? "",
   technology: c.technology,
