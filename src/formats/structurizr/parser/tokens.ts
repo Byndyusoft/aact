@@ -14,11 +14,12 @@ import { createToken, Lexer } from "chevrotain";
 
 // ── Whitespace and comments ────────────────────────────────────────────
 
-/** Skipped. Newlines are NOT skipped — they're significant for the
- * line-based reference dispatch and we preserve that semantics. */
+/** Skipped. Also swallows a UTF-8 byte-order mark (`U+FEFF`), which
+ * the loader leaves in the text so offsets stay aligned with the file
+ * on disk — at the start of the entry file or of any `!include`d one. */
 export const WhiteSpace = createToken({
   name: "WhiteSpace",
-  pattern: /[ \t]+/,
+  pattern: /[ \t\uFEFF]+/,
   group: Lexer.SKIPPED,
 });
 
@@ -47,12 +48,39 @@ export const BlockComment = createToken({
   group: Lexer.SKIPPED,
 });
 
+/**
+ * An opening `/*` that is never closed. Matches to the end of the
+ * input, so the lexer gives up once instead of re-scanning the rest of
+ * the file from every later `/*` (quadratic on a large file). The
+ * parser never expects it: `parseSource` turns it into an
+ * "unterminated block comment" error.
+ */
+export const UnterminatedBlockComment = createToken({
+  name: "UnterminatedBlockComment",
+  pattern: /\/\*[\s\S]*/,
+  line_breaks: true,
+});
+
+// ── Token categories ───────────────────────────────────────────────────
+
+/**
+ * Any unquoted word. The reference `Tokenizer` splits a line on
+ * whitespace, so a bare word is as valid a positional argument as a
+ * quoted string: `container "C" "d" Java`, `a -> b "uses" HTTPS`,
+ * `!var name abc`. Identifiers, URLs and every keyword belong here.
+ */
+export const BareWord = createToken({ name: "BareWord", pattern: Lexer.NA });
+
+/** A positional value — a quoted string or a {@link BareWord}. */
+export const Value = createToken({ name: "Value", pattern: Lexer.NA });
+
 // ── Literals ───────────────────────────────────────────────────────────
 
 /** `"..."` — double-quoted string with backslash escapes. */
 export const StringLiteral = createToken({
   name: "StringLiteral",
   pattern: /"(?:[^"\\]|\\.)*"/,
+  categories: [Value],
 });
 
 /** `"""..."""` — Structurizr DSL text block. Greedily multi-line. The
@@ -63,12 +91,21 @@ export const TextBlock = createToken({
   pattern: /"""[\s\S]*?"""/,
 });
 
+/** An opening `"""` that is never closed — see
+ * {@link UnterminatedBlockComment}. */
+export const UnterminatedTextBlock = createToken({
+  name: "UnterminatedTextBlock",
+  pattern: /"""[\s\S]*/,
+  line_breaks: true,
+});
+
 /** Bare URL token used by official DSL forms such as
  * `url https://example.com`. Kept narrower than "any bare value" so
  * identifiers and include paths stay context-specific. */
 export const UrlLiteral = createToken({
   name: "UrlLiteral",
   pattern: /[a-zA-Z][a-zA-Z0-9+.-]{0,32}:\/\/[^\s{}"]+/,
+  categories: [BareWord, Value],
 });
 
 // ── Operators and punctuation ──────────────────────────────────────────
@@ -112,6 +149,7 @@ export const Slash = createToken({ name: "Slash", pattern: /\// });
 export const Identifier = createToken({
   name: "Identifier",
   pattern: /\w[a-zA-Z0-9_./-]*/,
+  categories: [BareWord, Value],
 });
 
 // ── Directives (start with `!`) ────────────────────────────────────────
@@ -182,6 +220,7 @@ const keyword = (name: string, lexeme: string) =>
     name,
     pattern: new RegExp(String.raw`${lexeme}\b`),
     longer_alt: Identifier,
+    categories: [BareWord, Value],
   });
 
 // Workspace / model structure
@@ -269,14 +308,20 @@ export const ImpliedRelationships = keyword(
  *  - Identifier last among text-like tokens
  */
 export const allTokens = [
+  // Categories (match nothing themselves)
+  BareWord,
+  Value,
+
   // Whitespace / comments (skipped)
   WhiteSpace,
   Newline,
   LineComment,
   BlockComment,
+  UnterminatedBlockComment,
 
   // Literals
   TextBlock,
+  UnterminatedTextBlock,
   StringLiteral,
   UrlLiteral,
 

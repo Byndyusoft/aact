@@ -10,7 +10,7 @@ import type { CliEnvelope, CommandResult, Reporter } from "./types";
  * code-scanning alerts.
  *
  * Only the subset aact populates is typed here — the full schema
- * (https://schemastore.azurewebsites.net/schemas/json/sarif-2.1.0-rtm.6.json)
+ * (https://json.schemastore.org/sarif-2.1.0.json)
  * has dozens of optional fields irrelevant for our use case. Future
  * fields land additively; consumers ignore unknown keys.
  */
@@ -126,8 +126,7 @@ export interface SarifRegion {
  */
 export type SarifAdapter<TData> = (envelope: CliEnvelope<TData>) => SarifLog;
 
-const SARIF_SCHEMA_URI =
-  "https://schemastore.azurewebsites.net/schemas/json/sarif-2.1.0-rtm.6.json";
+const SARIF_SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json";
 
 const baseRun = (toolName: string, version?: string): { tool: SarifTool } => ({
   tool: {
@@ -145,6 +144,10 @@ const emptySarifLog = (toolName = "aact", version?: string): SarifLog => ({
   runs: [{ ...baseRun(toolName, version), results: [] }],
 });
 
+const SEVERITY_TO_LEVEL: Readonly<
+  Record<CliEnvelope["diagnostics"][number]["severity"], SarifLevel>
+> = { error: "error", warning: "warning", info: "note" };
+
 const errorSarifLog = (
   envelope: CliEnvelope<unknown>,
   toolName = "aact",
@@ -160,7 +163,7 @@ const errorSarifLog = (
           executionSuccessful: false,
           exitCode: envelope.exitCode,
           toolExecutionNotifications: envelope.diagnostics.map((d) => ({
-            level: d.severity === "info" ? "note" : "error",
+            level: SEVERITY_TO_LEVEL[d.severity],
             descriptor: { id: d.kind },
             message: { text: d.message },
           })),

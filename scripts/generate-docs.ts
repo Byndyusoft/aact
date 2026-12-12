@@ -113,7 +113,9 @@ const rulesIndex = (rules: readonly RuleLike[]): string => {
 interface ArgDef {
   readonly type: string;
   readonly description?: string;
+  readonly negativeDescription?: string;
   readonly required?: boolean;
+  readonly default?: unknown;
 }
 
 interface CommandLike {
@@ -138,9 +140,20 @@ const argsTable = (args: Record<string, ArgDef>): string | null => {
       (a[1].type === "positional" ? 0 : 1) -
       (b[1].type === "positional" ? 0 : 1),
   );
-  const rows = ordered.map(([name, def]) => {
+  const rows = ordered.flatMap(([name, def]) => {
     const arg = def.type === "positional" ? `\`<${name}>\`` : `\`--${name}\``;
-    return `| ${arg} | ${argType(def)} | ${def.description ?? ""} |`;
+    const row = `| ${arg} | ${argType(def)} | ${def.description ?? ""} |`;
+    // Mirrors citty's help: a default-true boolean is switched off with
+    // its `--no-` form, which gets its own row.
+    const negatable =
+      def.type === "boolean" &&
+      (def.default === true || def.negativeDescription !== undefined);
+    return negatable
+      ? [
+          row,
+          `| \`--no-${name}\` | boolean | ${def.negativeDescription ?? ""} |`,
+        ]
+      : [row];
   });
   return [
     "| Argument | Type | Description |",

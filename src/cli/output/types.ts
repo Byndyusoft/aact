@@ -37,6 +37,7 @@ export type DiagnosticKind =
   | "config.invalidCustomRule"
   | "config.outputCollidesWithJson"
   | "config.missingOutputPath"
+  | "config.noRulesEnabled"
   // Format capability
   | "format.unsupportedFix"
   | "format.missingWritePath"
@@ -45,15 +46,23 @@ export type DiagnosticKind =
   | "format.invalidGeneratedName"
   | "format.unsafeOutputPath"
   | "format.outputPathCollision"
+  | "format.notRepresented"
   // Fix engine
   | "fix.editConflict"
   | "fix.skipped"
+  | "fix.rolledBack"
+  | "fix.sourceChanged"
+  | "fix.sourceNotUtf8"
+  // Structural diff (informational)
+  | "diff.renameDetectionLimited"
   // Skill installer
   | "skill.unmanagedDir"
   | "skill.repoMismatch"
   // Architecture workbench (`aact view`)
   | "view.companionMissing"
   | "view.bootFailed"
+  // CLI invocation (missing required argument, unknown subcommand)
+  | "cli.usage"
   // Catchall for unexpected internal errors (should never appear in normal flow)
   | "internal.unexpected";
 

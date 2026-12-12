@@ -18,7 +18,7 @@
 
 import type { Boundary, Element, Model, Relation } from "../../model";
 import { getElement } from "../../model";
-import type { FormatOutput } from "../types";
+import type { FormatOutput, GenerateIssue } from "../types";
 import { STRUCTURIZR_LOCATION_EXTERNAL } from "./types";
 
 const INDENT = "    ";
@@ -47,10 +47,101 @@ const AUTO_ELEMENT_TAGS = new Set([
 
 const AUTO_RELATION_TAGS = new Set(["Relationship"]);
 
-const ESCAPED_QUOTE = String.raw`\"`;
+/**
+ * Quote a string value. Backslash goes first so the escapes added for
+ * `"` and line breaks are not doubled; aact's loader unescapes `\x`.
+ * (The reference parser only unescapes `\"` and `\n`, so a literal
+ * backslash reads back doubled there — there is no spelling of a lone
+ * `\` before `n` or `"` that both parsers agree on.)
+ */
 const quote = (s: string): string => {
-  const escaped = s.replaceAll('"', ESCAPED_QUOTE);
+  const escaped = s
+    .replaceAll("\\", "\\\\")
+    .replaceAll('"', String.raw`\"`)
+    .replaceAll("\n", String.raw`\n`)
+    .replaceAll("\r", String.raw`\r`);
   return `"${escaped}"`;
+};
+
+/** `IdentifiersRegister.IDENTIFIER_PATTERN`, plus its no-leading-`-`
+ *  check. */
+const IDENTIFIER = /^\w[a-zA-Z0-9_-]*$/u;
+const isIdentifier = (s: string): boolean => IDENTIFIER.test(s);
+
+/**
+ * How each Model name is written in the DSL.
+ *
+ * Real Structurizr only accepts `\w[a-zA-Z0-9_-]*` as an identifier,
+ * so a hierarchical name like `ss.api` cannot be declared as
+ * `ss.api = container …`. When every nested name is its parent's name
+ * plus `.local`, the workspace is emitted with `!identifiers
+ * hierarchical` and each declaration uses only its local segment —
+ * loading it back yields the same `ss.api` names. Otherwise names are
+ * flat: a name that is not a valid identifier is rewritten (invalid
+ * characters → `_`) and de-duplicated case-insensitively, as the
+ * reference register is case-insensitive.
+ */
+interface Identifiers {
+  readonly hierarchical: boolean;
+  /** Name used at the declaration site. */
+  readonly declare: (name: string) => string;
+  /** Name used to reference an element from a relationship. */
+  readonly ref: (name: string) => string;
+}
+
+/**
+ * @param names every declared name, synthetic scopes included.
+ * @param parents each name's enclosing DSL element (groups are not
+ *   part of a hierarchical identifier).
+ */
+const planIdentifiers = (
+  names: readonly string[],
+  parents: ReadonlyMap<string, string>,
+): Identifiers => {
+  const localOf = (name: string): string | undefined => {
+    const parent = parents.get(name);
+    if (parent === undefined) return name;
+    return name.startsWith(`${parent}.`)
+      ? name.slice(parent.length + 1)
+      : undefined;
+  };
+  const hierarchical =
+    names.some((n) => n.includes(".")) &&
+    names.every((n) => {
+      const local = localOf(n);
+      return local !== undefined && isIdentifier(local);
+    });
+  if (hierarchical) {
+    return {
+      hierarchical,
+      declare: (name) => localOf(name) ?? name,
+      ref: (name) => name,
+    };
+  }
+
+  const flat = new Map<string, string>();
+  const taken = new Set<string>();
+  const valid = names.filter((n) => isIdentifier(n));
+  for (const n of valid) {
+    if (taken.has(n.toLowerCase())) continue;
+    flat.set(n, n);
+    taken.add(n.toLowerCase());
+  }
+  for (const n of names) {
+    if (flat.has(n)) continue;
+    let base = n.replaceAll(/[^a-zA-Z0-9_-]/gu, "_");
+    if (!isIdentifier(base)) base = `_${base}`;
+    let candidate = base;
+    let suffix = 2;
+    while (taken.has(candidate.toLowerCase())) {
+      candidate = `${base}_${suffix}`;
+      suffix += 1;
+    }
+    flat.set(n, candidate);
+    taken.add(candidate.toLowerCase());
+  }
+  const lookup = (name: string): string => flat.get(name) ?? name;
+  return { hierarchical, declare: lookup, ref: lookup };
 };
 
 /**
@@ -74,26 +165,6 @@ const dslKindForElement = (kind: Element["kind"]): string => {
     case "ComponentDb":
     case "ComponentQueue": {
       return "component";
-    }
-  }
-};
-
-const dslKindForBoundary = (kind: Boundary["kind"]): string => {
-  switch (kind) {
-    case "System": {
-      return "softwareSystem";
-    }
-    case "Container": {
-      return "container";
-    }
-    case "Component": {
-      return "component";
-    }
-    case "Enterprise": {
-      // Reference removed `enterprise` keyword; closest representation
-      // is a softwareSystem boundary. Rules that distinguish enterprise
-      // can still tag explicitly, but the emitted DSL stays valid.
-      return "softwareSystem";
     }
   }
 };
@@ -143,7 +214,6 @@ interface ExtractedProperties {
     readonly description: string;
     readonly value?: string;
   }>;
-  readonly group?: string;
 }
 
 const extractProperties = (
@@ -156,13 +226,9 @@ const extractProperties = (
     value?: string;
   }[] = [];
   const seenPerspectives = new Set<string>();
-  let group: string | undefined;
-  if (!source) return { regular, perspectives, group };
+  if (!source) return { regular, perspectives };
   for (const [k, v] of Object.entries(source)) {
-    if (k === "group") {
-      group = v;
-      continue;
-    }
+    if (k === "group") continue;
     if (k.startsWith("perspective.")) {
       const rest = k.slice("perspective.".length);
       if (rest.endsWith(".value")) continue; // collected via the description key
@@ -178,7 +244,7 @@ const extractProperties = (
     }
     regular[k] = v;
   }
-  return { regular, perspectives, group };
+  return { regular, perspectives };
 };
 
 interface BodyLineEmitter {
@@ -240,8 +306,312 @@ const COMPONENT_KINDS: ReadonlySet<Element["kind"]> = new Set([
   "ComponentQueue",
 ]);
 
-const emitElement = (element: Element, depth: number): readonly string[] => {
+/* ------------------------------------------------------------------ */
+/*  Placement — fit the Model tree into the DSL's fixed nesting        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The DSL nests strictly: `model` holds people and software systems, a
+ * `softwareSystem` holds containers, a `container` holds components,
+ * and a component holds nothing. A `group { … }` may wrap members of
+ * any of those scopes, but cannot nest in another group (without a
+ * `structurizr.groupSeparator`). Real Structurizr rejects anything
+ * else, so the Model tree is first fitted into that shape:
+ *
+ *   - a System boundary at model level becomes a `softwareSystem`, a
+ *     Container boundary inside a software system a `container`;
+ *   - every other boundary (Enterprise, Component, a nested System
+ *     boundary, a Container boundary inside a container) has no
+ *     element form and becomes a `group` around its members;
+ *   - an element declared deeper than its kind allows (a person inside
+ *     a system boundary) moves up to the nearest scope that accepts it;
+ *   - an element or Container boundary with no parent of the kind it
+ *     needs (a container at model level) is placed in a synthesized
+ *     software system / container.
+ *
+ * The last two change the Model and are reported through
+ * `FormatOutput.issues`.
+ */
+type Level = 0 | 1 | 2;
+
+const SCOPE_KEYWORD = { 1: "softwareSystem", 2: "container" } as const;
+
+const levelOf = (kind: Element["kind"]): Level => {
+  if (COMPONENT_KINDS.has(kind)) return 2;
+  if (CONTAINER_KINDS.has(kind)) return 1;
+  return 0;
+};
+
+type DslNode =
+  | { readonly type: "element"; readonly element: Element }
+  | { readonly type: "scope"; readonly scope: Scope };
+
+interface Placed {
+  readonly node: DslNode;
+  readonly group: string | undefined;
+  /** Declared name, unique among the scope's members. */
+  readonly label: string;
+}
+
+interface Scope {
+  /** Level of the members this scope holds. */
+  readonly level: Level;
+  readonly parent: Scope | undefined;
+  /** Declared name; undefined for the model root. */
+  readonly name: string | undefined;
+  readonly boundary: Boundary | undefined;
+  readonly label: string;
+  /** Group the scope's own declaration sits in. */
+  readonly group: string | undefined;
+  readonly members: Placed[];
+  /** Member names taken so far — the DSL requires them unique. */
+  readonly labels: Set<string>;
+  synthetic: Scope | undefined;
+}
+
+interface Placement {
+  readonly root: Scope;
+  /** Every declared name → its enclosing DSL element. */
+  readonly parents: Map<string, string>;
+  readonly names: string[];
+  readonly moved: string[];
+  readonly synthesized: string[];
+  readonly flattened: string[];
+  readonly renamed: string[];
+}
+
+const groupOf = (properties: Element["properties"]): string | undefined =>
+  properties?.group;
+
+const joinGroup = (path: readonly string[]): string | undefined =>
+  path.length === 0 ? undefined : path.join("/");
+
+const place = (model: Model): Placement => {
+  const taken = new Set(
+    [...Object.keys(model.elements), ...Object.keys(model.boundaries)].map(
+      (n) => n.toLowerCase(),
+    ),
+  );
+  const freshName = (base: string): string => {
+    let candidate = base;
+    let suffix = 2;
+    while (taken.has(candidate.toLowerCase())) {
+      candidate = `${base}${suffix}`;
+      suffix += 1;
+    }
+    taken.add(candidate.toLowerCase());
+    return candidate;
+  };
+
+  const out: Placement = {
+    root: {
+      level: 0,
+      parent: undefined,
+      name: undefined,
+      boundary: undefined,
+      label: "",
+      group: undefined,
+      members: [],
+      labels: new Set(),
+      synthetic: undefined,
+    },
+    parents: new Map(),
+    names: [],
+    moved: [],
+    synthesized: [],
+    flattened: [],
+    renamed: [],
+  };
+
+  /** Structurizr rejects two members of one scope with the same name
+   *  (people and software systems share the model scope). */
+  const uniqueLabel = (scope: Scope, wanted: string, name: string): string => {
+    let label = wanted;
+    let suffix = 2;
+    while (scope.labels.has(label)) {
+      label = `${wanted} (${suffix})`;
+      suffix += 1;
+    }
+    if (label !== wanted) out.renamed.push(name);
+    scope.labels.add(label);
+    return label;
+  };
+
+  const declare = (name: string, scope: Scope): void => {
+    out.names.push(name);
+    if (scope.name !== undefined) out.parents.set(name, scope.name);
+  };
+
+  /** Scope that accepts members of `level`, from `scope` downwards. */
+  const scopeFor = (scope: Scope, level: Level): Scope => {
+    let s = scope;
+    while (s.level > level && s.parent) s = s.parent;
+    while (s.level < level) {
+      if (!s.synthetic) {
+        const next = (s.level + 1) as 1 | 2;
+        const name = freshName(next === 1 ? "softwareSystem" : "container");
+        const wanted =
+          next === 1 ? model.workspace?.name || "Software System" : "Container";
+        const synthetic: Scope = {
+          level: next,
+          parent: s,
+          name,
+          boundary: undefined,
+          label: uniqueLabel(s, wanted, name),
+          group: undefined,
+          members: [],
+          labels: new Set(),
+          synthetic: undefined,
+        };
+        s.members.push({
+          node: { type: "scope", scope: synthetic },
+          group: undefined,
+          label: synthetic.label,
+        });
+        declare(name, s);
+        out.synthesized.push(name);
+        s.synthetic = synthetic;
+      }
+      s = s.synthetic;
+    }
+    return s;
+  };
+
+  const enclosingGroups = (scope: Scope): ReadonlySet<string> => {
+    const groups = new Set<string>();
+    for (let s: Scope | undefined = scope; s; s = s.parent) {
+      if (s.group !== undefined) groups.add(s.group);
+    }
+    return groups;
+  };
+
+  /** Group for a member: the flattened boundaries around it, then its
+   *  own `group` property unless that only repeats the group of an
+   *  enclosing scope (the loader stamps a group on everything nested
+   *  inside it). */
+  const effectiveGroup = (
+    scope: Scope,
+    path: readonly string[],
+    own: string | undefined,
+  ): string | undefined => {
+    const parts = [...path];
+    if (
+      own !== undefined &&
+      !enclosingGroups(scope).has(own) &&
+      own !== joinGroup(path)
+    ) {
+      parts.push(own);
+    }
+    return joinGroup(parts);
+  };
+
+  const placeElement = (
+    element: Element,
+    scope: Scope,
+    path: readonly string[],
+  ): void => {
+    const level = levelOf(element.kind);
+    const target = scopeFor(scope, level);
+    const moved = level < scope.level;
+    if (moved) out.moved.push(element.name);
+    target.members.push({
+      node: { type: "element", element },
+      group: effectiveGroup(
+        target,
+        moved ? [] : path,
+        groupOf(element.properties),
+      ),
+      label: uniqueLabel(target, element.label, element.name),
+    });
+    declare(element.name, target);
+  };
+
+  const placeBoundary = (
+    boundary: Boundary,
+    scope: Scope,
+    path: readonly string[],
+  ): void => {
+    const own = groupOf(boundary.properties);
+    const real =
+      (boundary.kind === "System" && scope.level === 0) ||
+      (boundary.kind === "Container" && scope.level <= 1);
+    if (!real) {
+      out.flattened.push(boundary.name);
+      const inner = effectiveGroup(scope, path, own);
+      const childPath = [...(inner ? [inner] : []), boundary.label];
+      placeChildren(boundary, scope, childPath);
+      return;
+    }
+    const level = boundary.kind === "System" ? 0 : 1;
+    const target = scopeFor(scope, level);
+    if (target !== scope) out.moved.push(boundary.name);
+    const group = effectiveGroup(target, target === scope ? path : [], own);
+    const child: Scope = {
+      level: (level + 1) as 1 | 2,
+      parent: target,
+      name: boundary.name,
+      boundary,
+      label: uniqueLabel(target, boundary.label, boundary.name),
+      group,
+      members: [],
+      labels: new Set(),
+      synthetic: undefined,
+    };
+    target.members.push({
+      node: { type: "scope", scope: child },
+      group,
+      label: child.label,
+    });
+    declare(boundary.name, target);
+    placeChildren(boundary, child, []);
+  };
+
+  const placeChildren = (
+    boundary: Boundary,
+    scope: Scope,
+    path: readonly string[],
+  ): void => {
+    for (const sub of boundary.boundaryNames) {
+      const child = model.boundaries[sub];
+      if (child) placeBoundary(child, scope, path);
+    }
+    for (const en of boundary.elementNames) {
+      const child = getElement(model, en);
+      if (child) placeElement(child, scope, path);
+    }
+  };
+
+  const nestedBoundaries = new Set(
+    Object.values(model.boundaries).flatMap((b) => b.boundaryNames),
+  );
+  const containedElements = new Set(
+    Object.values(model.boundaries).flatMap((b) => b.elementNames),
+  );
+  for (const root of model.rootBoundaryNames) {
+    if (nestedBoundaries.has(root)) continue;
+    const b = model.boundaries[root];
+    if (b) placeBoundary(b, out.root, []);
+  }
+  for (const element of Object.values(model.elements)) {
+    if (!containedElements.has(element.name)) {
+      placeElement(element, out.root, []);
+    }
+  }
+  return out;
+};
+
+/* ------------------------------------------------------------------ */
+/*  Emission                                                           */
+/* ------------------------------------------------------------------ */
+
+const emitElement = (
+  element: Element,
+  label: string,
+  depth: number,
+  ids: Identifiers,
+): readonly string[] => {
   const pad = INDENT.repeat(depth);
+  const id = ids.declare(element.name);
   const keyword = dslKindForElement(element.kind);
   const tags = userTagsForElement(element);
   const props = extractProperties(element.properties);
@@ -250,19 +620,6 @@ const emitElement = (element: Element, depth: number): readonly string[] => {
   // reference grammar.
   const hasTechSlot =
     CONTAINER_KINDS.has(element.kind) || COMPONENT_KINDS.has(element.kind);
-  // Group is rendered structurally only if we have a non-empty
-  // pseudo-property; otherwise the property bag is empty.
-  const needsBody =
-    !!element.description ||
-    (hasTechSlot && !!element.technology) ||
-    tags.length > 0 ||
-    !!element.link ||
-    Object.keys(props.regular).length > 0 ||
-    props.perspectives.length > 0 ||
-    props.group !== undefined;
-  if (!needsBody) {
-    return [`${pad}${element.name} = ${keyword} ${quote(element.label)}`];
-  }
   const bodyLines = emitBodyLines(
     {
       description: element.description,
@@ -273,60 +630,86 @@ const emitElement = (element: Element, depth: number): readonly string[] => {
     },
     depth + 1,
   );
-  const groupLine =
-    props.group === undefined
-      ? []
-      : [`${INDENT.repeat(depth + 1)}group ${quote(props.group)}`];
+  if (bodyLines.length === 0) {
+    return [`${pad}${id} = ${keyword} ${quote(label)}`];
+  }
   return [
-    `${pad}${element.name} = ${keyword} ${quote(element.label)} {`,
+    `${pad}${id} = ${keyword} ${quote(label)} {`,
     ...bodyLines,
-    ...groupLine,
     `${pad}}`,
   ];
 };
 
-const emitBoundary = (
-  model: Model,
-  boundary: Boundary,
+const emitScope = (
+  scope: Scope,
   depth: number,
+  ids: Identifiers,
 ): readonly string[] => {
   const pad = INDENT.repeat(depth);
-  const keyword = dslKindForBoundary(boundary.kind);
-  const bodyLines = emitBodyLines(
-    {
-      description: boundary.description,
-      technology: undefined,
-      link: boundary.link,
-      tags: userTagsForBoundary(boundary),
-      props: extractProperties(boundary.properties),
-    },
-    depth + 1,
-  );
-  // Children: nested boundaries first, then leaf elements. Order is
-  // observable in source-level diffs; this matches typical reference
-  // fixtures (the parent declares structure top-to-bottom).
-  const nestedBoundaryLines = boundary.boundaryNames.flatMap((sub) => {
-    const child = model.boundaries[sub];
-    return child ? emitBoundary(model, child, depth + 1) : [];
-  });
-  const nestedElementLines = boundary.elementNames.flatMap((en) => {
-    const child = getElement(model, en);
-    return child ? emitElement(child, depth + 1) : [];
-  });
+  const keyword = SCOPE_KEYWORD[scope.level as 1 | 2];
+  const boundary = scope.boundary;
+  const bodyLines = boundary
+    ? emitBodyLines(
+        {
+          description: boundary.description,
+          technology: undefined,
+          link: boundary.link,
+          tags: userTagsForBoundary(boundary),
+          props: extractProperties(boundary.properties),
+        },
+        depth + 1,
+      )
+    : [];
   return [
-    `${pad}${boundary.name} = ${keyword} ${quote(boundary.label)} {`,
+    `${pad}${ids.declare(scope.name as string)} = ${keyword} ${quote(scope.label)} {`,
     ...bodyLines,
-    ...nestedBoundaryLines,
-    ...nestedElementLines,
+    ...emitMembers(scope.members, depth + 1, ids),
     `${pad}}`,
   ];
+};
+
+const emitPlaced = (
+  placed: Placed,
+  depth: number,
+  ids: Identifiers,
+): readonly string[] =>
+  placed.node.type === "element"
+    ? emitElement(placed.node.element, placed.label, depth, ids)
+    : emitScope(placed.node.scope, depth, ids);
+
+/** Ungrouped members first, then one `group { … }` per group name in
+ *  order of first appearance. */
+const emitMembers = (
+  members: readonly Placed[],
+  depth: number,
+  ids: Identifiers,
+): readonly string[] => {
+  const pad = INDENT.repeat(depth);
+  const lines: string[] = [];
+  const groups = new Map<string, Placed[]>();
+  for (const m of members) {
+    if (m.group === undefined) {
+      lines.push(...emitPlaced(m, depth, ids));
+      continue;
+    }
+    const list = groups.get(m.group) ?? [];
+    list.push(m);
+    groups.set(m.group, list);
+  }
+  for (const [name, placed] of groups) {
+    lines.push(`${pad}group ${quote(name)} {`);
+    for (const m of placed) lines.push(...emitPlaced(m, depth + 1, ids));
+    lines.push(`${pad}}`);
+  }
+  return lines;
 };
 
 const emitRelation = (
   fromName: string,
   relation: Relation,
   depth: number,
-): string => {
+  ids: Identifiers,
+): readonly string[] => {
   const pad = INDENT.repeat(depth);
   const tags = userTagsForRelation(relation);
   const hasDescription = relation.description !== undefined;
@@ -339,31 +722,76 @@ const emitRelation = (
   const description = hasDescription || hasTechnology || hasTags;
   const technology = hasTechnology || hasTags;
   const parts = [
-    fromName,
+    ids.ref(fromName),
     "->",
-    relation.to,
+    ids.ref(relation.to),
     ...(description ? [quote(relation.description ?? "")] : []),
     ...(technology ? [quote(relation.technology ?? "")] : []),
     ...(hasTags ? [quote(tags.join(","))] : []),
   ];
-  return `${pad}${parts.join(" ")}`;
+  const head = `${pad}${parts.join(" ")}`;
+  // `url`, `properties` and `perspectives` only exist as body
+  // statements on a relationship.
+  const body = emitBodyLines(
+    {
+      link: relation.link,
+      tags: [],
+      props: extractProperties(relation.properties),
+    },
+    depth + 1,
+  );
+  return body.length === 0 ? [head] : [`${head} {`, ...body, `${pad}}`];
 };
 
-const collectContainedElementNames = (model: Model): ReadonlySet<string> => {
-  const out = new Set<string>();
-  for (const b of Object.values(model.boundaries)) {
-    for (const e of b.elementNames) out.add(e);
-  }
-  return out;
-};
+const issue = (
+  code: string,
+  message: string,
+  subjects: readonly string[],
+): GenerateIssue => ({
+  source: "structurizr",
+  code,
+  message: `${message}: ${subjects.join(", ")}`,
+  subjects,
+});
 
-const collectContainedBoundaryNames = (model: Model): ReadonlySet<string> => {
-  const out = new Set<string>();
-  for (const b of Object.values(model.boundaries)) {
-    for (const sub of b.boundaryNames) out.add(sub);
-  }
-  return out;
-};
+const placementIssues = (p: Placement): readonly GenerateIssue[] => [
+  ...(p.flattened.length > 0
+    ? [
+        issue(
+          "boundaries-flattened",
+          "Structurizr DSL has no element for these boundaries at their position; emitted as groups",
+          p.flattened,
+        ),
+      ]
+    : []),
+  ...(p.moved.length > 0
+    ? [
+        issue(
+          "elements-moved",
+          "Structurizr DSL does not allow these at their nesting level; moved to the nearest scope that does",
+          p.moved,
+        ),
+      ]
+    : []),
+  ...(p.synthesized.length > 0
+    ? [
+        issue(
+          "scopes-synthesized",
+          "Containers need a software system and components a container; synthesized",
+          p.synthesized,
+        ),
+      ]
+    : []),
+  ...(p.renamed.length > 0
+    ? [
+        issue(
+          "labels-renamed",
+          "Structurizr DSL requires unique names within a scope; renamed with a numeric suffix",
+          p.renamed,
+        ),
+      ]
+    : []),
+];
 
 export const generate = (
   model: Model,
@@ -382,30 +810,31 @@ export const generate = (
     ...(ws?.extendsTarget ? ["extends", quote(ws.extendsTarget)] : []),
   ].join(" ");
 
-  const containedElements = collectContainedElementNames(model);
-  const containedBoundaries = collectContainedBoundaryNames(model);
-
-  const boundaryLines = model.rootBoundaryNames.flatMap((root) => {
-    if (containedBoundaries.has(root)) return []; // safety: skip nested
-    const b = model.boundaries[root];
-    return b ? emitBoundary(model, b, 2) : [];
-  });
-  const standaloneElementLines = Object.values(model.elements).flatMap((e) =>
-    containedElements.has(e.name) ? [] : emitElement(e, 2),
-  );
+  const placement = place(model);
+  const ids = planIdentifiers(placement.names, placement.parents);
   // Relationships at model scope. Reference accepts cross-scope
-  // relations as long as both endpoints are declared, which is
-  // guaranteed because every element appears above.
+  // relations as long as both endpoints are declared and rejects a
+  // second one with the same description between the same pair.
+  const dropped: string[] = [];
+  const seen = new Set<string>();
   const relationLines = Object.values(model.elements).flatMap((element) =>
-    element.relations.map((r) => emitRelation(element.name, r, 2)),
+    element.relations.flatMap((r) => {
+      const key = JSON.stringify([element.name, r.to, r.description ?? ""]);
+      if (!model.elements[r.to] || seen.has(key)) {
+        dropped.push(`${element.name} -> ${r.to}`);
+        return [];
+      }
+      seen.add(key);
+      return emitRelation(element.name, r, 2, ids);
+    }),
   );
 
   const content = [
     `${wsHeader} {`,
     "",
+    ...(ids.hierarchical ? [`${INDENT}!identifiers hierarchical`, ""] : []),
     `${INDENT}model {`,
-    ...boundaryLines,
-    ...standaloneElementLines,
+    ...emitMembers(placement.root.members, 2, ids),
     ...(relationLines.length > 0 ? ["", ...relationLines] : []),
     `${INDENT}}`,
     "",
@@ -413,7 +842,20 @@ export const generate = (
     "",
   ].join("\n");
 
+  const issues = [
+    ...placementIssues(placement),
+    ...(dropped.length > 0
+      ? [
+          issue(
+            "relations-dropped",
+            "Structurizr DSL rejects relations to undeclared elements and repeated relations with the same description; not emitted",
+            dropped,
+          ),
+        ]
+      : []),
+  ];
   return {
     files: [{ path: options?.fileName ?? "workspace.dsl", content }],
+    ...(issues.length > 0 ? { issues } : {}),
   };
 };

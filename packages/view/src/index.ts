@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
 
 import type { AactConfig, DiffData, Model } from "aact";
 import { analyzeArchitecture, computeDiff, loadBaseline } from "aact";
@@ -53,6 +56,9 @@ export interface RunWorkbenchResult {
    *  before binding. Surfaced on the core CLI's `ViewData`
    *  envelope so CI / agents can pick up where the session went. */
   readonly url: string | null;
+  /** Why the boot failed, when `exitCode` is `2`. The core CLI turns it
+   *  into a `view.bootFailed` diagnostic so `--json` callers see it. */
+  readonly error?: string;
 }
 
 const sourceOf = (config: AactConfig): string =>
@@ -73,13 +79,58 @@ interface CachedBaseline {
   readonly format: string;
 }
 
+/**
+ * Version of the installed `aact`, for the envelope `meta`. aact does
+ * not export it, so walk up from the resolved entry point to its
+ * package.json. Informational only: "unknown" on any failure.
+ */
+const readAactVersion = async (): Promise<string> => {
+  try {
+    const require = createRequire(import.meta.url);
+    let dir = path.dirname(require.resolve("aact"));
+    for (;;) {
+      const manifest = path.join(dir, "package.json");
+      try {
+        const pkg = JSON.parse(await readFile(manifest, "utf8")) as {
+          name?: unknown;
+          version?: unknown;
+        };
+        if (pkg.name === "aact" && typeof pkg.version === "string") {
+          return pkg.version;
+        }
+      } catch {
+        // no manifest at this level — keep walking up
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) return "unknown";
+      dir = parent;
+    }
+  } catch {
+    return "unknown";
+  }
+};
+
 const loadDiffBaseline = async (
   options: RunWorkbenchOptions,
 ): Promise<CachedBaseline | undefined> => {
   if (!options.diffBaseline) return undefined;
+  // Same as `aact diff`: a baseline in the configured format is read
+  // with the configured source options (e.g. compose `naming`), so an
+  // unchanged file does not diff against itself.
+  const source = options.config.source;
+  const configured =
+    typeof source === "string" || source.type === undefined
+      ? {}
+      : {
+          fallbackFormat: source.type,
+          ...(source.options === undefined
+            ? {}
+            : { optionsByFormat: { [source.type]: source.options } }),
+        };
   const result = await loadBaseline({
     arg: options.diffBaseline,
     sideLabel: "baseline",
+    ...configured,
     ...(options.diffBaselineFormat
       ? { formatOverride: options.diffBaselineFormat }
       : {}),
@@ -189,13 +240,7 @@ export const runWorkbench = async (
   // Resolve aact version lazily — it's only surfaced on the
   // envelope `meta`, no need to crash the boot if the workspace
   // is mid-rebuild. Falls back to "unknown".
-  let aactVersion = "unknown";
-  try {
-    const mod = (await import("aact")) as Record<string, unknown>;
-    if (typeof mod.aactVersion === "string") aactVersion = mod.aactVersion;
-  } catch {
-    // ignore — version is informational only
-  }
+  const aactVersion = await readAactVersion();
 
   let server: ServerHandle | undefined;
 
@@ -273,12 +318,7 @@ export const runWorkbench = async (
     return { exitCode: 0, url: server.url };
   } catch (error) {
     if (server) await server.close().catch(() => {});
-    // eslint-disable-next-line no-console
-    console.error(
-      `aact view boot failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-    return { exitCode: 2, url: server?.url ?? null };
+    const message = error instanceof Error ? error.message : String(error);
+    return { exitCode: 2, url: server?.url ?? null, error: message };
   }
 };

@@ -18,7 +18,7 @@ describe("plantuml generate", () => {
     const result = renderModel([]);
     expect(result).toContain("@startuml");
     expect(result).toContain("@enduml");
-    expect(result).toContain("C4_Container.puml");
+    expect(result).toContain("C4_Context.puml");
   });
 
   it("output has files: [{ path: 'architecture.puml' }]", () => {
@@ -183,6 +183,18 @@ describe("plantuml generate", () => {
     expect(result).toContain('Container(svc, "Service"');
   });
 
+  it("sanitises a relation target that names no element", () => {
+    const result = renderModel([
+      { name: "api", relations: [{ to: "ghost-svc" }] },
+    ]);
+    expect(result).toContain('Rel(api, ghost_svc, "")');
+  });
+
+  it("keeps an element alias `project` without boundaryLabel", () => {
+    const result = renderModel([{ name: "project" }]);
+    expect(result).toContain('Container(project, "project")');
+  });
+
   it("wraps in project boundary when boundaryLabel is set", () => {
     const model = makeModel({
       elements: [
@@ -297,5 +309,115 @@ describe("plantuml generate", () => {
     const insideOccurrences = lines.filter((l) => l.includes("inside_svc"));
     expect(insideOccurrences).toHaveLength(1);
     expect(result).toContain('System_Ext(ext, "External"');
+  });
+});
+
+describe("plantuml generate — stdlib include and macro fidelity", () => {
+  const include = (model: Parameters<typeof generate>[0]): string =>
+    /C4-PlantUML\/master\/(\w+)\.puml/u.exec(
+      generate(model).files[0].content,
+    )?.[1] ?? "";
+
+  it("includes the narrowest stdlib file that defines every macro", () => {
+    expect(
+      include(makeModel({ elements: [{ name: "u", kind: "Person" }] })),
+    ).toBe("C4_Context");
+    expect(include(makeModel({ elements: [{ name: "api" }] }))).toBe(
+      "C4_Container",
+    );
+    expect(
+      include(makeModel({ boundaries: [{ name: "b", kind: "Container" }] })),
+    ).toBe("C4_Container");
+    expect(
+      include(makeModel({ elements: [{ name: "c", kind: "ComponentQueue" }] })),
+    ).toBe("C4_Component");
+    expect(
+      include(makeModel({ boundaries: [{ name: "b", kind: "Component" }] })),
+    ).toBe("C4_Component");
+  });
+
+  const reload = (model: Parameters<typeof generate>[0]) =>
+    parseSource(generate(model).files[0].content, "out.puml").model;
+
+  it("round-trips boundary description and Component boundaries", () => {
+    const model = makeModel({
+      elements: [{ name: "c", kind: "Component" }],
+      boundaries: [
+        {
+          name: "shop",
+          label: "Shop",
+          description: "Online shop",
+          boundaryNames: ["scope"],
+        },
+        {
+          name: "scope",
+          label: "Scope",
+          kind: "Component",
+          elementNames: ["c"],
+        },
+      ],
+      rootBoundaryNames: ["shop"],
+    });
+    const out = generate(model).files[0].content;
+    expect(out).toContain(
+      'System_Boundary(shop, "Shop", $descr="Online shop") {',
+    );
+    expect(out).toContain('Boundary(scope, "Scope", $type="Component") {');
+    const back = reload(model);
+    expect(back.boundaries.shop.description).toBe("Online shop");
+    expect(back.boundaries.scope.kind).toBe("Component");
+  });
+
+  it("writes SystemDb shape and relation $descr back as macro arguments", () => {
+    const model = makeModel({
+      elements: [
+        {
+          name: "a",
+          kind: "System",
+          relations: [
+            {
+              to: "b",
+              description: "reads",
+              properties: { "plantuml.descr": "nightly" },
+            },
+          ],
+        },
+        {
+          name: "b",
+          kind: "System",
+          external: true,
+          properties: { "plantuml.macro": "SystemDb_Ext" },
+        },
+      ],
+    });
+    const out = generate(model).files[0].content;
+    expect(out).toContain("SystemDb_Ext(b,");
+    expect(out).toContain('Rel(a, b, "reads", $descr="nightly")');
+    expect(out).not.toContain("AddProperty");
+    const back = reload(model);
+    expect(back.elements.b.properties).toEqual({
+      "plantuml.macro": "SystemDb_Ext",
+    });
+    expect(back.elements.a.relations[0].properties).toEqual({
+      "plantuml.descr": "nightly",
+    });
+  });
+
+  it("reports boundary properties it cannot emit", () => {
+    const base = makeModel({ boundaries: [{ name: "b" }] });
+    const model = {
+      ...base,
+      boundaries: {
+        b: { ...base.boundaries.b, properties: { owner: "team" } },
+      },
+    };
+    expect(generate(model).issues).toEqual([
+      expect.objectContaining({
+        source: "plantuml",
+        code: "boundary-properties-dropped",
+        subjects: ["b"],
+      }),
+    ]);
+    expect(generate(base).issues).toBeUndefined();
   });
 });

@@ -39,7 +39,23 @@ describe("cohesionRule.check", () => {
     expect(cohesionRule.check(model)).toHaveLength(0);
   });
 
-  it("parent boundary's coupling counts inner-to-external relations", () => {
+  it("inner element's outward edge is coupling for the inner AND the parent", () => {
+    const model = makeModel({
+      elements: [
+        { name: "inner_svc", relations: [{ to: "outside" }] },
+        { name: "outside" },
+      ],
+      boundaries: [
+        { name: "parent", label: "parent", boundaryNames: ["inner"] },
+        { name: "inner", label: "inner", elementNames: ["inner_svc"] },
+      ],
+      rootBoundaryNames: ["parent"],
+    });
+    const targets = cohesionRule.check(model).map((v) => v.target);
+    expect(targets.toSorted()).toEqual(["inner", "parent"]);
+  });
+
+  it("calls to external systems are coupling at no nesting level", () => {
     const model = makeModel({
       elements: [
         { name: "inner_svc", relations: [{ to: "ext_api" }] },
@@ -51,8 +67,78 @@ describe("cohesionRule.check", () => {
       ],
       rootBoundaryNames: ["parent"],
     });
-    const violations = cohesionRule.check(model);
-    expect(violations.find((v) => v.target === "parent")).toBeDefined();
+    expect(cohesionRule.check(model)).toEqual([]);
+  });
+
+  it("an edge into a nested boundary is cohesion for the parent, not coupling", () => {
+    // Shop{web, Orders{oapi, odb}}: web→oapi stays inside Shop.
+    const model = makeModel({
+      elements: [
+        { name: "web", relations: [{ to: "oapi" }] },
+        { name: "oapi", relations: [{ to: "odb" }] },
+        { name: "odb" },
+      ],
+      boundaries: [
+        { name: "shop", elementNames: ["web"], boundaryNames: ["orders"] },
+        { name: "orders", elementNames: ["oapi", "odb"] },
+      ],
+      rootBoundaryNames: ["shop"],
+    });
+    expect(cohesionRule.check(model)).toEqual([]);
+  });
+
+  it("grandchild elements count toward the grandparent", () => {
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "b" }, { to: "out" }] },
+        { name: "b" },
+        { name: "out" },
+      ],
+      boundaries: [
+        { name: "g", elementNames: ["b"], boundaryNames: ["p"] },
+        { name: "p", boundaryNames: ["c"] },
+        { name: "c", elementNames: ["a"] },
+      ],
+      rootBoundaryNames: ["g"],
+    });
+    const v = cohesionRule.check(model);
+    // g: cohesion 1 (a→b), coupling 1 (a→out) → tie, no coupling flag.
+    expect(
+      v.find((it) => it.target === "g" && it.message.startsWith("coupling")),
+    ).toBeUndefined();
+    // …but a→b is g's own-level edge while p has no cohesion → cascade.
+    expect(
+      v.find((it) => it.target === "g" && it.message.startsWith("parent")),
+    ).toBeDefined();
+    // p and c: cohesion 0, coupling 2.
+    expect(v.find((it) => it.target === "c")?.message).toContain(
+      "coupling (2) > cohesion (0)",
+    );
+  });
+
+  it("empty boundaries and empty parents are not flagged (0/0)", () => {
+    const model = makeModel({
+      elements: [{ name: "lonely" }],
+      boundaries: [
+        { name: "parent", elementNames: ["lonely"], boundaryNames: ["kid"] },
+        { name: "kid", elementNames: [] },
+        { name: "solo", elementNames: [] },
+      ],
+      rootBoundaryNames: ["parent", "solo"],
+    });
+    expect(cohesionRule.check(model)).toEqual([]);
+  });
+
+  it("tolerates cyclic and dangling boundary nesting", () => {
+    const model = makeModel({
+      elements: [{ name: "a", relations: [{ to: "b" }] }, { name: "b" }],
+      boundaries: [
+        { name: "x", elementNames: ["a"], boundaryNames: ["y", "x", "ghost"] },
+        { name: "y", elementNames: ["b"], boundaryNames: ["x"] },
+      ],
+      rootBoundaryNames: ["x"],
+    });
+    expect(() => cohesionRule.check(model)).not.toThrow();
   });
 
   it("flags parent cohesion ≥ inner cohesion sum", () => {
@@ -116,9 +202,8 @@ describe("cohesionRule.check", () => {
     expect(() => cohesionRule.check(model)).not.toThrow();
   });
 
-  it("equal cohesion/coupling triggers violation (covers <= boundary)", () => {
+  it("equal cohesion/coupling is not a violation (strict comparison)", () => {
     // a → b (internal, cohesion +1), a → outside (coupling +1).
-    // cohesion=1, coupling=1, cohesion <= coupling → violation.
     const model = makeModel({
       elements: [
         { name: "a", relations: [{ to: "b" }, { to: "outside" }] },
@@ -128,7 +213,7 @@ describe("cohesionRule.check", () => {
       boundaries: [{ name: "ctx", elementNames: ["a", "b"] }],
     });
     const v = cohesionRule.check(model);
-    expect(v.find((it) => it.target === "ctx")).toBeDefined();
+    expect(v.find((it) => it.target === "ctx")).toBeUndefined();
   });
 
   it("violation message contains both coupling and cohesion numbers", () => {
@@ -189,5 +274,45 @@ describe("cohesionRule.check", () => {
     const violations = cohesionRule.check(model);
     const bAViolation = violations.find((v) => v.target === "bA");
     expect(bAViolation).toBeDefined();
+  });
+});
+
+describe("cohesionRule — distinct edges only", () => {
+  it("a self-relation is not cohesion", () => {
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "a" }, { to: "x" }] },
+        { name: "x" },
+      ],
+      boundaries: [{ name: "s", elementNames: ["a"] }],
+    });
+    expect(cohesionRule.check(model).map((v) => v.message)).toEqual([
+      "coupling (1) > cohesion (0) — more cross-boundary dependencies than internal connections",
+    ]);
+  });
+
+  it("duplicate relations count once on both sides", () => {
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "b" }, { to: "x" }, { to: "x" }] },
+        { name: "b" },
+        { name: "x" },
+      ],
+      boundaries: [{ name: "s", elementNames: ["a", "b"] }],
+    });
+    // cohesion 1 (a → b), coupling 1 (a → x twice) — a tie is fine.
+    expect(cohesionRule.check(model)).toEqual([]);
+
+    const dupInside = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "b" }, { to: "b" }, { to: "x" }] },
+        { name: "b", relations: [{ to: "y" }] },
+        { name: "x" },
+        { name: "y" },
+      ],
+      boundaries: [{ name: "s", elementNames: ["a", "b"] }],
+    });
+    // cohesion 1 (not 2), coupling 2.
+    expect(cohesionRule.check(dupInside)).toHaveLength(1);
   });
 });

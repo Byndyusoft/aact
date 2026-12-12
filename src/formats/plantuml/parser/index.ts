@@ -25,6 +25,7 @@
  *     framing so the CLI can show "N deployment blocks ignored".
  */
 
+import { buildModel } from "../../../model";
 import type { LoadResult } from "../../types";
 import { c4PumlParser } from "./parser";
 import type { PreParseIssue } from "./preParse";
@@ -32,6 +33,25 @@ import { preParse } from "./preParse";
 import { C4PumlLexer } from "./tokens";
 import { toModel } from "./toModel";
 import { buildAst } from "./visitor";
+
+/** Control and invisible characters spelled out, so an error about a
+ *  bare `\r` or a zero-width space does not read `-><-`. */
+const escapeInvisible = (message: string): string =>
+  message.replaceAll(
+    // Matching control characters is the point here. `\n` stays: the
+    // parser's multi-line messages use it.
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u00A0\u00AD\u180E\u2000-\u200F\u2028-\u202F\u205F-\u2064\u3000\uFEFF]/gu,
+    (ch) => {
+      if (ch === "\r") return String.raw`\r`;
+      if (ch === "\t") return String.raw`\t`;
+      const hex = ch.codePointAt(0)!.toString(16).toUpperCase();
+      return String.raw`\u` + hex.padStart(4, "0");
+    },
+  );
+
+const emptyModel = (): LoadResult["model"] =>
+  buildModel({ elements: [], boundaries: [], rootBoundaryNames: [] }).model;
 
 export interface ChevrotainParseError {
   readonly message: string;
@@ -63,33 +83,53 @@ export const parseSource = (
   //    range still points at the right character in the original
   //    user file.
   const pre = preParse(text, filePath);
+  if (pre.errors.length > 0) {
+    return {
+      model: emptyModel(),
+      issues: [],
+      parseErrors: pre.errors,
+      preParseIssues: pre.issues,
+    };
+  }
 
   // 2. Tokenize.
   const lex = C4PumlLexer.tokenize(pre.text);
 
-  // 3. Parse → CST.
-  c4PumlParser.input = lex.tokens;
-  const cst = c4PumlParser.pumlFile();
-  const parserErrors = c4PumlParser.errors;
-
-  // 4. CST → AST.
-  const ast = buildAst(cst, filePath);
-
-  // 5. AST → Model. `preParse` extracted the SetPropertyHeader /
-  //    AddProperty / WithoutPropertyHeader rows by target-line so the
-  //    lowering attaches them as `Element.properties` /
-  //    `Relation.properties` once it knows each node's
-  //    sourceLocation.
-  const result = toModel(ast, {
-    attachedProperties: pre.attachedProperties,
-    simpleConstants: pre.simpleConstants,
-  });
+  // 3–5. Parse → CST → AST → Model. `preParse` extracted the
+  //    SetPropertyHeader / AddProperty / WithoutPropertyHeader rows by
+  //    target-line so the lowering attaches them as
+  //    `Element.properties` / `Relation.properties` once it knows each
+  //    node's sourceLocation. The passes recurse per nesting level;
+  //    preParse already caps `{ … }` depth, and anything else nested
+  //    deep enough to overflow the stack is reported, not thrown.
+  let parserErrors: typeof c4PumlParser.errors;
+  let result: ReturnType<typeof toModel>;
+  try {
+    c4PumlParser.input = lex.tokens;
+    const cst = c4PumlParser.pumlFile();
+    parserErrors = c4PumlParser.errors;
+    const ast = buildAst(cst, filePath);
+    result = toModel(ast, {
+      attachedProperties: pre.attachedProperties,
+      simpleConstants: pre.simpleConstants,
+    });
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return {
+      model: emptyModel(),
+      issues: [],
+      parseErrors: [
+        { message: `Source nested too deeply to parse (${error.message}).` },
+      ],
+      preParseIssues: pre.issues,
+    };
+  }
 
   // 6. Aggregate lex + parse errors.
   const parseErrors: ChevrotainParseError[] = [];
   for (const err of lex.errors) {
     parseErrors.push({
-      message: err.message,
+      message: escapeInvisible(err.message),
       line: err.line ?? undefined,
       column: err.column ?? undefined,
     });
@@ -99,7 +139,7 @@ export const parseSource = (
     token?: { startLine?: number; startColumn?: number };
   }[]) {
     parseErrors.push({
-      message: err.message ?? "Parser error",
+      message: escapeInvisible(err.message ?? "Parser error"),
       line: err.token?.startLine,
       column: err.token?.startColumn,
     });

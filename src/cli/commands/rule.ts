@@ -15,6 +15,7 @@ import {
 import type { ExecuteResult } from "../run";
 import { cliCommand } from "../run";
 import { configArg, jsonArg } from "../sharedArgs";
+import { defaultRules } from "../sourceArg";
 
 // -----------------------------------------------------------------------------
 // Public data shape (envelope.data for `aact rule list`)
@@ -61,6 +62,15 @@ export interface RuleExplainArgs {
   readonly _: readonly string[];
 }
 
+/**
+ * `rules` block in force: the config's, or — with no config — the
+ * all-built-ins default `aact check <source>` synthesises, so
+ * `rule list` reports exactly what `check` would run.
+ */
+const effectiveRulesConfig = (
+  config: AactConfig | null,
+): AactConfig["rules"] => (config === null ? defaultRules() : config.rules);
+
 const collectRules = (config: AactConfig | null): RuleMetadata[] =>
   buildEffectiveRules(config?.customRules).map((rule) => {
     const builtin = isBuiltinRule(rule.name);
@@ -68,7 +78,7 @@ const collectRules = (config: AactConfig | null): RuleMetadata[] =>
       ruleId: rule.name,
       description: rule.description,
       source: builtin ? "built-in" : "custom",
-      enabled: isRuleEnabled(config?.rules, rule.name, builtin),
+      enabled: isRuleEnabled(effectiveRulesConfig(config), rule.name, builtin),
       hasFix: typeof rule.fix === "function",
       ...(rule.adrPath ? { helpUri: adrHelpUri(rule.adrPath) } : {}),
     };
@@ -144,7 +154,11 @@ export const executeRuleExplain = async (
       ruleId: rule.name,
       description: rule.description,
       source,
-      enabled: isRuleEnabled(config?.rules, rule.name, source === "built-in"),
+      enabled: isRuleEnabled(
+        effectiveRulesConfig(config),
+        rule.name,
+        source === "built-in",
+      ),
       hasFix: typeof rule.fix === "function",
       ...(rule.rationale ? { rationale: rule.rationale } : {}),
       ...(rule.examples && rule.examples.length > 0
@@ -279,7 +293,16 @@ const listAction = cliCommand({
     name: "list",
     description: "List all effective rules (built-in + custom)",
   },
-  args: { ...configArg, ...jsonArg },
+  args: {
+    ...configArg,
+    ...jsonArg,
+    source: {
+      type: "positional",
+      description:
+        "Architecture source, as passed to `aact check` — accepted so the listing matches what that check would run (rules come from the config, or every built-in without one).",
+      required: false,
+    },
+  },
   renderText: renderRuleListText,
   execute: (ctx) => executeRuleList(ctx.args as RuleListArgs),
 });

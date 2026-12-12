@@ -198,12 +198,10 @@ describe("modelJsonFormat.load — raw Model compat shape", () => {
 });
 
 describe("modelJsonFormat.load — issue de-duplication", () => {
-  it("does NOT duplicate unknown-kind when both envelope.data.issues AND model contain a bad kind", async () => {
-    // The trap: envelope says `unknown-kind` for `weird`, and the
-    // serialised model still carries `weird.kind = "Mystery"`.
-    // validateModel recomputes unknown-kind from element.kind on
-    // load — if we also replayed it from envelope.preIssues we'd
-    // get TWO identical entries. Filter ensures exactly one.
+  it("rejects a kind outside the enum instead of replaying unknown-kind", async () => {
+    // An unknown kind used to load and surface as `unknown-kind`; the
+    // loader now validates against the schema enum, so the envelope's
+    // replayed issue can never double up with a recomputed one.
     const envelope = {
       schemaVersion: 1,
       command: "model",
@@ -213,7 +211,6 @@ describe("modelJsonFormat.load — issue de-duplication", () => {
             weird: {
               name: "weird",
               label: "Weird",
-              // ElementKind enum is TS-only; JSON survives any string.
               kind: "Mystery",
               external: false,
               description: "",
@@ -229,11 +226,9 @@ describe("modelJsonFormat.load — issue de-duplication", () => {
     };
     const file = writeTmp(JSON.stringify(envelope));
     try {
-      const result = await modelJsonFormat.load!(file);
-      const unknownKind = result.issues.filter(
-        (i) => i.kind === "unknown-kind" && i.element === "weird",
+      await expect(modelJsonFormat.load!(file)).rejects.toThrow(
+        /"data\.model\.elements\.weird\.kind"/,
       );
-      expect(unknownKind).toHaveLength(1);
     } finally {
       cleanupParent(file);
     }

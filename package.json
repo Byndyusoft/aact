@@ -1,6 +1,6 @@
 {
   "name": "aact",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "type": "module",
   "description": "Architecture analysis and compliance tool",
   "keywords": [
@@ -66,7 +66,7 @@
     "lint": "pnpm run lint:eslint && pnpm run lint:prettier && pnpm --filter @aact/view lint",
     "lint:eslint": "eslint .",
     "lint:prettier": "prettier --ignore-path ./.gitignore --ignore-path ./.prettierignore --check \"./**/*.{ts,js,json,yaml,yml,md}\"",
-    "pack:smoke": "mkdir -p /tmp/aact-packs && pnpm pack --pack-destination /tmp/aact-packs && pnpm --filter @aact/view pack --pack-destination /tmp/aact-packs",
+    "pack:smoke": "node --experimental-strip-types scripts/pack-smoke.ts",
     "prepack": "pnpm build",
     "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm build && pnpm test:coverage && pnpm publint",
     "prepare": "husky"

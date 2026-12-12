@@ -214,6 +214,70 @@ describe("load — end-to-end k8s manifest → Model", () => {
     expect(model.elements["third-party"].external).toBe(true);
   });
 
+  it("an empty aact.technology means no technology, not the image", async () => {
+    const dir = await makeTempDir();
+    const file = join(dir, "x.yaml");
+    await dump(
+      file,
+      [
+        "apiVersion: apps/v1",
+        "kind: Deployment",
+        "metadata:",
+        "  name: api",
+        '  annotations: { aact.technology: "" }',
+        "spec: { template: { spec: { containers: [{ image: api:latest }] } } }",
+      ].join("\n"),
+    );
+    const { model } = await load(file);
+    expect(model.elements.api.technology).toBeUndefined();
+  });
+
+  it("reads an aact.external ExternalName Service as an external element", async () => {
+    const dir = await makeTempDir();
+    const file = join(dir, "x.yaml");
+    await dump(
+      file,
+      [
+        "apiVersion: apps/v1",
+        "kind: Deployment",
+        "metadata: { name: api, namespace: shop }",
+        "spec:",
+        "  template:",
+        "    spec:",
+        "      containers:",
+        "        - image: nginx",
+        "          env:",
+        "            - { name: PAYMENTS_URL, value: https://payments }",
+        "            - { name: ALIAS_URL, value: https://alias }",
+        "---",
+        "apiVersion: v1",
+        "kind: Service",
+        "metadata:",
+        "  name: payments",
+        "  namespace: shop",
+        '  annotations: { aact.external: "true", aact.technology: Stripe }',
+        "spec: { type: ExternalName, externalName: api.stripe.com }",
+        "---",
+        "apiVersion: v1",
+        "kind: Service",
+        "metadata: { name: alias }",
+        "spec: { type: ExternalName, externalName: other.example.com }",
+      ].join("\n"),
+    );
+    const { model } = await load(file);
+    expect(Object.keys(model.elements).toSorted()).toEqual(["api", "payments"]);
+    expect(model.elements.payments).toMatchObject({
+      kind: "System",
+      external: true,
+      technology: "Stripe",
+    });
+    expect(model.elements.api.relations.map((r) => r.to)).toEqual(["payments"]);
+    expect(model.boundaries.shop.elementNames.toSorted()).toEqual([
+      "api",
+      "payments",
+    ]);
+  });
+
   it("custom annotations.prefix is honored", async () => {
     const dir = await makeTempDir();
     const file = join(dir, "x.yaml");

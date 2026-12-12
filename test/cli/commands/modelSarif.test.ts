@@ -1,3 +1,7 @@
+import { pathToFileURL } from "node:url";
+
+import path from "pathe";
+
 import type { ModelData } from "../../../src/cli/commands/model";
 import { modelSarifAdapter } from "../../../src/cli/commands/modelSarif";
 import type { CliEnvelope } from "../../../src/cli/output";
@@ -195,5 +199,30 @@ describe("modelSarifAdapter — results mapping", () => {
         startLine: 1,
       });
     }
+  });
+
+  it("relativises an absolute in-repo source to SRCROOT with encoded segments", () => {
+    const log = modelSarifAdapter(
+      envelopeWith(
+        [{ kind: "self-relation", element: "svc_a" }],
+        path.resolve("docs/my arch.dsl"),
+      ),
+    );
+    const artifact =
+      log.runs[0].results[0].locations[0].physicalLocation.artifactLocation;
+    expect(artifact).toEqual({
+      uri: "docs/my%20arch.dsl",
+      uriBaseId: "SRCROOT",
+    });
+  });
+
+  it("emits a file: URL (not a raw path) for a source outside the repo", () => {
+    const outside = path.resolve("/definitely-outside/arch.dsl");
+    const log = modelSarifAdapter(
+      envelopeWith([{ kind: "self-relation", element: "svc_a" }], outside),
+    );
+    const artifact =
+      log.runs[0].results[0].locations[0].physicalLocation.artifactLocation;
+    expect(artifact).toEqual({ uri: pathToFileURL(outside).href });
   });
 });

@@ -26,11 +26,11 @@ jobs:
   architecture:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
 
       # aact выходит с кодом 1 при нарушениях — continue-on-error не даёт
       # job упасть до того, как SARIF зальётся. @3 — стабильная мажорная
@@ -50,8 +50,10 @@ jobs:
 - **`permissions: security-events: write`** — обязательно, иначе `upload-sarif`
   получит 403.
 - **`aact check --sarif > aact.sarif`** — `--sarif` пишет SARIF v2.1.0 в stdout,
-  перенаправляем в файл. Человеческий вывод при этом уходит в stderr и файл не
-  пачкает.
+  перенаправляем в файл. Текстового вывода в этом режиме нет: stdout содержит
+  только SARIF, stderr пуст. Ошибка инструмента (код `2`: источник не найден,
+  конфиг невалиден) тоже приходит внутри SARIF — в
+  `invocations[].toolExecutionNotifications`.
 - **`continue-on-error: true`** — `aact check` возвращает `1`, когда есть
   нарушения (см. контракт exit-кодов ниже). Без этого флага job упал бы на шаге
   линта и SARIF не успел бы залиться.

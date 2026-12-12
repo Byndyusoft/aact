@@ -1,19 +1,35 @@
 import consola from "consola";
 
 import type { FormatSyntax } from "../formats/types";
-import type { Element, Model } from "../model";
+import type {
+  Boundary,
+  Element,
+  Model,
+  Relation,
+  SourceLocation,
+} from "../model";
 import { allElements, getElement, isDatabaseElement, targetOf } from "../model";
+import type { PlannedRelations } from "./lib/boundaryUtils";
 import {
-  buildElementBoundaryMap,
+  buildElementContextMap,
+  createPlannedRelations,
   resolveRedirectTarget,
 } from "./lib/boundaryUtils";
+import { hasAnyTag, hasTag, isOwnSoftware } from "./lib/elementRoles";
+import { insertLinesAfter, replaceRelation } from "./lib/fixText";
 import {
+  DEFAULT_RELAY_NAME_PATTERNS,
   DEFAULT_REPO_NAME_PATTERNS,
   matchesAnyName,
 } from "./lib/namingPatterns";
 import type { NamingConvention } from "./lib/namingUtils";
-import { detectNamingConvention, joinName } from "./lib/namingUtils";
+import {
+  detectNamingConvention,
+  joinName,
+  splitScopedName,
+} from "./lib/namingUtils";
 import type {
+  FixContext,
   FixResult,
   RelatedLocation,
   RuleDefinition,
@@ -22,7 +38,11 @@ import type {
 } from "./types";
 
 export interface CrudOptions {
-  /** Tags маркирующие repo/relay контейнеры. Default ["repo", "relay"]. */
+  /**
+   * Tags маркирующие repo/relay контейнеры (matched case-insensitively).
+   * Default ["repo", "relay"]. With `relay` among them, containers named
+   * `*_relay` / `*-relay` / `*Relay` count as relays too.
+   */
   readonly repoTags?: readonly string[];
   /**
    * Picomatch globs (case-insensitive). Container counts as a repo
@@ -30,28 +50,81 @@ export interface CrudOptions {
    * Closes the legacy-archive use case where naming convention
    * (`*_repository`, `*Storage`) carries the intent that the project
    * never got around to expressing as explicit tags. Default covers
-   * `*_repo`, `*_repository`, `*_storage`, `*_dao`, `*_store` and
-   * PascalCase variants.
+   * `*_repo`, `*_repository`, `*_storage`, `*_dao`, `*_store` and their
+   * kebab-case and camelCase / PascalCase (`*Store`) variants.
    */
   readonly repoNamePatterns?: readonly string[];
 }
 
 const DEFAULT_REPO_TAGS: readonly string[] = ["repo", "relay"];
 
+/** Outbox relay: reads its DB and publishes to a queue/topic. */
+const RELAY_TAG = "relay";
+
+const isQueueElement = (element: Element | undefined): boolean =>
+  element?.kind === "ContainerQueue" || element?.kind === "ComponentQueue";
+
+/** A database of our own — not a Person's or an external system's store. */
+const isOwnDatabase = (element: Element | undefined): element is Element =>
+  isDatabaseElement(element) && isOwnSoftware(element);
+
+/** Relay identity, when the configured role tags include `relay`: the
+ *  `relay` tag or a `*_relay` / `*Relay` name. */
+const isRelay = (element: Element, options: CrudOptions | undefined): boolean =>
+  hasTag(options?.repoTags ?? DEFAULT_REPO_TAGS, RELAY_TAG) &&
+  (hasTag(element.tags, RELAY_TAG) ||
+    matchesAnyName(element.name, DEFAULT_RELAY_NAME_PATTERNS));
+
+/**
+ * Dependencies a repo must not have: anything but a database — except
+ * that a relay may publish to a queue (the transactional-outbox relay
+ * pattern: read the outbox table, push to the broker).
+ */
+const forbiddenRepoRelations = (
+  repo: Element,
+  model: Model,
+  options: CrudOptions | undefined,
+): readonly Relation[] => {
+  const relay = isRelay(repo, options);
+  return repo.relations.filter((r) => {
+    const target = targetOf(model, r);
+    if (isDatabaseElement(target)) return false;
+    return !(relay && isQueueElement(target));
+  });
+};
+
+/** Explicit repo/relay tag (case-insensitive). */
+const hasRepoTag = (
+  element: Element,
+  options: CrudOptions | undefined,
+): boolean => hasAnyTag(element.tags, options?.repoTags ?? DEFAULT_REPO_TAGS);
+
 /** Repo identity: explicit tag OR name-convention match. Used by both
  *  check (to decide whether direct-db access from `c` is allowed) and
  *  fix (to spot an existing repo by name when offering to rewire). */
-const isRepo = (
-  element: Element,
-  options: CrudOptions | undefined,
-): boolean => {
-  const tags = options?.repoTags ?? DEFAULT_REPO_TAGS;
-  if (tags.some((t) => element.tags.includes(t))) return true;
-  return matchesAnyName(
+const isRepo = (element: Element, options: CrudOptions | undefined): boolean =>
+  hasRepoTag(element, options) ||
+  isRelay(element, options) ||
+  matchesAnyName(
     element.name,
     options?.repoNamePatterns ?? DEFAULT_REPO_NAME_PATTERNS,
   );
-};
+
+/** Distinct values, first occurrence order. */
+const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
+
+/** Related locations: the declaration of each named element, labelled. */
+const declarationsOf = (
+  model: Model,
+  names: readonly string[],
+  label: string,
+): RelatedLocation[] =>
+  names.flatMap((name) => {
+    const location = getElement(model, name)?.sourceLocation;
+    return location
+      ? [{ sourceLocation: location, message: `${label}: ${name}` }]
+      : [];
+  });
 
 const stripDbWord = (name: string): string => {
   const lower = name.toLowerCase();
@@ -68,119 +141,258 @@ const stripDbWord = (name: string): string => {
   return name;
 };
 
+// Under Structurizr `!identifiers hierarchical` the DB is `shop.ordersDb`:
+// derive from the last segment and keep the scope prefix, so the new repo
+// is `shop.ordersRepo` (declared as `ordersRepo` next to the DB).
 const deriveRepoName = (
   dbName: string,
   convention: NamingConvention,
 ): string => {
-  const base = stripDbWord(dbName);
-  return joinName(base || dbName, "repo", convention);
+  const { scope, local } = splitScopedName(dbName);
+  const base = stripDbWord(local);
+  return scope + joinName(base || local, "repo", convention);
 };
 
 const deriveRepoLabel = (dbName: string): string => {
-  const base = stripDbWord(dbName);
-  const word = base || dbName;
+  const { local } = splitScopedName(dbName);
+  const base = stripDbWord(local);
+  const word = base || local;
   return (
     word.charAt(0).toUpperCase() + word.slice(1).replaceAll("_", " ") + " Repo"
   );
 };
 
+/**
+ * Edits that tag `element` in place, keeping the rest of its declaration
+ * (nested relationships, properties) intact. `undefined` when the format
+ * or the caller can't provide that.
+ */
+const tagInPlace = (
+  element: Element,
+  tag: string,
+  syntax: FormatSyntax,
+  readSource: FixContext["readSource"],
+): SourceEdit[] | undefined => {
+  const file = element.sourceLocation?.file;
+  const source = file === undefined ? undefined : readSource?.(file);
+  if (source === undefined || !syntax.addTags) return undefined;
+  return syntax
+    .addTags(element, [tag], source)
+    ?.map((e) => ({ kind: "replace", range: e.range, content: e.content }));
+};
+
+/** State one `crud` fix pass shares across its violations. */
+interface CrudFixRun {
+  readonly model: Model;
+  readonly syntax: FormatSyntax;
+  readonly options: CrudOptions | undefined;
+  readonly convention: NamingConvention;
+  readonly planned: PlannedRelations;
+  readonly removed: PlannedRelations;
+  readonly readSource: FixContext["readSource"];
+  readonly elementBoundaryMap: Map<string, Boundary>;
+  /** DB name → repo this run creates for it (declared by the first fix). */
+  readonly createdRepos: Map<string, string>;
+  /** DBs that get a new repo somewhere in this run. */
+  readonly pendingRepos: ReadonlySet<string>;
+  /** DB name → existing repos reaching it, tagged ones first. */
+  readonly reposByDb: ReadonlyMap<string, readonly Element[]>;
+}
+
+const isCrossBoundary = (
+  run: CrudFixRun,
+  accessor: Element,
+  db: Element,
+): boolean => {
+  const accessorBoundary = run.elementBoundaryMap.get(accessor.name);
+  const dbBoundary = run.elementBoundaryMap.get(db.name);
+  return (
+    accessorBoundary !== undefined &&
+    dbBoundary !== undefined &&
+    accessorBoundary !== dbBoundary
+  );
+};
+
+/**
+ * Existing repos per database: tagged repos first, then ones recognised
+ * by name. Never a relay — it only reads the outbox to publish events, it
+ * is not the API other services fetch and save through. Built once per
+ * fix run so looking a repo up is O(1) per accessor edge.
+ */
+const indexReposByDb = (
+  model: Model,
+  options: CrudOptions | undefined,
+): Map<string, Element[]> => {
+  const tagged = new Map<string, Element[]>();
+  const named = new Map<string, Element[]>();
+  for (const c of allElements(model)) {
+    if (!isOwnSoftware(c) || !isRepo(c, options) || isRelay(c, options))
+      continue;
+    const into = hasRepoTag(c, options) ? tagged : named;
+    for (const db of new Set(c.relations.map((r) => r.to))) {
+      const list = into.get(db) ?? [];
+      list.push(c);
+      into.set(db, list);
+    }
+  }
+  for (const [db, repos] of named) {
+    tagged.set(db, [...(tagged.get(db) ?? []), ...repos]);
+  }
+  return tagged;
+};
+
+/** An existing repo for `db` other than `accessor` itself. */
+const findExistingRepo = (
+  run: Pick<CrudFixRun, "reposByDb">,
+  accessor: Element,
+  db: Element,
+): Element | undefined =>
+  run.reposByDb.get(db.name)?.find((c) => c !== accessor);
+
+/**
+ * DBs that this run fronts with a new repo: a same-context accessor reaches
+ * one directly and no repo exists yet. Known up front so a cross-context
+ * accessor of the same DB can be routed to that context's API whichever
+ * violation comes first.
+ */
+const dbsGettingNewRepo = (
+  run: Omit<CrudFixRun, "pendingRepos">,
+  accessors: readonly Element[],
+): Set<string> => {
+  const out = new Set<string>();
+  const probe = { ...run, pendingRepos: out };
+  for (const accessor of accessors) {
+    for (const rel of accessor.relations) {
+      const db = targetOf(run.model, rel);
+      if (!isOwnDatabase(db)) continue;
+      if (!db.sourceLocation || !rel.sourceLocation) continue;
+      if (isCrossBoundary(probe, accessor, db)) continue;
+      if (findExistingRepo(probe, accessor, db)) continue;
+      if (deriveRepoName(db.name, run.convention) in run.model.elements)
+        continue;
+      out.add(db.name);
+    }
+  }
+  return out;
+};
+
 const fixNonRepoAccessesDb = (
   accessor: Element,
-  model: Model,
-  syntax: FormatSyntax,
-  options: CrudOptions | undefined,
-  convention: NamingConvention,
+  run: CrudFixRun,
 ): FixResult | undefined => {
+  const { model, syntax, options, readSource } = run;
   const ownerTags = options?.repoTags ?? DEFAULT_REPO_TAGS;
+  const isOwner = (e: Element): boolean => isRepo(e, options);
   const dbRels = accessor.relations.filter((r) =>
-    isDatabaseElement(targetOf(model, r)),
+    isOwnDatabase(targetOf(model, r)),
   );
-  const elementBoundaryMap = buildElementBoundaryMap(model);
   // What each rewired DB edge now goes through — for the fix description,
   // which has to name the real target (a repo, or another context's API).
   const routes: string[] = [];
+
+  const reroute = (
+    rel: Relation & { readonly sourceLocation: SourceLocation },
+    to: string,
+  ): SourceEdit =>
+    // The DB protocol (SQL, PostgreSQL…) described the old edge; the new
+    // one is a call to a repo or a service, so it is dropped.
+    replaceRelation(
+      rel,
+      accessor.name,
+      accessor.name,
+      to,
+      { description: rel.description, tags: rel.tags },
+      syntax,
+      readSource,
+    );
 
   const edits: SourceEdit[] = dbRels.flatMap((rel): SourceEdit[] => {
     const db = targetOf(model, rel);
     if (!db) return [];
     if (!rel.sourceLocation) return [];
+    const located = { ...rel, sourceLocation: rel.sourceLocation };
 
     // Find any existing repo for `db` — including one identified by
     // name convention (e.g. `user_repository` in a legacy archive
     // without explicit `repo` tags). Per Safin's feedback: prefer
     // re-using an existing container over creating a new one.
-    // Stryker disable next-line ConditionalExpression
-    const existingRepo = allElements(model).find(
-      (c) =>
-        c !== accessor &&
-        c.relations.some((r) => r.to === db.name) &&
-        isRepo(c, options),
-    );
+    const existingRepo = findExistingRepo(run, accessor, db);
 
     if (existingRepo) {
       const redirectTarget = resolveRedirectTarget(
         accessor,
         db,
         existingRepo,
-        ownerTags,
+        isOwner,
         model,
-        elementBoundaryMap,
+        run.elementBoundaryMap,
         "crud",
+        run.planned,
+        run.removed,
       );
       if (!redirectTarget) return [];
       // If the existing repo was identified by name convention only
       // (no explicit tag), the rewire alone isn't enough — re-running
       // `check` would still flag the same accessor because
-      // `existingRepo.tags` lacks the repo tag. Emit a redeclaration
-      // of the repo with the canonical tag attached so the rule
-      // converges in one --fix pass.
-      const repoNeedsTagging = !ownerTags.some((t) =>
-        existingRepo.tags.includes(t),
-      );
+      // `existingRepo.tags` lacks the repo tag. Add the canonical tag to
+      // the repo's declaration in place so the rule converges in one
+      // --fix pass. Regenerating the whole declaration instead would
+      // drop what the model doesn't carry (DSL nested relationships).
+      const repoNeedsTagging = !hasRepoTag(existingRepo, options);
       const canonicalRepoTag = ownerTags[0] ?? "repo";
-      const tagEdits: SourceEdit[] =
-        repoNeedsTagging && existingRepo.sourceLocation
-          ? [
-              {
-                kind: "replace",
-                range: existingRepo.sourceLocation,
-                content: syntax.containerDecl({
-                  ...existingRepo,
-                  tags: [...existingRepo.tags, canonicalRepoTag],
-                }),
-              },
-            ]
-          : [];
+      let tagEdits: SourceEdit[] = [];
+      if (repoNeedsTagging) {
+        const edits = tagInPlace(
+          existingRepo,
+          canonicalRepoTag,
+          syntax,
+          readSource,
+        );
+        if (!edits) {
+          consola.warn(
+            `fix crud: cannot tag "${existingRepo.name}" as ${canonicalRepoTag} in place — route ${accessor.name} through it manually`,
+          );
+          return [];
+        }
+        tagEdits = edits;
+      }
       routes.push(`${db.name} via ${redirectTarget.name}`);
-      return [
-        ...tagEdits,
-        {
-          kind: "replace",
-          range: rel.sourceLocation,
-          // The DB protocol (SQL, PostgreSQL…) described the old edge; the
-          // new one is a call to a repo or a service, so it is dropped.
-          content: syntax.relationDecl(accessor.name, redirectTarget.name, {
-            description: rel.description,
-            tags: rel.tags.length > 0 ? rel.tags.join("+") : undefined,
-          }),
-        },
-      ];
+      return [...tagEdits, reroute(located, redirectTarget.name)];
     }
 
-    const accessorBoundary = elementBoundaryMap.get(accessor.name);
-    const dbBoundary = elementBoundaryMap.get(db.name);
-    if (
-      accessorBoundary !== undefined &&
-      dbBoundary !== undefined &&
-      accessorBoundary !== dbBoundary
-    ) {
+    if (isCrossBoundary(run, accessor, db)) {
+      // No repo yet, but this run adds one inside the DB's context: the
+      // cross-context accessor then calls that context's API.
+      if (run.pendingRepos.has(db.name)) {
+        const redirectTarget = resolveRedirectTarget(
+          accessor,
+          db,
+          undefined,
+          isOwner,
+          model,
+          run.elementBoundaryMap,
+          "crud",
+          run.planned,
+          run.removed,
+        );
+        if (!redirectTarget) return [];
+        routes.push(`${db.name} via ${redirectTarget.name}`);
+        return [reroute(located, redirectTarget.name)];
+      }
       consola.warn(
         `fix crud: "${accessor.name}" accesses "${db.name}" cross-boundary with no existing repo — fix manually`,
       );
       return [];
     }
 
-    const repoName = deriveRepoName(db.name, convention);
+    // A repo another accessor's fix declares in this run: just use it.
+    const created = run.createdRepos.get(db.name);
+    if (created !== undefined) {
+      routes.push(`${db.name} via new repo ${created}`);
+      return [reroute(located, created)];
+    }
+
+    const repoName = deriveRepoName(db.name, run.convention);
     if (repoName in model.elements) {
       consola.warn(
         `fix crud: cannot create repo for "${db.name}" — "${repoName}" already exists`,
@@ -196,33 +408,28 @@ const fixNonRepoAccessesDb = (
       syntax.containerDecl({
         name: repoName,
         label: deriveRepoLabel(db.name),
-        kind: "Container",
+        // Same C4 level as the DB it fronts: a repo next to a ComponentDb
+        // is a Component.
+        kind: db.kind.startsWith("Component") ? "Component" : "Container",
         external: false,
         description: "",
         tags: [ownerTags[0] ?? "repo"],
         relations: [],
       }),
+      // The DB protocol moves to repo → db; the label keeps saying what
+      // the access was for.
       syntax.relationDecl(repoName, db.name, {
+        description: rel.description,
         technology: rel.technology,
       }),
-    ].join("\n");
+    ];
+    run.createdRepos.set(db.name, repoName);
     routes.push(`${db.name} via new repo ${repoName}`);
     return [
-      {
-        kind: "insert-after",
-        anchor: db.sourceLocation,
-        content: `\n${newDecls}`,
-      },
-      {
-        kind: "replace",
-        range: rel.sourceLocation,
-        // The DB protocol moves to repo → db above; accessor → repo is a
-        // service call whose protocol the model doesn't know yet.
-        content: syntax.relationDecl(accessor.name, repoName, {
-          description: rel.description,
-          tags: rel.tags.length > 0 ? rel.tags.join("+") : undefined,
-        }),
-      },
+      insertLinesAfter(db.sourceLocation, newDecls, readSource),
+      // accessor → repo is a service call whose protocol the model
+      // doesn't know yet.
+      reroute(located, repoName),
     ];
   });
 
@@ -230,28 +437,7 @@ const fixNonRepoAccessesDb = (
 
   return {
     ruleId: "crud",
-    description: `Route ${accessor.name} → ${routes.join(", ")}`,
-    edits,
-  };
-};
-
-const fixRepoWithNonDbDeps = (
-  repo: Element,
-  model: Model,
-): FixResult | undefined => {
-  const nonDbRels = repo.relations.filter(
-    (r) => !isDatabaseElement(targetOf(model, r)),
-  );
-  if (nonDbRels.length === 0) return undefined;
-
-  const edits: SourceEdit[] = nonDbRels.flatMap((rel): SourceEdit[] =>
-    rel.sourceLocation ? [{ kind: "remove", range: rel.sourceLocation }] : [],
-  );
-  if (edits.length === 0) return undefined;
-
-  return {
-    ruleId: "crud",
-    description: `Remove non-database dependencies from repo ${repo.name}`,
+    description: `Route ${accessor.name} → ${unique(routes).join(", ")}`,
     edits,
   };
 };
@@ -259,14 +445,19 @@ const fixRepoWithNonDbDeps = (
 /**
  * Database per CRUD-service: containers без repo-tag не должны напрямую
  * обращаться к databases. Доступ через repo/relay прокси. Repo-контейнеры
- * наоборот должны только базы трогать (no external deps).
+ * наоборот должны только базы трогать (no external deps). Only our own
+ * software and databases are checked: a Person or an external system
+ * reaching a database, or a service reading an external database, is not
+ * a CRUD-service question. A repo with non-database dependencies is
+ * reported without a fix — deleting the dependency would lose a fact
+ * about the architecture, and where it belongs is a design decision.
  */
 export const crudRule: RuleDefinition<CrudOptions> = {
   name: "crud",
   description:
     "Direct database access only through repo/relay containers; repos must access databases only",
   rationale:
-    "Mixing business logic with raw SQL or storage calls couples a domain service to its persistence schema and makes both harder to evolve. Funnelling data access through a dedicated repo/relay container standardises the API surface (one CRUD endpoint per data store), lets the DB owner optimise indexes and query patterns for a known shape, and lines up with the Single Responsibility and Common Closure principles — services hold logic, repos hold persistence.",
+    "Mixing business logic with raw SQL or storage calls couples a domain service to its persistence schema and makes both harder to evolve. Funnelling data access through a dedicated repo/relay container standardises the API surface (one CRUD endpoint per data store), lets the DB owner optimise indexes and query patterns for a known shape, and lines up with the Single Responsibility and Common Closure principles — services hold logic, repos hold persistence. A repo may front more than one store (a database and its cache); single ownership of each database is what dbPerService checks. Only our own services and databases are checked — a person or an external system reaching a database is outside this rule. A repo's non-database dependency is reported without an auto-fix: where it belongs is a design decision.",
   examples: [
     {
       label: "bad",
@@ -290,8 +481,9 @@ Rel(orders_repo, orders_db, "SQL")`,
     const violations: Violation[] = [];
 
     for (const element of allElements(model)) {
+      if (!isOwnSoftware(element)) continue;
       const dbRelations = element.relations.filter((r) =>
-        isDatabaseElement(targetOf(model, r)),
+        isOwnDatabase(targetOf(model, r)),
       );
       const isRepoContainer = isRepo(element, options);
 
@@ -300,20 +492,12 @@ Rel(orders_repo, orders_db, "SQL")`,
         // to the `Rel(...)` that broke the rule. Related anchors list
         // every DB this element directly touches.
         const firstEdge = dbRelations[0];
-        const related: RelatedLocation[] = [];
-        for (const r of dbRelations) {
-          const db = getElement(model, r.to);
-          if (db?.sourceLocation) {
-            related.push({
-              sourceLocation: db.sourceLocation,
-              message: `database: ${r.to}`,
-            });
-          }
-        }
+        const dbNames = unique(dbRelations.map((r) => r.to));
+        const related = declarationsOf(model, dbNames, "database");
         violations.push({
           target: element.name,
           targetKind: "element" as const,
-          message: `directly accesses database ${dbRelations.map((r) => r.to).join(", ")} — add a repo or relay`,
+          message: `directly accesses database ${dbNames.join(", ")} — add a repo or relay`,
           ...(firstEdge.sourceLocation
             ? { sourceLocation: firstEdge.sourceLocation }
             : {}),
@@ -321,22 +505,14 @@ Rel(orders_repo, orders_db, "SQL")`,
         });
       }
 
-      const nonDbRels = element.relations.filter(
-        (r) => !isDatabaseElement(targetOf(model, r)),
-      );
-      if (isRepoContainer && nonDbRels.length > 0) {
-        const nonDbTargets = nonDbRels.map((r) => r.to).join(", ");
+      const nonDbRels = isRepoContainer
+        ? forbiddenRepoRelations(element, model, options)
+        : [];
+      if (nonDbRels.length > 0) {
+        const nonDbNames = unique(nonDbRels.map((r) => r.to));
+        const nonDbTargets = nonDbNames.join(", ");
         const firstEdge = nonDbRels[0];
-        const related: RelatedLocation[] = [];
-        for (const r of nonDbRels) {
-          const target = getElement(model, r.to);
-          if (target?.sourceLocation) {
-            related.push({
-              sourceLocation: target.sourceLocation,
-              message: `non-db dependency: ${r.to}`,
-            });
-          }
-        }
+        const related = declarationsOf(model, nonDbNames, "non-db dependency");
         violations.push({
           target: element.name,
           targetKind: "element" as const,
@@ -355,18 +531,43 @@ Rel(orders_repo, orders_db, "SQL")`,
   fix(ctx) {
     const { model, violations, syntax, options } = ctx;
     const convention = detectNamingConvention(model);
-    const results: FixResult[] = [];
+    const removed = ctx.plannedRemovals ?? createPlannedRelations();
 
-    for (const violation of violations) {
-      const element = model.elements[violation.target];
-      if (!element) continue;
+    const elements = violations.flatMap((v) => {
+      const element = getElement(model, v.target);
+      return element ? [element] : [];
+    });
+    // A repo's non-database dependencies get no fix: removing them would
+    // drop architecture facts, and moving them is a design decision.
+    const accessors = elements.filter((e) => !isRepo(e, options));
 
-      const fix = isRepo(element, options)
-        ? fixRepoWithNonDbDeps(element, model)
-        : fixNonRepoAccessesDb(element, model, syntax, options, convention);
-      if (fix) results.push(fix);
+    const byElement = new Map<Element, FixResult>();
+
+    const base = {
+      model,
+      syntax,
+      options,
+      convention,
+      planned: ctx.plannedRelations ?? createPlannedRelations(),
+      removed,
+      readSource: ctx.readSource,
+      elementBoundaryMap: buildElementContextMap(model),
+      reposByDb: indexReposByDb(model, options),
+      createdRepos: new Map<string, string>(),
+    };
+    const run: CrudFixRun = {
+      ...base,
+      pendingRepos: dbsGettingNewRepo(base, accessors),
+    };
+    for (const accessor of accessors) {
+      const fix = fixNonRepoAccessesDb(accessor, run);
+      if (fix) byElement.set(accessor, fix);
     }
 
-    return results;
+    // Report in violation order, whatever order they were computed in.
+    return elements.flatMap((e) => {
+      const fix = byElement.get(e);
+      return fix ? [fix] : [];
+    });
   },
 };

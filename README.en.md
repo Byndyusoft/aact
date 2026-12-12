@@ -32,14 +32,16 @@ aact can be used two ways: as a **CLI** (`npx aact check`, auto-fix, artefact ge
 In an empty directory:
 
 ```bash
-# Creates aact.config.ts and a starter architecture.puml with one
-# deliberate violation so there's something to fix
+# Creates aact.config.ts and a starter architecture.puml with a
+# deliberate direct database access so there's something to fix
 npx aact init
 
-# Shows one CRUD-rule violation (orders → orders_db directly)
+# Shows two violations caused by one relation, orders → orders_db:
+# crud (database access bypasses the repository) and dbPerService (two owners)
 npx aact check
 
-# Apply auto-fix: insert orders_repo as an intermediary to the DB
+# Apply auto-fix: route orders → orders_db through the existing
+# orders_repo — one edit resolves both violations
 npx aact check --fix
 
 # Clean again
@@ -51,15 +53,19 @@ After that, edit `architecture.puml` to describe your own system — the syntax 
 ### Other commands
 
 ```bash
-npx aact check --dry-run             # preview auto-fix without writing
-npx aact model                       # inspect the normalized C4 model
-npx aact analyze                     # coupling / cohesion metrics
-npx aact view                        # local live workbench in the browser
-npx aact generate --format plantuml  # generate .puml from the source
-npx aact generate --format model-json
-npx aact generate --format kubernetes
-npx aact generate --format compose
+npx aact check --dry-run               # preview auto-fix without writing
+npx aact model                         # inspect the normalized C4 model
+npx aact analyze                       # coupling / cohesion metrics
+npx aact view                          # local workbench in the browser (needs @aact/view)
+npx aact generate --format plantuml    # .puml from the source, to stdout
+npx aact generate --format model-json  # JSON model, to stdout
+npx aact generate --format kubernetes  # manifests into ./k8s/ (or --output <dir>)
+npx aact generate --format compose     # docker-compose file, to stdout
 ```
+
+`aact view` ships as a separate package: install it next to aact
+(`npm i -D aact @aact/view`) or run it once with
+`npx -p aact -p @aact/view aact view`.
 
 `--fix` writes edits back to `source.path`. v3 no longer has a separate `source.writePath`.
 
@@ -68,7 +74,7 @@ npx aact generate --format compose
 Two files side by side:
 
 - **`aact.config.ts`** — source settings and the set of enabled rules. Uses `import type { AactConfig }` — no runtime package resolution, so `npx aact check` works without `npm install aact`.
-- **`architecture.puml`** — a starter C4 diagram with one service, one DB, and a deliberate CRUD-rule violation. Replace with your own.
+- **`architecture.puml`** — a starter C4 diagram with one service, one repository, one DB, and a deliberate direct database access. Replace with your own.
 
 ```ts
 // aact.config.ts (excerpt)
@@ -86,7 +92,7 @@ const config: AactConfig = {
     crud: true,
     dbPerService: true,
     cohesion: true,
-    stableDependencies: true,
+    stableDependencies: false,
     commonReuse: true,
   },
 };
@@ -106,6 +112,7 @@ npx aact skill install --cursor     # Cursor (same shared path)
 npx aact skill install --copilot    # GitHub Copilot (same shared path)
 npx aact skill install --cline      # Cline
 npx aact skill install --all        # all clients at once
+npx aact skill install --ref <tag>  # pin the skill version (branch or tag)
 
 # Machine-readable commands (every command supports --json)
 npx aact model --json    # parsed C4 model + diagnostics
@@ -113,6 +120,11 @@ npx aact check --json    # violations + suggestedFixes + rule catalogue
 npx aact check --sarif   # SARIF v2.1.0 for GitHub Code Scanning
 npx aact analyze --json  # cohesion / coupling metrics
 ```
+
+The skill is not bundled in the npm package: `skill install` clones it with
+`git` from [ChS23/aact-architect-skill](https://github.com/ChS23/aact-architect-skill)
+(branch `main`), so it needs `git` and network access. `--ref` pins a branch or
+tag, and `--repo` points at another repository, such as your fork.
 
 Exit codes: `0` clean, `1` violations, `2` tool error. The envelope shape is stable from `schemaVersion: 1` — see [AGENTS.md](AGENTS.md) for the full agent-facing contract.
 
@@ -125,11 +137,11 @@ import {
   acyclicRule,
   crudRule,
   analyzeArchitecture,
-  validateModel,
 } from "aact";
 
-// Load via format — returns Model + diagnostic issues
-const { model, issues } = await plantumlFormat.load("architecture.puml");
+// Load via format — returns Model + diagnostic issues.
+// `load` is optional on Format, hence `!` (or narrow with `canLoad(format)`)
+const { model, issues } = await plantumlFormat.load!("architecture.puml");
 for (const issue of issues) console.warn(`model:`, issue);
 
 // Run rules — uniform signature (model, options?) => Violation[]
@@ -152,11 +164,11 @@ Full API surface: [`Model`](./src/model/types.ts), [`Format`](./src/formats/type
 
 ## Examples
 
-Runnable out of the box (clone the repo, `cd examples/<name>`, `npx aact check`):
+Runnable in a clone of the repository: `pnpm install`, then `cd examples/<name>` and `npx aact check`. The example configs and rules import from `../../src` so they run against the repository sources; in your own project, install `aact` and write `import { defineConfig } from "aact"` instead.
 
-- [`examples/ecommerce-structurizr/`](examples/ecommerce-structurizr/) — Structurizr source with `workspace.json` + `workspace.dsl`, full rule cycle and auto-fix.
+- [`examples/ecommerce-structurizr/`](examples/ecommerce-structurizr/) — Structurizr source with `workspace.json` + `workspace.dsl`: an architecture that passes the enabled rules with no violations (a reference clean run).
 - [`examples/custom-rules/`](examples/custom-rules/) — PlantUML source + two project rules (`bcIsolation`, `requireOwnerTag`) via `defineConfig` / `defineRule` — how to write and wire your own rules.
-- [`examples/violations-demo/`](examples/violations-demo/) — a small set of deliberate violations across every rule, useful to see the output and the fixes `--fix` proposes.
+- [`examples/violations-demo/`](examples/violations-demo/) — a small set of deliberate violations (`acl`, `crud`, `dbPerService`), useful to see the output and the fixes `--fix` proposes.
 
 Integration test scenarios (for package developers, run via `vitest`):
 

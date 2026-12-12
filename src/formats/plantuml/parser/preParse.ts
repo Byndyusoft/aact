@@ -82,6 +82,10 @@ export interface PreParseIssue {
   readonly kind: "info";
   readonly message: string;
   readonly range: SourceLocation;
+  /** `preprocessor`: a body the linter does not expand (`!procedure`,
+   *  `!if` branch, loop). `load()` folds these per included file so a
+   *  vendored stdlib does not flood the output. */
+  readonly category?: "preprocessor";
 }
 
 /**
@@ -116,12 +120,48 @@ export interface PreParseResult {
   readonly attachedProperties: AttachedPropertiesByLine;
   /** Literal `!$var=...` / `!define NAME ...` constants for C4 arg values. */
   readonly simpleConstants: SimpleConstants;
+  /** Problems that make the source unparseable as written (an
+   *  unterminated `/'` comment, boundaries nested too deeply). */
+  readonly errors: readonly PreParseError[];
 }
+
+export interface PreParseError {
+  readonly message: string;
+  readonly line: number;
+  readonly column: number;
+}
+
+/** Deepest `{ … }` nesting accepted. Real C4 models nest a handful of
+ *  levels; beyond this the recursive parser would overflow the stack. */
+export const MAX_BRACE_DEPTH = 200;
+
+/** Position of the first `{` deeper than `MAX_BRACE_DEPTH`. */
+const tooDeepBrace = (text: string): number | undefined => {
+  let depth = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'") {
+      i = skipQuoted(text, i);
+      continue;
+    }
+    if (ch === "{" && ++depth > MAX_BRACE_DEPTH) return i;
+    if (ch === "}") depth = Math.max(0, depth - 1);
+    i++;
+  }
+  return undefined;
+};
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
 /** Replace every char of `s` with a space, preserving `\n` and `\r`. */
 const blank = (s: string): string => s.replaceAll(/[^\r\n]/g, " ");
+
+/** A line from `split("\n")` without the `\r` a CRLF file leaves on it.
+ *  Line regexes test this; blanking still works on the raw line so
+ *  offsets keep matching the file. */
+const bare = (line: string): string =>
+  line.endsWith("\r") ? line.slice(0, -1) : line;
 
 /**
  * Compute 1-based `{line, col, offset}` for a 0-based offset inside
@@ -158,6 +198,221 @@ const rangeOf = (
   end: positionAt(source, end),
 });
 
+// ── Quote / comment aware scanning ──────────────────────────────────
+
+/** Closing `'` of a single-quoted argument opened at `index`, or -1.
+ *  Mirrors the lexer's `SingleStringLiteral`: the `'` must follow `(`,
+ *  `,` or `=`, close on the same line, and be followed by `,` or `)`.
+ *  Anything else is a `'` line comment (`Rel(a, b, ' it's async`). */
+export const singleQuotedArgEnd = (text: string, index: number): number => {
+  let k = index - 1;
+  while (k >= 0 && /[ \t\r\n]/u.test(text[k])) k--;
+  if (k < 0 || !"(,=".includes(text[k])) return -1;
+  for (let j = index + 1; j < text.length; j++) {
+    const ch = text[j];
+    switch (ch) {
+      case "\\": {
+        j++;
+        break;
+      }
+      case "\n":
+      case "\r": {
+        return -1;
+      }
+      case "'": {
+        let n = j + 1;
+        while (n < text.length && /\s/u.test(text[n])) n++;
+        return n < text.length && ",)".includes(text[n]) ? j : -1;
+      }
+      // No default
+    }
+  }
+  return -1;
+};
+
+/**
+ * Index right after the string or comment starting at `index`
+ * (`"…"`, a single-quoted argument, or a `'` comment running to the
+ * end of the line). A `"` that never closes is a plain character.
+ */
+const skipQuoted = (text: string, index: number): number => {
+  if (text[index] === '"') {
+    for (let j = index + 1; j < text.length; j++) {
+      if (text[j] === "\\") j++;
+      else if (text[j] === '"') return j + 1;
+    }
+    return index + 1;
+  }
+  const end = singleQuotedArgEnd(text, index);
+  if (end !== -1) return end + 1;
+  const eol = text.indexOf("\n", index);
+  return eol === -1 ? text.length : eol;
+};
+
+/** Index of the `close` char balancing the `open` char at `from`,
+ *  skipping strings and comments; -1 when it never balances. */
+const findBalanced = (
+  text: string,
+  from: number,
+  open: string,
+  close: string,
+): number => {
+  let depth = 0;
+  let i = from;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'") {
+      i = skipQuoted(text, i);
+      continue;
+    }
+    if (ch === open) depth++;
+    else if (ch === close) {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return -1;
+};
+
+/** Blank `[start, end)` of `text`, keeping line breaks. */
+const blankSpan = (text: string, start: number, end: number): string =>
+  text.slice(0, start) + blank(text.slice(start, end)) + text.slice(end);
+
+/**
+ * Paren depth carried from line to line, so line-oriented passes can
+ * tell a statement start from a continuation line of a macro call
+ * that spans several lines (`Rel(\n  actor, api, "Uses")`).
+ */
+class StatementTracker {
+  private depth = 0;
+  private inString = false;
+  private previous = "";
+
+  /** True when the next line starts a new statement. */
+  get atStatementStart(): boolean {
+    return this.depth === 0 && !this.inString;
+  }
+
+  reset(): void {
+    this.depth = 0;
+    this.inString = false;
+  }
+
+  private track(ch: string): void {
+    switch (ch) {
+      case '"': {
+        this.inString = true;
+        break;
+      }
+      case "(": {
+        this.depth++;
+        break;
+      }
+      case ")": {
+        this.depth = Math.max(0, this.depth - 1);
+        break;
+      }
+      default:
+    }
+  }
+
+  feed(line: string): void {
+    let k = 0;
+    while (k < line.length) {
+      const ch = line[k];
+      if (this.inString) {
+        if (ch === "\\") k++;
+        else if (ch === '"') this.inString = false;
+        k++;
+        continue;
+      }
+      if (ch === "'") {
+        const end = singleQuotedArgEnd(
+          this.previous + line,
+          this.previous.length + k,
+        );
+        if (end === -1) break;
+        k = end - this.previous.length + 1;
+        this.previous = "'";
+        continue;
+      }
+      this.track(ch);
+      if (!/\s/u.test(ch)) this.previous = ch;
+      k++;
+    }
+  }
+}
+
+// ── Pass 0: block comments ──────────────────────────────────────────
+
+/**
+ * Blank every `/' … '/` block comment, the delimiters included. Runs
+ * before every line-oriented pass: a closer `'/` on its own line
+ * would otherwise read as a `'` line comment, and directives inside
+ * the comment (`!include`, `AddProperty(…)`) would still be acted on.
+ * Strings and whole-line `'` comments are skipped, so `"/'"` and
+ * `' see /' below` open nothing. An unterminated comment runs to the
+ * end of the text.
+ */
+export const stripBlockComments = (text: string): string =>
+  scanBlockComments(text).text;
+
+/** Offset of a `/'` that never closes, when there is one. */
+export const unterminatedBlockComment = (text: string): number | undefined =>
+  scanBlockComments(text).unterminatedAt;
+
+const scanBlockComments = (
+  text: string,
+): { text: string; unterminatedAt?: number } => {
+  if (!text.includes("/'")) return { text };
+  let unterminatedAt: number | undefined;
+  const chunks: string[] = [];
+  let copied = 0;
+  let lineStart = true;
+  // On a `!` directive line `'` delimits a string too (`!$x = '//' +
+  // $y`), and strings take no backslash escapes (`"\"` is a backslash).
+  let directive = false;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\n") {
+      lineStart = true;
+      directive = false;
+      i++;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "'") {
+      const close = text.indexOf("'/", i + 2);
+      if (close === -1) unterminatedAt = i;
+      const end = close === -1 ? text.length : close + 2;
+      chunks.push(text.slice(copied, i), blank(text.slice(i, end)));
+      copied = end;
+      i = end;
+      lineStart = false;
+      continue;
+    }
+    if (lineStart && ch === "!") directive = true;
+    if ((ch === "'" && (lineStart || directive)) || (ch === '"' && directive)) {
+      const eol = text.indexOf("\n", i);
+      const lineEnd = eol === -1 ? text.length : eol;
+      const close = directive ? text.indexOf(ch, i + 1) : -1;
+      i = close !== -1 && close < lineEnd ? close + 1 : lineEnd;
+      lineStart = false;
+      continue;
+    }
+    if (ch === '"') {
+      i = skipQuoted(text, i);
+      lineStart = false;
+      continue;
+    }
+    if (ch !== " " && ch !== "\t" && ch !== "\r") lineStart = false;
+    i++;
+  }
+  chunks.push(text.slice(copied));
+  return { text: chunks.join(""), unterminatedAt };
+};
+
 // ── Pass 1: preprocessor directives ─────────────────────────────────
 
 /**
@@ -169,6 +424,145 @@ const rangeOf = (
  */
 export const stripPreprocessor = (text: string): string =>
   text.replaceAll(/^[ \t]*!.*$/gm, (line) => blank(line));
+
+/** `!procedure` / `!function` (optionally `!unquoted` / `!final`) and
+ *  `!definelong` open a body that only runs when called. */
+const DEFINITION_OPEN_RE =
+  /^[ \t]*!(?:(?:unquoted|final)[ \t]+)*(procedure|function)\b|^[ \t]*!(definelong)\b/;
+const definitionCloseRe = (kind: string): RegExp =>
+  new RegExp(String.raw`^[ \t]*!end[ \t]*${kind}\b`);
+/** `!while … !endwhile` / `!foreach … !endfor` repeat their body with
+ *  values the linter cannot compute. */
+const LOOP_OPEN_RE = /^[ \t]*!(while|foreach)\b/;
+const LOOP_CLOSERS: Readonly<Record<string, RegExp>> = {
+  while: /^[ \t]*!endwhile\b/,
+  foreach: /^[ \t]*!endfor\b/,
+};
+/** Line of the `!endwhile` / `!endfor` closing the loop opened on
+ *  `lines[from]` (nested loops of the same kind skipped); `from` when
+ *  it never closes. */
+const loopEnd = (
+  lines: readonly string[],
+  from: number,
+  kind: string,
+): number => {
+  const closer = LOOP_CLOSERS[kind];
+  let nested = 0;
+  for (let end = from + 1; end < lines.length; end++) {
+    const current = bare(lines[end]);
+    if (LOOP_OPEN_RE.exec(current)?.[1] === kind) nested++;
+    else if (closer.test(current) && nested-- === 0) return end;
+  }
+  return from;
+};
+
+const IF_OPEN_RE = /^[ \t]*!(?:if|ifdef|ifndef)\b/;
+const ELSE_RE = /^[ \t]*!(?:else|elseif)\b/;
+const ENDIF_RE = /^[ \t]*!endif\b/;
+
+interface IfFrame {
+  /** True once an `!else` / `!elseif` of this block was reached. */
+  skipping: boolean;
+}
+
+/**
+ * Blank preprocessor bodies the linter cannot expand, emitting an
+ * info issue for each:
+ *
+ *   - `!procedure` / `!function` / `!definelong` bodies up to their
+ *     `!end…` closer — left in place, the body's macros (`Container(
+ *     $alias, …)`) leak out as top-level statements with phantom
+ *     `$alias` elements. A one-line `!function f() !return x` has no
+ *     body.
+ *   - every `!else` / `!elseif` branch of an `!if` / `!ifdef` /
+ *     `!ifndef` block — conditions are not evaluated, so only the
+ *     first branch is kept (keeping all of them declared both
+ *     alternatives).
+ *
+ * The directive lines themselves are left for `stripPreprocessor`.
+ */
+export const stripPreprocessorBlocks = (
+  text: string,
+  file: string,
+): { text: string; issues: PreParseIssue[] } => {
+  const lines = text.split("\n");
+  const issues: PreParseIssue[] = [];
+  const ifStack: IfFrame[] = [];
+  const lineStarts: number[] = [];
+  let at = 0;
+  for (const line of lines) {
+    lineStarts.push(at);
+    at += line.length + 1;
+  }
+  const issueAt = (from: number, to: number, message: string): void => {
+    issues.push({
+      kind: "info",
+      category: "preprocessor",
+      message,
+      range: rangeOf(
+        text,
+        lineStarts[from],
+        lineStarts[to] + lines[to].length,
+        file,
+      ),
+    });
+  };
+
+  let i = -1;
+  while (++i < lines.length) {
+    const line = bare(lines[i]);
+    const definition = DEFINITION_OPEN_RE.exec(line);
+    if (definition && !/!return\b/.test(line)) {
+      const kind = definition[1] ?? definition[2];
+      const closer = definitionCloseRe(kind);
+      let end = i + 1;
+      while (end < lines.length && !closer.test(bare(lines[end]))) end++;
+      if (end === lines.length) end = i;
+      for (let j = i + 1; j < end; j++) lines[j] = blank(lines[j]);
+      issueAt(
+        i,
+        end,
+        `\`!${kind}\` body was not expanded — macros declared inside it are not part of the model.`,
+      );
+      i = end;
+      continue;
+    }
+    const loop = LOOP_OPEN_RE.exec(line);
+    if (loop && !ifStack.some((f) => f.skipping)) {
+      const end = loopEnd(lines, i, loop[1]);
+      for (let j = i + 1; j < end; j++) lines[j] = blank(lines[j]);
+      issueAt(
+        i,
+        end,
+        `\`!${loop[1]}\` loop body was not expanded — macros declared inside it are not part of the model.`,
+      );
+      i = end;
+      continue;
+    }
+    if (IF_OPEN_RE.test(line)) {
+      ifStack.push({ skipping: false });
+      continue;
+    }
+    const frame = ifStack.at(-1);
+    if (frame && ELSE_RE.test(line)) {
+      if (!ifStack.some((f) => f.skipping)) {
+        issueAt(
+          i,
+          i,
+          "`!if` conditions are not evaluated — only the first branch is linted; `!else` / `!elseif` branches were ignored.",
+        );
+      }
+      frame.skipping = true;
+      continue;
+    }
+    if (frame && ENDIF_RE.test(line)) {
+      ifStack.pop();
+      continue;
+    }
+    if (ifStack.some((f) => f.skipping)) lines[i] = blank(lines[i]);
+  }
+  return { text: lines.join("\n"), issues };
+};
 
 const INCLUDE_DIRECTIVES = ["!include_once", "!include_many", "!include"];
 
@@ -243,19 +637,26 @@ const isSimpleIdentifier = (value: string): boolean => {
   return true;
 };
 
+/** `!$name = value` / `!$name ?= value` (assign unless already set). */
 const parseSimpleVariableConstant = (
   line: string,
-): readonly [string, string] | undefined => {
+): { name: string; value: string; ifUnset: boolean } | undefined => {
   const trimmed = line.trim();
   if (!trimmed.startsWith("!$")) return undefined;
   const equals = trimmed.indexOf("=", 2);
   if (equals === -1) return undefined;
 
-  const rawName = trimmed.slice(2, equals).trimEnd();
+  let rawName = trimmed.slice(2, equals).trimEnd();
+  const ifUnset = rawName.endsWith("?");
+  if (ifUnset) rawName = rawName.slice(0, -1).trimEnd();
   if (rawName.trimStart() !== rawName || !isSimpleIdentifier(rawName)) {
     return undefined;
   }
-  return [`$${rawName}`, trimmed.slice(equals + 1).trim()];
+  return {
+    name: `$${rawName}`,
+    value: trimmed.slice(equals + 1).trim(),
+    ifUnset,
+  };
 };
 
 const firstWhitespaceIndex = (value: string): number => {
@@ -285,32 +686,42 @@ const parseSimpleDefineConstant = (
   return [name, value];
 };
 
-const unquoteConstantValue = (raw: string): string => {
+/**
+ * The value of a constant whose right-hand side is a literal — a
+ * quoted string, a number, or (for `!define`) one bare word. Anything
+ * else (`$i + 1`, `%getenv("X")`, a call) is computed by PlantUML at
+ * render time; substituting its source text would put expressions
+ * into the model.
+ */
+const literalConstantValue = (
+  raw: string,
+  allowBareWord: boolean,
+): string | undefined => {
   const value = raw.trim();
-  if (
-    (value.startsWith('"') && value.endsWith('"')) ||
-    (value.startsWith("'") && value.endsWith("'"))
-  ) {
-    return value.slice(1, -1);
-  }
-  return value;
+  const quoted = /^"((?:[^"\\]|\\.)*)"$|^'((?:[^'\\]|\\.)*)'$/u.exec(value);
+  if (quoted) return quoted[1] ?? quoted[2];
+  if (/^-?\d+(?:\.\d+)?$/u.test(value)) return value;
+  if (allowBareWord && /^[\w.\-/]+$/u.test(value)) return value;
+  return undefined;
 };
 
 export const extractSimpleConstants = (text: string): SimpleConstants => {
   const constants = new Map<string, string>();
   for (const line of text.split(/\r?\n/u)) {
-    const variableConstant = parseSimpleVariableConstant(line);
-    if (variableConstant) {
-      constants.set(
-        variableConstant[0],
-        unquoteConstantValue(variableConstant[1]),
-      );
+    const variable = parseSimpleVariableConstant(line);
+    if (variable) {
+      const value = literalConstantValue(variable.value, false);
+      if (variable.ifUnset && constants.has(variable.name)) continue;
+      if (value === undefined) constants.delete(variable.name);
+      else constants.set(variable.name, value);
       continue;
     }
 
     const defineConstant = parseSimpleDefineConstant(line);
     if (!defineConstant) continue;
-    constants.set(defineConstant[0], unquoteConstantValue(defineConstant[1]));
+    const value = literalConstantValue(defineConstant[1], true);
+    if (value === undefined) constants.delete(defineConstant[0]);
+    else constants.set(defineConstant[0], value);
   }
   return constants;
 };
@@ -334,6 +745,7 @@ const PLANTUML_NATIVE_LEADERS = [
   "caption",
   "header",
   "footer",
+  String.raw`(?:left|right|center)[ \t]+(?:header|footer)`,
   "hide",
   "show",
   "scale",
@@ -356,21 +768,311 @@ const PLANTUML_NATIVE_LEADERS = [
   "state",
   "object",
   "database",
+  // Diagram-wide directives
+  "sprite",
+  "skin",
+  "set",
+  "allowmixing",
+  "allow_mixing",
+  "newpage",
+  "remove",
+  "mainframe",
+  "url",
+  String.raw`(?:left[ \t]+to[ \t]+right|top[ \t]+to[ \t]+bottom)[ \t]+direction`,
+  // Sequence-diagram flow (C4_Sequence.puml diagrams)
+  "activate",
+  "deactivate",
+  "destroy",
+  "autonumber",
+  "return",
+  String.raw`ref[ \t]+over`,
+  "alt",
+  "else",
+  "opt",
+  "loop",
+  "par",
+  "break",
+  "critical",
+  "group",
+  "end",
+  "delay",
+  // A builtin called as a statement — `%version()` prints the version.
+  String.raw`%[A-Za-z_]\w*[ \t]*\(`,
+  // Sequence separators `...`, `|||`, `== Phase ==`
+  String.raw`(?:\.\.\.|\|\|\||==)`,
 ];
 
+/** Never followed by `(`: `Group(g)` / `Set(x)` are macro calls. */
 const PLANTUML_NATIVE_RE = new RegExp(
-  String.raw`^[ \t]*(?:${PLANTUML_NATIVE_LEADERS.join("|")})\b.*$`,
-  "gim",
+  String.raw`^[ \t]*(?:${PLANTUML_NATIVE_LEADERS.join("|")})(?:\b|(?<=\W))(?![ \t]*\().*$`,
+  "i",
 );
 
-export const stripPlantumlNative = (text: string): string => {
-  // First pass — single-line statements.
-  let out = text.replaceAll(PLANTUML_NATIVE_RE, (line) => blank(line));
-  // Second pass — `note ... end note` / `note ... endnote` blocks.
-  out = out.replaceAll(/note\b[\s\S]*?\bend\s*note\b/gi, (block) =>
-    blank(block),
-  );
+/** Lowercase PlantUML element declarations (`rectangle "x" as y`,
+ *  `queue q`). Case-sensitive and never followed by `(`, so the C4
+ *  macros `Component(…)` / `Node(…)` / `Person(…)` are not matched. */
+const PLANTUML_ELEMENTS = [
+  "rectangle",
+  "queue",
+  "node",
+  "cloud",
+  "frame",
+  "folder",
+  "card",
+  "artifact",
+  "storage",
+  "stack",
+  "file",
+  "hexagon",
+  "component",
+  "person",
+  "agent",
+  "boundary",
+  "control",
+  "entity",
+  "collections",
+  "label",
+  "circle",
+  "action",
+  "process",
+];
+const PLANTUML_ELEMENT_RE = new RegExp(
+  String.raw`^[ \t]*(?:${PLANTUML_ELEMENTS.join("|")})\b(?![ \t]*\()`,
+);
+
+/** A native arrow between two PlantUML elements: `a --> b : x`,
+ *  `a -[hidden]-> b`, `a .. b`. The text before the arrow must be one
+ *  operand — a word or a quoted name, no parens, quotes or commas — so
+ *  a C4 macro call (`Rel(a, b, "x-->y")`) never matches. Scanned by
+ *  hand: a regex with optional arrow heads around the operand
+ *  backtracks badly on a long line. */
+const ARROW_MARK_RE = /--|\.\.|->|<-|-\[|\]-/;
+const OPERAND_RE = /^(?:"[^"\r\n]*"|[^\s("',]+)$/;
+const isNativeArrow = (line: string): boolean => {
+  const mark = ARROW_MARK_RE.exec(line);
+  if (!mark) return false;
+  let start = mark.index;
+  while (start > 0 && "<*#+^}|-.".includes(line[start - 1])) start--;
+  return OPERAND_RE.test(line.slice(0, start).trim());
+};
+
+/** `<style>` … `</style>` CSS-like block (may sit on one line). */
+const STYLE_OPEN_RE = /^[ \t]*<style\b/i;
+const STYLE_CLOSE_RE = /<\/style>/i;
+
+/** A C4 macro call opening a line — a safety valve that resets the
+ *  statement tracker if an earlier unbalanced line left it inside a
+ *  call. */
+const C4_ELEMENT_NAME = String.raw`(?:Person|System|Container|Component)(?:Db|Queue)?(?:_Ext)?`;
+const C4_BOUNDARY_NAME = String.raw`(?:System_|Container_|Enterprise_)?Boundary`;
+const C4_RELATION_NAME = String.raw`(?:Bi)?Rel(?:Index)?(?:_\w*)?`;
+const C4_CALL_START_RE = new RegExp(
+  String.raw`^[ \t]*(?:${C4_ELEMENT_NAME}|${C4_BOUNDARY_NAME}|${C4_RELATION_NAME}|Lay_\w+)[ \t]*\(`,
+);
+
+/** `note` / `hnote` / `rnote` opener. A `:` on the line makes it a
+ *  one-liner (`note right of a : text`), and so does a quoted text
+ *  right after the keyword (`note "text" as N1`). Anything else opens
+ *  a multi-line block closed by `end note` / `endnote`. */
+const NOTE_OPEN_RE = /^[ \t]*[hr]?note\b/i;
+const NOTE_QUOTED_RE = /^[ \t]*[hr]?note[ \t]+"/i;
+const isInlineNote = (line: string): boolean =>
+  line.includes(":") || NOTE_QUOTED_RE.test(line);
+const NOTE_CLOSE_RE = /^[ \t]*end[ \t]*[hr]?note\b/i;
+
+/** Sequence `ref over a, b` without `:` opens a block up to `end ref`. */
+const REF_OPEN_RE = /^[ \t]*ref[ \t]+over\b[^:]*$/i;
+const REF_CLOSE_RE = /^[ \t]*end[ \t]*ref\b/i;
+
+/** `legend` is always a block (`legend right` … `endlegend`). */
+const LEGEND_OPEN_RE = /^[ \t]*legend\b/i;
+const LEGEND_CLOSE_RE = /^[ \t]*end[ \t]*legend\b/i;
+
+/** `title` / `header` / `footer` alone on their line open a block
+ *  closed by `end title` / `endheader` / … — with text after the
+ *  keyword they are one-liners. */
+const TEXT_BLOCK_OPEN_RE =
+  /^[ \t]*(?:(?:left|right|center)[ \t]+)?(title|header|footer|caption)[ \t]*$/i;
+const textBlockCloseRe = (keyword: string): RegExp =>
+  new RegExp(String.raw`^[ \t]*end[ \t]*${keyword}\b`, "i");
+
+/** PlantUML grouping blocks whose `{ … }` body may hold C4 macros:
+ *  the opener line and its matching `}` are blanked, the body is
+ *  parsed. Lowercase only — `Node(` / `Component(` are C4 macros. */
+const GROUPING_KEYWORDS = [
+  "together",
+  "package",
+  "namespace",
+  "rectangle",
+  "node",
+  "frame",
+  "folder",
+  "cloud",
+  "database",
+  "card",
+  "artifact",
+  "storage",
+  "queue",
+  "stack",
+  "file",
+  "hexagon",
+  "component",
+];
+const GROUPING_OPEN_RE = new RegExp(
+  String.raw`^[ \t]*(?:${GROUPING_KEYWORDS.join("|")})(?:[ \t][^\r\n]*)?\{[ \t]*\r?$`,
+);
+
+/** UML declarations whose `{ … }` body is member syntax, not C4. The
+ *  whole span from opener to matching `}` is blanked. */
+const UML_BODY_OPEN_RE =
+  /^[ \t]*(?:class|interface|abstract|enum|object|state|map|json|struct|entity)\b[^\r\n]*\{[ \t]*\r?$/i;
+
+const findCloser = (
+  lines: readonly string[],
+  from: number,
+  closer: RegExp,
+): number => {
+  for (let j = from; j < lines.length; j++) {
+    if (closer.test(bare(lines[j]))) return j;
+    if (/^[ \t]*@enduml\b/.test(lines[j])) return -1;
+  }
+  return -1;
+};
+
+/** Index of the line holding the `}` that balances the `{` opened on
+ *  `lines[from]`, or -1. Double-quoted strings are skipped. */
+const findBalancedBrace = (lines: readonly string[], from: number): number => {
+  let depth = 0;
+  for (let j = from; j < lines.length; j++) {
+    for (const ch of unquotedBraces(lines[j])) {
+      depth += ch.char === "{" ? 1 : -1;
+      if (depth === 0) return j;
+    }
+  }
+  return -1;
+};
+
+/** `{` / `}` outside double-quoted strings, with their line index. */
+const unquotedBraces = (line: string): { char: "{" | "}"; index: number }[] => {
+  const found: { char: "{" | "}"; index: number }[] = [];
+  let quoted = false;
+  for (let k = 0; k < line.length; k++) {
+    const ch = line[k];
+    if (quoted && ch === "\\") k++;
+    else if (ch === '"') quoted = !quoted;
+    else if (!quoted && (ch === "{" || ch === "}")) {
+      found.push({ char: ch, index: k });
+    }
+  }
+  return found;
+};
+
+/**
+ * `{` / `}` bookkeeping for grouping blocks on a kept line: every `{`
+ * pushes `false` (kept), every `}` pops; a popped `true` means the
+ * brace closes a blanked grouping opener and is blanked too.
+ */
+const blankGroupingClosers = (line: string, stack: boolean[]): string => {
+  let out = line;
+  for (const brace of unquotedBraces(line)) {
+    if (brace.char === "{") stack.push(false);
+    else if (stack.pop() === true) {
+      out = `${out.slice(0, brace.index)} ${out.slice(brace.index + 1)}`;
+    }
+  }
   return out;
+};
+
+/** Depth of `{` left open at the end of `line` (strings skipped). */
+const openBraceDepth = (line: string): number => {
+  let depth = 0;
+  for (const brace of unquotedBraces(line)) {
+    depth += brace.char === "{" ? 1 : -1;
+  }
+  return depth;
+};
+
+export const stripPlantumlNative = (text: string): string => {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  const braces: boolean[] = [];
+  const tracker = new StatementTracker();
+  let i = 0;
+  const blankThrough = (end: number): void => {
+    for (let j = i; j <= end; j++) out.push(blank(lines[j]));
+    i = end + 1;
+  };
+  while (i < lines.length) {
+    const raw = lines[i];
+    const line = bare(raw);
+
+    if (
+      /^[ \t]*@(?:start|end)uml\b/.test(line) ||
+      C4_CALL_START_RE.test(line)
+    ) {
+      tracker.reset();
+    }
+    // A continuation line of a macro call spanning several lines is an
+    // argument, whatever word it starts with (`  actor, api, "Uses")`).
+    if (!tracker.atStatementStart) {
+      tracker.feed(line);
+      out.push(raw);
+      i++;
+      continue;
+    }
+
+    if (NOTE_OPEN_RE.test(line) && !isInlineNote(line)) {
+      blankThrough(Math.max(i, findCloser(lines, i + 1, NOTE_CLOSE_RE)));
+      continue;
+    }
+    if (LEGEND_OPEN_RE.test(line)) {
+      blankThrough(Math.max(i, findCloser(lines, i + 1, LEGEND_CLOSE_RE)));
+      continue;
+    }
+    if (REF_OPEN_RE.test(line)) {
+      blankThrough(Math.max(i, findCloser(lines, i + 1, REF_CLOSE_RE)));
+      continue;
+    }
+    if (STYLE_OPEN_RE.test(line)) {
+      const end = STYLE_CLOSE_RE.test(line)
+        ? i
+        : findCloser(lines, i + 1, STYLE_CLOSE_RE);
+      blankThrough(Math.max(i, end));
+      continue;
+    }
+    const textBlock = TEXT_BLOCK_OPEN_RE.exec(line);
+    if (textBlock) {
+      const closer = textBlockCloseRe(textBlock[1]);
+      blankThrough(Math.max(i, findCloser(lines, i + 1, closer)));
+      continue;
+    }
+    if (UML_BODY_OPEN_RE.test(line)) {
+      blankThrough(Math.max(i, findBalancedBrace(lines, i)));
+      continue;
+    }
+    if (GROUPING_OPEN_RE.test(line)) {
+      braces.push(true);
+      out.push(blank(raw));
+      i++;
+      continue;
+    }
+    if (
+      PLANTUML_NATIVE_RE.test(line) ||
+      PLANTUML_ELEMENT_RE.test(line) ||
+      isNativeArrow(line)
+    ) {
+      // `skinparam rectangle {`, `sprite $x [8x4/16] {`: the body up to
+      // the balancing `}` is host syntax too.
+      const end = openBraceDepth(line) > 0 ? findBalancedBrace(lines, i) : i;
+      blankThrough(Math.max(i, end));
+      continue;
+    }
+    const kept = blankGroupingClosers(raw, braces);
+    tracker.feed(kept);
+    out.push(kept);
+    i++;
+  }
+  return out.join("\n");
 };
 
 // ── Pass 4: opaque C4 macros ────────────────────────────────────────
@@ -419,7 +1121,19 @@ const OPAQUE_MACRO_NAMES = [
   "UpdateContainerBoundaryStyle",
   "UpdateEnterpriseBoundaryStyle",
   "UpdateSystemBoundaryStyle",
+  "UpdateSkinparamsAndLegendEntry",
+  // C4_Sequence.puml / C4.puml presentation procedures
+  "SHOW_ELEMENT_DESCRIPTIONS",
+  "SHOW_FOOT_BOXES",
+  "SHOW_INDEX",
+  "Boundary_End",
+  "C4Version",
+  "C4VersionDetails",
+  // C4_Dynamic.puml index counter procedures — `setIndex(5)` /
+  // `increment()` as statements only move the auto-number counter.
   "increment",
+  "setIndex",
+  "SetIndex",
 ];
 
 const OPAQUE_MACRO_RE = new RegExp(
@@ -435,63 +1149,31 @@ const OPAQUE_MACRO_RE = new RegExp(
  * (paren-counter walks the buffer character by character).
  */
 export const stripOpaqueMacros = (text: string): string => {
-  const lines = text.split("\n");
-  const out: string[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    if (!OPAQUE_MACRO_RE.test(line)) {
-      out.push(line);
-      i++;
+  let out = text;
+  let lineStart = 0;
+  while (lineStart < text.length) {
+    const eol = text.indexOf("\n", lineStart);
+    const lineEnd = eol === -1 ? text.length : eol;
+    const line = text.slice(lineStart, lineEnd);
+    const match = OPAQUE_MACRO_RE.exec(line);
+    if (!match) {
+      lineStart = lineEnd + 1;
       continue;
     }
-    // Find the opening paren on this line and balance through the rest
-    // of the buffer.
-    const openIdx = line.indexOf("(");
-    if (openIdx === -1) {
-      out.push(line);
-      i++;
-      continue;
+    const open = lineStart + match[0].length - 1;
+    const close = findBalanced(text, open, "(", ")");
+    // Unbalanced — blank just the opening line so the rest of the file
+    // is not swallowed.
+    const end = close === -1 ? lineEnd : close + 1;
+    out = blankSpan(out, lineStart, end);
+    const next = text.indexOf("\n", end);
+    lineStart = close === -1 || next === -1 ? lineEnd + 1 : next + 1;
+    // Anything after `)` on the closing line may be another statement.
+    if (close !== -1 && next !== -1 && text.slice(end, next).trim() !== "") {
+      lineStart = end;
     }
-    let depth = 0;
-    let j = i;
-    let closed = false;
-    const blankedLines: string[] = [];
-    while (j < lines.length) {
-      const current = j === i ? line : lines[j];
-      let blanked = "";
-      for (let k = 0; k < current.length; k++) {
-        const ch = current[k];
-        const inPrefix = j === i && k < openIdx;
-        if (!inPrefix && ch === "(") depth++;
-        else if (!inPrefix && ch === ")") {
-          depth--;
-          if (depth === 0) {
-            // Blank the closing `)`, then copy the original trailing
-            // characters on the same line — anything after `)` may be
-            // a separate macro call we shouldn't touch.
-            blanked += ` ${current.slice(k + 1)}`;
-            closed = true;
-            break;
-          }
-        }
-        blanked += " ";
-      }
-      blankedLines.push(blanked);
-      j++;
-      if (closed) break;
-    }
-    if (!closed) {
-      // Unbalanced — fall back to per-line strip of just the opening
-      // line so we don't accidentally eat the rest of the file.
-      out.push(blank(line));
-      i++;
-      continue;
-    }
-    out.push(...blankedLines);
-    i = j;
   }
-  return out.join("\n");
+  return out;
 };
 
 // ── Pass 4.5: arithmetic after auto-number values ───────────────────
@@ -545,7 +1227,17 @@ export const stripArithmeticAfterFunctionCalls = (text: string): string => {
       continue;
     }
 
-    if (ch === '"' || ch === "'") {
+    if (ch === "'") {
+      // A single-quoted argument, or else a line comment — copied
+      // through untouched so an apostrophe in its prose (`' it's`)
+      // does not open a phantom string spanning the following lines.
+      const end = skipQuoted(text, i);
+      out += text.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    if (ch === '"') {
       quote = ch;
       out += ch;
       i++;
@@ -595,8 +1287,11 @@ const DEPLOYMENT_MACRO_NAMES = [
   "Node",
 ];
 
+/** A deployment macro opening a statement. Anchored to the line start
+ *  so `"Runs on Node (v18)"` inside a string never matches. */
 const DEPLOYMENT_HEAD_RE = new RegExp(
-  String.raw`\b(?:${DEPLOYMENT_MACRO_NAMES.join("|")})\s*\(`,
+  String.raw`^[ \t]*(?:${DEPLOYMENT_MACRO_NAMES.join("|")})[ \t]*\(`,
+  "gm",
 );
 
 /**
@@ -609,58 +1304,137 @@ export const stripDeploymentBlocks = (
   file: string,
 ): { text: string; issues: PreParseIssue[] } => {
   const issues: PreParseIssue[] = [];
-  // Iterative scan: walk through `text`, replacing each matched
-  // deployment span with whitespace of equal length.
-  const chars = [...text];
-  let scanFrom = 0;
-  while (scanFrom < text.length) {
-    DEPLOYMENT_HEAD_RE.lastIndex = scanFrom;
-    const tail = text.slice(scanFrom);
-    const m = DEPLOYMENT_HEAD_RE.exec(tail);
-    if (!m) break;
-    const matchStart = scanFrom + m.index;
-    const parenStart = matchStart + m[0].length - 1; // index of `(`
-    // Balance parens.
-    let depth = 0;
-    let p = parenStart;
-    while (p < text.length) {
-      const ch = text[p];
-      if (ch === "(") depth++;
-      else if (ch === ")") {
-        depth--;
-        if (depth === 0) break;
-      }
-      p++;
-    }
-    if (depth !== 0) break; // unbalanced — leave the rest alone
-    let end = p + 1;
-    // Optional `{ ... }` body — skip whitespace, then balance braces if
-    // we see `{`.
+  let out = text;
+  DEPLOYMENT_HEAD_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = DEPLOYMENT_HEAD_RE.exec(text)) !== null) {
+    const matchStart = m.index + m[0].length - m[0].trimStart().length;
+    const parenStart = m.index + m[0].length - 1;
+    const close = findBalanced(text, parenStart, "(", ")");
+    if (close === -1) break; // unbalanced — leave the rest alone
+    let end = close + 1;
+    // Optional `{ … }` body.
     let q = end;
-    while (q < text.length && /\s/.test(text[q])) q++;
+    while (q < text.length && /\s/u.test(text[q])) q++;
     if (text[q] === "{") {
-      let bDepth = 1;
-      q++;
-      while (q < text.length && bDepth > 0) {
-        if (text[q] === "{") bDepth++;
-        else if (text[q] === "}") bDepth--;
-        q++;
-      }
-      if (bDepth === 0) end = q;
+      const brace = findBalanced(text, q, "{", "}");
+      if (brace !== -1) end = brace + 1;
     }
-    // Whitespace out [matchStart, end).
-    for (let k = matchStart; k < end; k++) {
-      if (chars[k] !== "\n" && chars[k] !== "\r") chars[k] = " ";
-    }
+    // Slicing by UTF-16 offset keeps astral characters earlier in the
+    // file from shifting the blanked span.
+    out = blankSpan(out, matchStart, end);
     issues.push({
       kind: "info",
       message:
         "Deployment view macro recognised but ignored — aact's C4 scope is Static + Dynamic views only.",
       range: rangeOf(text, matchStart, end, file),
     });
-    scanFrom = end;
+    DEPLOYMENT_HEAD_RE.lastIndex = end;
   }
-  return { text: chars.join(""), issues };
+  return { text: out, issues };
+};
+
+/** An include of C4_Sequence, or `Boundary_End()`, which closes a
+ *  boundary only in C4_Sequence. */
+const SEQUENCE_MARKER_RE =
+  /^[ \t]*(?:!include\w*[ \t]+\S*C4_Sequence\b|Boundary_End[ \t]*\()/m;
+
+/**
+ * A C4 sequence diagram (`C4_Sequence.puml`) is out of aact's scope:
+ * its boundaries are `X_Boundary(…)` … `Boundary_End()` pairs, which
+ * load as empty boundaries with the members at top level. Say so once
+ * instead of returning a silently wrong Model.
+ */
+export const sequenceViewIssue = (
+  text: string,
+  file: string,
+): PreParseIssue[] => {
+  const m = SEQUENCE_MARKER_RE.exec(text);
+  if (!m) return [];
+  const start = m.index + m[0].length - m[0].trimStart().length;
+  const lineEnd = text.indexOf("\n", start);
+  return [
+    {
+      kind: "info",
+      message:
+        "C4 sequence diagram recognised but not supported — aact's C4 scope is Static + Dynamic views only; boundaries closed by Boundary_End() load empty.",
+      range: rangeOf(text, start, lineEnd === -1 ? text.length : lineEnd, file),
+    },
+  ];
+};
+
+// ── Pass 5.5: calls to user-defined macros (info-issue) ─────────────
+
+/** `!procedure Name(`, `!unquoted function $name(`, `!definelong
+ *  Name(`, `!define Name(` — a macro the linter cannot expand. */
+const MACRO_DEFINITION_RE =
+  /^[ \t]*!(?:(?:unquoted|final)[ \t]+)*(?:procedure|function|definelong|define)[ \t]+(\$?[A-Za-z_]\w*)[ \t]*\(/gm;
+
+const escapeRegExp = (s: string): string =>
+  s.replaceAll(/[$()*+.?[\\\]^{|}]/g, String.raw`\$&`);
+
+/** Names of user-defined macros called as statements. C4 macros the
+ *  parser understands (`Container`, `Rel_`, `Boundary` — the stdlib
+ *  itself defines them as procedures) and deployment / opaque macros
+ *  are left to their own passes. */
+export const collectMacroDefinitions = (text: string): ReadonlySet<string> => {
+  const names = new Set<string>();
+  for (const m of text.matchAll(MACRO_DEFINITION_RE)) {
+    const name = m[1];
+    const call = `${name}(`;
+    if (
+      C4_CALL_START_RE.test(call) ||
+      OPAQUE_MACRO_RE.test(call) ||
+      DEPLOYMENT_MACRO_NAMES.includes(name)
+    ) {
+      continue;
+    }
+    names.add(name);
+  }
+  return names;
+};
+
+/**
+ * Blank statement-level calls to user-defined macros — the parser
+ * cannot expand them, and an unknown `Svc(orders, "Orders")` would
+ * otherwise fail the whole file. A `{ … }` body after the call keeps
+ * its content (the braces go), so C4 macros nested in it still count.
+ */
+export const stripMacroCalls = (
+  text: string,
+  names: ReadonlySet<string>,
+  file: string,
+): { text: string; issues: PreParseIssue[] } => {
+  if (names.size === 0) return { text, issues: [] };
+  const issues: PreParseIssue[] = [];
+  const re = new RegExp(
+    String.raw`^[ \t]*(${[...names].map((n) => escapeRegExp(n)).join("|")})[ \t]*\(`,
+    "gm",
+  );
+  let out = text;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const start = m.index + m[0].length - m[0].trimStart().length;
+    const close = findBalanced(text, m.index + m[0].length - 1, "(", ")");
+    if (close === -1) break;
+    out = blankSpan(out, start, close + 1);
+    let q = close + 1;
+    while (q < text.length && /\s/u.test(text[q])) q++;
+    if (text[q] === "{") {
+      const brace = findBalanced(text, q, "{", "}");
+      if (brace !== -1) {
+        out = blankSpan(blankSpan(out, q, q + 1), brace, brace + 1);
+      }
+    }
+    issues.push({
+      kind: "info",
+      category: "preprocessor",
+      message: `Call to user-defined macro \`${m[1]}\` was not expanded — anything it declares is not part of the model.`,
+      range: rangeOf(text, start, close + 1, file),
+    });
+    re.lastIndex = close + 1;
+  }
+  return { text: out, issues };
 };
 
 // ── Pass 6: keep only the first diagram ─────────────────────────────
@@ -682,18 +1456,14 @@ export const keepFirstDiagram = (
   if (nextStart < 0) return { text, issues: [] };
   const absNextStart = afterFirst + nextStart;
   // Whitespace out [absNextStart .. end of text).
-  const chars = [...text];
-  for (let k = absNextStart; k < chars.length; k++) {
-    if (chars[k] !== "\n" && chars[k] !== "\r") chars[k] = " ";
-  }
   return {
-    text: chars.join(""),
+    text: text.slice(0, absNextStart) + blank(text.slice(absNextStart)),
     issues: [
       {
         kind: "info",
         message:
           "Multiple `@startuml ... @enduml` diagrams in file — only the first is processed.",
-        range: rangeOf(text, absNextStart, chars.length, file),
+        range: rangeOf(text, absNextStart, text.length, file),
       },
     ],
   };
@@ -728,79 +1498,11 @@ export const keepFirstDiagram = (
  * `relation.sourceLocation.start.line` against this map.
  */
 
-const IN_SCOPE_MACRO_PREFIXES: readonly string[] = [
-  // Element keywords.
-  "Container",
-  "ContainerDb",
-  "ContainerQueue",
-  "Container_Ext",
-  "ContainerDb_Ext",
-  "ContainerQueue_Ext",
-  "Component",
-  "ComponentDb",
-  "ComponentQueue",
-  "Component_Ext",
-  "ComponentDb_Ext",
-  "ComponentQueue_Ext",
-  "System",
-  "SystemDb",
-  "SystemQueue",
-  "System_Ext",
-  "SystemDb_Ext",
-  "SystemQueue_Ext",
-  "Person",
-  "Person_Ext",
-  // Boundaries.
-  "Boundary",
-  "System_Boundary",
-  "Container_Boundary",
-  "Enterprise_Boundary",
-  // Relation family — list explicit variants; the regex orders by
-  // length so `RelIndex_Back_Neighbor` wins over `Rel`.
-  "RelIndex_Back_Neighbor",
-  "RelIndex_Neighbor",
-  "RelIndex_Back",
-  "RelIndex_Down",
-  "RelIndex_Up",
-  "RelIndex_Left",
-  "RelIndex_Right",
-  "RelIndex_Down_Long",
-  "RelIndex_Up_Long",
-  "RelIndex_Left_Long",
-  "RelIndex_Right_Long",
-  "RelIndex",
-  "BiRel_Neighbor",
-  "BiRel_Down",
-  "BiRel_Up",
-  "BiRel_Left",
-  "BiRel_Right",
-  "BiRel_Down_Long",
-  "BiRel_Up_Long",
-  "BiRel_Left_Long",
-  "BiRel_Right_Long",
-  "BiRel",
-  "Rel_Back_Neighbor",
-  "Rel_Neighbor",
-  "Rel_Back_Down",
-  "Rel_Back_Up",
-  "Rel_Back_Left",
-  "Rel_Back_Right",
-  "Rel_Back",
-  "Rel_Down_Long",
-  "Rel_Up_Long",
-  "Rel_Left_Long",
-  "Rel_Right_Long",
-  "Rel_Down",
-  "Rel_Up",
-  "Rel_Left",
-  "Rel_Right",
-  "Rel",
-];
-
+/** Element, boundary and relation macros a property table attaches
+ *  to — every `Rel*` / `BiRel*` / `RelIndex*` spelling (`Rel_D`,
+ *  `Rel_Back_Neighbor`, `RelIndex_U`, generic `Rel_`). */
 const IN_SCOPE_MACRO_RE = new RegExp(
-  String.raw`^[ \t]*(?:${[...IN_SCOPE_MACRO_PREFIXES]
-    .toSorted((a, b) => b.length - a.length)
-    .join("|")})\s*\(`,
+  String.raw`^[ \t]*(?:${C4_ELEMENT_NAME}|${C4_BOUNDARY_NAME}|${C4_RELATION_NAME})[ \t]*\(`,
 );
 
 // `AddProperty("a", "b")` and friends — captures the inside of the
@@ -958,9 +1660,30 @@ export const extractAttachedProperties = (
  * `toModel` to consume.
  */
 export const preParse = (text: string, file: string): PreParseResult => {
-  const preprocessorIssues = collectIgnoredLocalIncludes(text, file);
-  const simpleConstants = extractSimpleConstants(text);
-  let cur = stripPreprocessor(text);
+  const scanned = scanBlockComments(text.replaceAll(/^\uFEFF/gm, " "));
+  const comments = scanned.text;
+  const errors: PreParseError[] = [];
+  if (scanned.unterminatedAt !== undefined) {
+    const at = positionAt(text, scanned.unterminatedAt);
+    errors.push({
+      message: "Unterminated block comment: `/'` has no closing `'/`.",
+      line: at.line,
+      column: at.col,
+    });
+    // Everything after it is comment: no pass has anything to do.
+    return {
+      text: blank(text),
+      issues: [],
+      attachedProperties: new Map(),
+      simpleConstants: new Map(),
+      errors,
+    };
+  }
+  const blocks = stripPreprocessorBlocks(comments, file);
+  const preprocessorIssues = collectIgnoredLocalIncludes(blocks.text, file);
+  const simpleConstants = extractSimpleConstants(blocks.text);
+  const macros = collectMacroDefinitions(blocks.text);
+  let cur = stripPreprocessor(blocks.text);
   cur = stripLineComments(cur);
   cur = stripPlantumlNative(cur);
   const attachedProperties = extractAttachedProperties(cur);
@@ -968,11 +1691,31 @@ export const preParse = (text: string, file: string): PreParseResult => {
   cur = stripArithmeticAfterFunctionCalls(cur);
   const dep = stripDeploymentBlocks(cur, file);
   cur = dep.text;
+  const sequence = sequenceViewIssue(blocks.text, file);
+  const calls = stripMacroCalls(cur, macros, file);
+  cur = calls.text;
   const diag = keepFirstDiagram(cur, file);
   cur = diag.text;
+  const deep = tooDeepBrace(cur);
+  if (deep !== undefined) {
+    const at = positionAt(text, deep);
+    errors.push({
+      message: `Boundaries nested too deeply: more than ${MAX_BRACE_DEPTH} levels of \`{ … }\`.`,
+      line: at.line,
+      column: at.col,
+    });
+  }
   return {
+    errors,
     text: cur,
-    issues: [...preprocessorIssues, ...dep.issues, ...diag.issues],
+    issues: [
+      ...preprocessorIssues,
+      ...blocks.issues,
+      ...dep.issues,
+      ...sequence,
+      ...calls.issues,
+      ...diag.issues,
+    ],
     attachedProperties,
     simpleConstants,
   };

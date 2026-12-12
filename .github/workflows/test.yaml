@@ -11,10 +11,10 @@ jobs:
       matrix:
         node-version: [22.x, 24.x, 26.x]
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
       - name: Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
           cache: pnpm
@@ -38,8 +38,30 @@ jobs:
         run: pnpm test:coverage
       - name: Upload coverage report
         if: matrix.node-version == '24.x'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-report
           path: coverage/
           retention-days: 14
+
+  # The coverage job above runs on Linux only; this one catches what only
+  # Windows trips over (path separators, file-name rules, no exec bit).
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Fetch parser reference fixtures
+        shell: bash
+        run: bash scripts/fetch-parser-refs.sh
+      - name: Build packages
+        run: pnpm build
+      - name: Tests (unit + integration + e2e)
+        run: pnpm test

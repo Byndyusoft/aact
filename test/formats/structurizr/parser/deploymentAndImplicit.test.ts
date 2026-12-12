@@ -48,6 +48,37 @@ describe("Structurizr parser — deployment family", () => {
       infoBlocks.every((b) => b.construct === "deploymentEnvironment"),
     ).toBe(true);
   });
+
+  it("strips a body-less deployment statement up to the end of its line", () => {
+    // Reference fixture deployment-environment-empty.dsl.
+    const src = `workspace {
+      model {
+        de = deploymentEnvironment "Live"
+        bank = softwareSystem "Bank"
+        prod = deploymentEnvironment "Prod" {
+          deploymentNode "n" { containerInstance bank }
+          softwareSystemInstance bank }
+      }
+    }`;
+    const { model, parseErrors, infoBlocks } = parse(src);
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["bank"]);
+    expect(infoBlocks.map((b) => b.construct)).toEqual([
+      "deploymentEnvironment",
+      "deploymentEnvironment",
+    ]);
+    expect(infoBlocks[0]?.range.start.line).toBe(3);
+    expect(infoBlocks[0]?.range.end.line).toBe(3);
+  });
+
+  it("stops a body-less deployment statement at a `}` on the same line", () => {
+    const src = `workspace {
+      model { de = deploymentEnvironment "Live" }
+    }`;
+    const { parseErrors, infoBlocks } = parse(src);
+    expect(parseErrors).toEqual([]);
+    expect(infoBlocks).toHaveLength(1);
+  });
 });
 
 describe("Structurizr parser — implicit-source relationships", () => {

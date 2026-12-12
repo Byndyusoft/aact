@@ -28,6 +28,7 @@ import type { TokenType } from "chevrotain";
 import { tokenMatcher } from "chevrotain";
 
 import type { SourceLocation } from "../../../model";
+import { unwrapStringLiteral } from "./strings";
 import {
   Archetypes,
   BangAdrs,
@@ -256,6 +257,35 @@ const findOpeningBrace = (
   return -1;
 };
 
+/**
+ * Index of the first `{` on the same (logical) line as
+ * `tokens[keywordIdx]`, whatever sits in between — or -1. The
+ * reference parser is line-based, so a block's header never spans
+ * lines once `\`-continuations are joined. Used where the header
+ * carries arbitrary arguments: selector expressions
+ * (`!elements element.type==Container {`, `!element group {`) and
+ * deployment headers.
+ */
+const findOpeningBraceOnLine = (
+  tokens: readonly IToken[],
+  keywordIdx: number,
+): number => {
+  const line = tokens[keywordIdx].startLine;
+  for (let k = keywordIdx + 1; k < tokens.length; k++) {
+    const tk = tokens[k];
+    if (tk.startLine !== line) return -1;
+    if (tokenMatcher(tk, LBrace)) return k;
+  }
+  return -1;
+};
+
+const SELECTOR_KEYWORDS = new Set<TokenType>([
+  BangElementSelector,
+  BangElementsSelector,
+  BangRelationshipSelector,
+  BangRelationshipsSelector,
+]);
+
 const rangeOfTokens = (
   first: IToken,
   last: IToken,
@@ -299,7 +329,9 @@ export const stripOpaqueBlocks = (
       i++;
       continue;
     }
-    const braceIdx = findOpeningBrace(tokens, i);
+    const braceIdx = SELECTOR_KEYWORDS.has(t.tokenType)
+      ? findOpeningBraceOnLine(tokens, i)
+      : findOpeningBrace(tokens, i);
     if (braceIdx < 0) {
       out.push(t);
       i++;
@@ -696,14 +728,14 @@ const stepArchetypeBody = (
   if (tokenMatcher(t, Description) && i + 1 < end) {
     const v = tokens[i + 1];
     if (tokenMatcher(v, StringLiteral)) {
-      cb.onDescription(unwrapStringImage(v.image));
+      cb.onDescription(unwrapStringLiteral(v.image));
       return i + 2;
     }
   }
   if (tokenMatcher(t, Technology) && i + 1 < end) {
     const v = tokens[i + 1];
     if (tokenMatcher(v, StringLiteral)) {
-      cb.onTechnology(unwrapStringImage(v.image));
+      cb.onTechnology(unwrapStringLiteral(v.image));
       return i + 2;
     }
   }
@@ -754,7 +786,7 @@ const consumeTagsArgs = (
   let j = start;
   const collected: string[] = [];
   while (j < end && tokenMatcher(tokens[j], StringLiteral)) {
-    const raw = unwrapStringImage(tokens[j].image);
+    const raw = unwrapStringLiteral(tokens[j].image);
     for (const piece of raw.split(",")) {
       const trimmed = piece.trim();
       if (trimmed) collected.push(trimmed);
@@ -812,16 +844,24 @@ const parsePerspectivesIntoMap = (
       i++;
       continue;
     }
+    if (
+      nameTok.tokenType.name === "Identifier" &&
+      nameTok.image.toLowerCase() === "perspective" &&
+      tokens[i + 2]?.tokenType.name === "LBrace"
+    ) {
+      i = parsePerspectiveBlockIntoMap(tokens, i + 1, end, out);
+      continue;
+    }
     const descTok = tokens[i + 1];
     if (!tokenMatcher(descTok, StringLiteral)) {
       i++;
       continue;
     }
     const name = unwrapMaybeString(nameTok);
-    out[`perspective.${name}`] = unwrapStringImage(descTok.image);
+    out[`perspective.${name}`] = unwrapStringLiteral(descTok.image);
     const valTok = i + 2 < end ? tokens[i + 2] : undefined;
     if (valTok && tokenMatcher(valTok, StringLiteral)) {
-      out[`perspective.${name}.value`] = unwrapStringImage(valTok.image);
+      out[`perspective.${name}.value`] = unwrapStringLiteral(valTok.image);
       i += 3;
     } else {
       i += 2;
@@ -829,12 +869,41 @@ const parsePerspectivesIntoMap = (
   }
 };
 
+/**
+ * Block form `perspective <name> { description "…" value "…" url "…" }`
+ * (DSL 6.1), starting at the name token. Returns the index after the
+ * closing brace.
+ */
+const parsePerspectiveBlockIntoMap = (
+  tokens: readonly IToken[],
+  nameIndex: number,
+  end: number,
+  out: Record<string, string>,
+): number => {
+  const name = unwrapMaybeString(tokens[nameIndex]);
+  const fields: Record<string, string> = {};
+  let i = nameIndex + 2;
+  while (i < end && tokens[i].tokenType.name !== "RBrace") {
+    const value = tokens[i + 1] as IToken | undefined;
+    if (value && i + 1 < end && value.tokenType.name !== "RBrace") {
+      fields[tokens[i].image.toLowerCase()] = unwrapMaybeString(value);
+      i += 2;
+    } else {
+      i++;
+    }
+  }
+  out[`perspective.${name}`] = fields.description ?? "";
+  out[`perspective.${name}.value`] = fields.value ?? "";
+  if ("url" in fields) out[`perspective.${name}.url`] = fields.url;
+  return i + 1;
+};
+
 const isStringOrIdent = (token: IToken): boolean =>
   tokenMatcher(token, StringLiteral) || token.tokenType.name === "Identifier";
 
 const unwrapMaybeString = (token: IToken): string =>
   tokenMatcher(token, StringLiteral)
-    ? unwrapStringImage(token.image)
+    ? unwrapStringLiteral(token.image)
     : token.image;
 
 const mergeArchetypeDefaults = (
@@ -853,8 +922,6 @@ const EMPTY_DEFAULTS: ArchetypeDefaults = {
   properties: {},
   perspectives: {},
 };
-
-const unwrapStringImage = (image: string): string => image.slice(1, -1);
 
 /**
  * Re-tag an alias `Identifier` token as the alias's base keyword token
@@ -1005,24 +1072,34 @@ export const stripDeploymentBlocks = (
       i++;
       continue;
     }
-    const braceIdx = findOpeningBrace(tokens, i);
+    const braceIdx = findOpeningBraceOnLine(tokens, i);
+    let j: number;
     if (braceIdx < 0) {
-      out.push(t);
-      i++;
-      continue;
-    }
-    let depth = 1;
-    let j = braceIdx + 1;
-    while (j < tokens.length && depth > 0) {
-      if (tokenMatcher(tokens[j], LBrace)) depth++;
-      else if (tokenMatcher(tokens[j], RBrace)) depth--;
-      if (depth === 0) break;
-      j++;
-    }
-    if (depth !== 0) {
-      out.push(t);
-      i++;
-      continue;
+      // Body-less statement (`de = deploymentEnvironment "Live"`,
+      // `containerInstance api`): the construct ends with its line,
+      // or at a `}` closing the enclosing block on that line.
+      j = i;
+      while (
+        j + 1 < tokens.length &&
+        tokens[j + 1].startLine === t.startLine &&
+        !tokenMatcher(tokens[j + 1], RBrace)
+      ) {
+        j++;
+      }
+    } else {
+      let depth = 1;
+      j = braceIdx + 1;
+      while (j < tokens.length && depth > 0) {
+        if (tokenMatcher(tokens[j], LBrace)) depth++;
+        else if (tokenMatcher(tokens[j], RBrace)) depth--;
+        if (depth === 0) break;
+        j++;
+      }
+      if (depth !== 0) {
+        out.push(t);
+        i++;
+        continue;
+      }
     }
     // If the deployment keyword is on the RHS of an assignment
     // (`live = deploymentEnvironment "X" { ... }`), the `live =`

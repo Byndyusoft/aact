@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
 
-import type { Boundary, Element, ModelIssue } from "../../model";
+import type { ModelIssue } from "../../model";
 import { buildModel } from "../../model";
 import type { LoadResult } from "../types";
+import { validateModelInput } from "./schema";
 
 /**
  * `model-json` loader. Reads a JSON file and normalises three input
@@ -28,10 +29,13 @@ import type { LoadResult } from "../types";
  *     workspace? }`. Hand-authored compatibility shape. The most
  *     fragile (no version header, easy to drift) but easy to write.
  *
- * Detection is by structural keys (no JSON-Schema dependency): try
- * canonical first (`schemaVersion` + `model`), then envelope
- * (`data.model`), then raw (`elements` + `boundaries`). First
- * matching shape wins.
+ * Detection is by structural keys: try canonical first
+ * (`schemaVersion` + `model`), then envelope (`data.model`), then raw
+ * (`elements` + `boundaries`). First matching shape wins. The payload
+ * is then checked against a valibot mirror of the JSON Schema
+ * (`./schema.ts`): a wrong type fails with the JSON path at fault, and
+ * omitted optional fields are filled in, so the loaded Model always
+ * re-serialises to a schema-valid document.
  *
  * **Validation pipeline.** `buildModel` already runs `validateModel`
  * internally (`src/model/build.ts:76`). The loader runs no second
@@ -56,11 +60,9 @@ const SUPPORTED_SCHEMA_VERSIONS = new Set([1]);
  * trace — duplicate identifiers normalise to distinct `name`s and
  * the collision is gone. Nothing else makes the cut:
  *
- *   - `unknown-kind` — looks loader-only, but JSON serialisation
- *     does *not* validate the `Element.kind` enum, so a
- *     `"Mystery"` value survives the round-trip on the Model and
- *     validateModel re-emits the issue. Replaying from envelope
- *     would double it.
+ *   - `unknown-kind` — the loader rejects a kind outside the enum
+ *     (see `./schema.ts`), so the issue cannot apply to a loaded
+ *     model.
  *   - `dangling-relation`, `boundary-cycle`, `self-relation`,
  *     `element-in-boundary-not-in-model`, `boundary-not-in-model` —
  *     pure graph properties; validateModel recomputes from the
@@ -76,20 +78,22 @@ const LOADER_ONLY_ISSUE_KINDS = new Set<ModelIssue["kind"]>([
   "duplicate-identifier",
 ]);
 
-const filterLoaderOnlyIssues = (
-  issues: readonly ModelIssue[],
-): readonly ModelIssue[] =>
-  issues.filter((i) => LOADER_ONLY_ISSUE_KINDS.has(i.kind));
-
-interface RawModelInput {
-  elements: unknown;
-  boundaries: unknown;
-  rootBoundaryNames: unknown;
-  workspace?: unknown;
-}
+/** Keep the loader-only issues from an envelope, ignoring anything
+ * that is not a well-formed one. */
+const filterLoaderOnlyIssues = (issues: unknown): readonly ModelIssue[] =>
+  Array.isArray(issues)
+    ? issues.filter(
+        (i): i is ModelIssue =>
+          isObject(i) &&
+          LOADER_ONLY_ISSUE_KINDS.has(i.kind as ModelIssue["kind"]) &&
+          typeof i.identifier === "string",
+      )
+    : [];
 
 interface ExtractedShape {
-  readonly raw: RawModelInput;
+  readonly raw: Record<string, unknown>;
+  /** JSON path of `raw` inside the document, for error messages. */
+  readonly path: string;
   /** Loader-side issues carried over from the source format. Only
    *  envelope shapes set this — canonical & raw have nowhere to
    *  put pre-issues. */
@@ -105,7 +109,7 @@ const hasRawModelKeys = (v: Record<string, unknown>): boolean =>
 const extractShape = (parsed: unknown, source: string): ExtractedShape => {
   if (!isObject(parsed)) {
     throw new SyntaxError(
-      `${source}: top-level JSON must be an object, got ${typeof parsed}`,
+      `${source}: top-level JSON must be an object, got ${Array.isArray(parsed) ? "an array" : typeof parsed}`,
     );
   }
 
@@ -117,7 +121,7 @@ const extractShape = (parsed: unknown, source: string): ExtractedShape => {
       !SUPPORTED_SCHEMA_VERSIONS.has(version)
     ) {
       throw new SyntaxError(
-        `${source}: unsupported schemaVersion ${String(version)} ` +
+        `${source}: unsupported schemaVersion ${JSON.stringify(version)} ` +
           `(supported: ${[...SUPPORTED_SCHEMA_VERSIONS].join(", ")})`,
       );
     }
@@ -127,10 +131,7 @@ const extractShape = (parsed: unknown, source: string): ExtractedShape => {
           `"elements" / "boundaries" / "rootBoundaryNames"`,
       );
     }
-    return {
-      raw: parsed.model as unknown as RawModelInput,
-      preIssues: [],
-    };
+    return { raw: parsed.model, path: "model", preIssues: [] };
   }
 
   // Shape 2 — CliEnvelope<ModelData> from `aact model --json`
@@ -146,22 +147,16 @@ const extractShape = (parsed: unknown, source: string): ExtractedShape => {
         `${source}: envelope.data.model is missing structural keys`,
       );
     }
-    const rawIssues = parsed.data.issues;
-    const preIssues: readonly ModelIssue[] = Array.isArray(rawIssues)
-      ? filterLoaderOnlyIssues(rawIssues as ModelIssue[])
-      : [];
     return {
-      raw: inner as unknown as RawModelInput,
-      preIssues,
+      raw: inner,
+      path: "data.model",
+      preIssues: filterLoaderOnlyIssues(parsed.data.issues),
     };
   }
 
   // Shape 3 — raw Model (hand-authored compat)
   if (hasRawModelKeys(parsed)) {
-    return {
-      raw: parsed as unknown as RawModelInput,
-      preIssues: [],
-    };
+    return { raw: parsed, path: "", preIssues: [] };
   }
 
   throw new SyntaxError(
@@ -173,7 +168,14 @@ const extractShape = (parsed: unknown, source: string): ExtractedShape => {
 };
 
 export const load = async (path: string): Promise<LoadResult> => {
-  const content = await readFile(path, "utf8");
+  const bytes = await readFile(path);
+  const head = bytes.subarray(0, 2).toString("hex");
+  if (head === "fffe" || head === "feff") {
+    throw new SyntaxError(`${path}: file is UTF-16 encoded; save it as UTF-8`);
+  }
+  // Editors on Windows often save JSON with a UTF-8 BOM, which
+  // JSON.parse rejects. Nothing points into this text, so drop it.
+  const content = bytes.toString("utf8").replace(/^\uFEFF/u, "");
   let parsed: unknown;
   try {
     parsed = JSON.parse(content);
@@ -185,32 +187,19 @@ export const load = async (path: string): Promise<LoadResult> => {
     );
   }
 
-  const { raw, preIssues } = extractShape(parsed, path);
+  const shape = extractShape(parsed, path);
+  const { preIssues } = shape;
 
   // Model in JSON form has `elements` / `boundaries` as objects keyed
   // by name (matches the `Readonly<Record<string, …>>` runtime shape).
-  // `buildModel` expects arrays — flatten before calling. Sorting by
-  // name happens inside buildModel itself.
-  const elementsArr: readonly Element[] = isObject(raw.elements)
-    ? (Object.values(raw.elements) as Element[])
-    : [];
-  const boundariesArr: readonly Boundary[] = isObject(raw.boundaries)
-    ? (Object.values(raw.boundaries) as Boundary[])
-    : [];
-  const rootNames: readonly string[] = Array.isArray(raw.rootBoundaryNames)
-    ? (raw.rootBoundaryNames as readonly string[])
-    : [];
+  // The validator returns them as arrays for `buildModel`, which sorts
+  // by name itself.
+  const input = validateModelInput(shape.raw, path, shape.path);
 
   // buildModel runs validateModel internally — calling it again
   // would duplicate dangling-relation / boundary-cycle / unknown-kind
   // / etc. preIssues here carries only the loader-only slice of
   // envelope.data.issues (see LOADER_ONLY_ISSUE_KINDS); everything
   // else gets recomputed from the deserialised Model.
-  return buildModel({
-    elements: elementsArr,
-    boundaries: boundariesArr,
-    rootBoundaryNames: rootNames,
-    ...(raw.workspace ? { workspace: raw.workspace } : {}),
-    preIssues,
-  });
+  return buildModel({ ...input, preIssues });
 };

@@ -7,7 +7,11 @@ import type {
 } from "../model";
 import { meaningfulTags } from "../model";
 import { hungarian } from "./hungarian";
-import { boundarySimilarity, elementSimilarity } from "./similarity";
+import {
+  boundarySimilarity,
+  elementSimilarity,
+  normalizeIdentifier,
+} from "./similarity";
 import type {
   BoundaryChange,
   Change,
@@ -15,6 +19,7 @@ import type {
   ChangeGroup,
   ChangeSeverity,
   DiffData,
+  DiffNote,
   DiffOptions,
   DiffSide,
   DiffSummary,
@@ -133,13 +138,22 @@ const setDelta = (
   return { added, removed };
 };
 
+/**
+ * Locale-independent ordering (UTF-16 code units) so the same diff
+ * sorts identically on every machine — `localeCompare` depends on the
+ * host ICU locale.
+ */
+const compareCodeUnits = (x: string, y: string): number => {
+  if (x < y) return -1;
+  return x > y ? 1 : 0;
+};
+
 const propertiesEqual = (
   a: Readonly<Record<string, string>> | undefined,
   b: Readonly<Record<string, string>> | undefined,
 ): boolean => {
-  const compare = (x: string, y: string): number => x.localeCompare(y);
-  const aKeys = Object.keys(a ?? {}).sort(compare);
-  const bKeys = Object.keys(b ?? {}).sort(compare);
+  const aKeys = Object.keys(a ?? {}).sort(compareCodeUnits);
+  const bKeys = Object.keys(b ?? {}).sort(compareCodeUnits);
   if (aKeys.length !== bKeys.length) return false;
   for (const [i, key] of aKeys.entries()) {
     if (key !== bKeys[i]) return false;
@@ -167,32 +181,186 @@ interface RenamePair<T> {
   readonly confidence: number;
 }
 
-const detectRenames = <T>(
+/** What the rename detector needs from an element or a boundary. */
+interface RenameCandidate {
+  readonly name: string;
+  readonly label: string;
+  readonly kind: string;
+}
+
+/**
+ * Default cap on removed × added pairs scored per kind before rename
+ * detection falls back to exact-identifier matching. 250k pairs (about
+ * 500 × 500) score in well under a second; the full pairwise pass grows
+ * quadratically — 2 000 × 2 000 renames took over a minute.
+ */
+export const DEFAULT_RENAME_PAIR_BUDGET = 250_000;
+
+/** Records that rename detection ran in its bounded mode. */
+interface RenameLimitTracker {
+  readonly budget: number;
+  limited: { kind: string; removed: number; added: number }[];
+}
+
+const groupByKind = <T extends RenameCandidate>(
+  items: readonly T[],
+): Map<string, T[]> => {
+  const out = new Map<string, T[]>();
+  for (const item of items) {
+    const bucket = out.get(item.kind);
+    if (bucket) bucket.push(item);
+    else out.set(item.kind, [item]);
+  }
+  return out;
+};
+
+/** Score a pair; `undefined` when it can't be a rename at `threshold`. */
+const feasibleScore = <T>(
+  r: T,
+  a: T,
+  similarity: (a: T, b: T) => number,
+  threshold: number,
+): number | undefined => {
+  const s = similarity(r, a);
+  // `s > 0` keeps `--rename-threshold 0` from pairing forbidden
+  // (cross-kind / unrelated-identity) pairs, which score exactly 0.
+  return s > 0 && s >= threshold ? s : undefined;
+};
+
+/**
+ * Globally optimal assignment (Hungarian) over every pair in a
+ * same-kind bucket. Rows and columns without a single feasible pair are
+ * dropped first — they can't change the assignment and only grow the
+ * O(n³) solve.
+ */
+const optimalRenames = <T>(
   removed: readonly T[],
   added: readonly T[],
   similarity: (a: T, b: T) => number,
   threshold: number,
 ): RenamePair<T>[] => {
-  if (removed.length === 0 || added.length === 0) return [];
-  // Build cost matrix: cost = 1 - similarity for feasible pairs,
-  // +Infinity for pairs below the threshold. Hungarian then picks
-  // the globally optimal assignment that minimises total cost
-  // (= maximises total similarity).
-  const cost: number[][] = removed.map((r) =>
-    added.map((a) => {
-      const s = similarity(r, a);
-      return s >= threshold ? 1 - s : Number.POSITIVE_INFINITY;
+  const scores = removed.map((r) =>
+    added.map((a) => feasibleScore(r, a, similarity, threshold)),
+  );
+  const rows = removed.flatMap((_, i) =>
+    scores[i].some((v) => v !== undefined) ? [i] : [],
+  );
+  const cols = added.flatMap((_, j) =>
+    rows.some((i) => scores[i][j] !== undefined) ? [j] : [],
+  );
+  if (rows.length === 0 || cols.length === 0) return [];
+  // cost = 1 - similarity; +Infinity marks an infeasible pair. Hungarian
+  // minimises total cost (= maximises total similarity).
+  const cost = rows.map((i) =>
+    cols.map((j) => {
+      const v = scores[i][j];
+      return v === undefined ? Number.POSITIVE_INFINITY : 1 - v;
     }),
   );
   const { assignment } = hungarian(cost);
   const pairs: RenamePair<T>[] = [];
-  for (const [i, j] of assignment.entries()) {
-    if (j === undefined) continue;
+  for (const [k, c] of assignment.entries()) {
+    if (c === undefined) continue;
+    const i = rows[k];
+    const j = cols[c];
     pairs.push({
       removed: removed[i],
       added: added[j],
-      confidence: 1 - cost[i][j],
+      confidence: scores[i][j] as number,
     });
+  }
+  return pairs;
+};
+
+/**
+ * Bounded fallback for a bucket over the pair budget: only pairs whose
+ * name or label is the same identifier after normalisation
+ * (`order-db` / `orderDb`) are scored, then matched greedily by score.
+ * Catches the common bulk refactor (ids rewritten, labels kept) in
+ * near-linear time; fuzzy renames in such a bucket stay add + remove.
+ */
+const greedyRenames = <T extends RenameCandidate>(
+  removed: readonly T[],
+  added: readonly T[],
+  similarity: (a: T, b: T) => number,
+  threshold: number,
+): RenamePair<T>[] => {
+  const index = new Map<string, number[]>();
+  for (const [j, a] of added.entries()) {
+    for (const key of new Set([
+      normalizeIdentifier(a.name),
+      normalizeIdentifier(a.label),
+    ])) {
+      if (key.length === 0) continue;
+      const list = index.get(key);
+      if (list) list.push(j);
+      else index.set(key, [j]);
+    }
+  }
+  const candidates: { i: number; j: number; score: number }[] = [];
+  for (const [i, r] of removed.entries()) {
+    const seen = new Set<number>();
+    for (const key of [
+      normalizeIdentifier(r.name),
+      normalizeIdentifier(r.label),
+    ]) {
+      for (const j of index.get(key) ?? []) {
+        if (seen.has(j)) continue;
+        seen.add(j);
+        const score = feasibleScore(r, added[j], similarity, threshold);
+        if (score !== undefined) candidates.push({ i, j, score });
+      }
+    }
+  }
+  // Highest score first; ties by position so the result is stable.
+  candidates.sort((x, y) => y.score - x.score || x.i - y.i || x.j - y.j);
+  const takenRemoved = new Set<number>();
+  const takenAdded = new Set<number>();
+  const pairs: RenamePair<T>[] = [];
+  for (const { i, j, score } of candidates) {
+    if (takenRemoved.has(i) || takenAdded.has(j)) continue;
+    takenRemoved.add(i);
+    takenAdded.add(j);
+    pairs.push({ removed: removed[i], added: added[j], confidence: score });
+  }
+  return pairs;
+};
+
+/**
+ * Rename detection: pairs never cross kinds (similarity gates on kind),
+ * so each kind is matched on its own. A kind whose removed × added
+ * count exceeds the pair budget is matched by `greedyRenames` and
+ * reported through `tracker`.
+ */
+const detectRenames = <T extends RenameCandidate>(
+  removed: readonly T[],
+  added: readonly T[],
+  similarity: (a: T, b: T) => number,
+  threshold: number,
+  tracker: RenameLimitTracker,
+): RenamePair<T>[] => {
+  if (removed.length === 0 || added.length === 0) return [];
+  const addedByKind = groupByKind(added);
+  const pairs: RenamePair<T>[] = [];
+  for (const [kind, bucketRemoved] of groupByKind(removed)) {
+    const bucketAdded = addedByKind.get(kind);
+    if (!bucketAdded) continue;
+    if (bucketRemoved.length * bucketAdded.length > tracker.budget) {
+      if (!tracker.limited.some((l) => l.kind === kind)) {
+        tracker.limited.push({
+          kind,
+          removed: bucketRemoved.length,
+          added: bucketAdded.length,
+        });
+      }
+      pairs.push(
+        ...greedyRenames(bucketRemoved, bucketAdded, similarity, threshold),
+      );
+    } else {
+      pairs.push(
+        ...optimalRenames(bucketRemoved, bucketAdded, similarity, threshold),
+      );
+    }
   }
   return pairs;
 };
@@ -221,6 +389,7 @@ const iterativeRenameDetection = (
   added: readonly Element[],
   renameMap: Map<string, string>,
   threshold: number,
+  tracker: RenameLimitTracker,
 ): RenamePair<Element>[] => {
   const allPairs: RenamePair<Element>[] = [];
   let unmatchedRemoved: Element[] = [...removed];
@@ -235,6 +404,7 @@ const iterativeRenameDetection = (
       unmatchedAdded,
       sim,
       threshold,
+      tracker,
     );
     if (pairs.length === 0) break;
     for (const pair of pairs) {
@@ -246,7 +416,17 @@ const iterativeRenameDetection = (
     unmatchedRemoved = unmatchedRemoved.filter((e) => !takenRemoved.has(e));
     unmatchedAdded = unmatchedAdded.filter((e) => !takenAdded.has(e));
   }
-  return allPairs;
+  // Re-score against the final rename context: pairs matched in the
+  // same iteration confirm each other's relation targets (a chain whose
+  // links all cross the threshold at once), which the per-iteration
+  // score could not see yet.
+  return allPairs.map((pair) => ({
+    ...pair,
+    confidence: Math.max(
+      pair.confidence,
+      elementSimilarity(pair.removed, pair.added, { renameMap }),
+    ),
+  }));
 };
 
 // -----------------------------------------------------------------------------
@@ -472,6 +652,7 @@ const diffElements = (
   baseline: Model,
   current: Model,
   options: DiffOptions,
+  tracker: RenameLimitTracker,
 ): { changes: ElementChange[]; renameMap: Map<string, string> } => {
   const changes: ElementChange[] = [];
   const renameMap = new Map<string, string>();
@@ -493,7 +674,7 @@ const diffElements = (
   const threshold = options.renameThreshold ?? DEFAULT_RENAME_THRESHOLD;
   const renamePairs: RenamePair<Element>[] = options.disableRenameDetection
     ? []
-    : iterativeRenameDetection(removed, added, renameMap, threshold);
+    : iterativeRenameDetection(removed, added, renameMap, threshold, tracker);
   const renamedRemoved = new Set(renamePairs.map((p) => p.removed));
   const renamedAdded = new Set(renamePairs.map((p) => p.added));
 
@@ -578,6 +759,7 @@ const diffBoundaries = (
   baseline: Model,
   current: Model,
   options: DiffOptions,
+  tracker: RenameLimitTracker,
 ): BoundaryChange[] => {
   const changes: BoundaryChange[] = [];
   const baselineNames = new Set(Object.keys(baseline.boundaries));
@@ -599,6 +781,7 @@ const diffBoundaries = (
         added,
         boundarySimilarity,
         options.renameThreshold ?? DEFAULT_RENAME_THRESHOLD,
+        tracker,
       );
   const renamedRemoved = new Set(renamePairs.map((p) => p.removed));
   const renamedAdded = new Set(renamePairs.map((p) => p.added));
@@ -1073,7 +1256,7 @@ const compareGroups = (a: ChangeGroup, b: ChangeGroup): number => {
   const sevDiff =
     SEVERITY_PRECEDENCE[a.severity] - SEVERITY_PRECEDENCE[b.severity];
   if (sevDiff !== 0) return sevDiff;
-  return a.id.localeCompare(b.id);
+  return compareCodeUnits(a.id, b.id);
 };
 
 const detectChangeGroups = (
@@ -1096,7 +1279,7 @@ const compareChanges = (a: Change, b: Change): number => {
   if (sevDiff !== 0) return sevDiff;
   const actDiff = ACTION_PRECEDENCE[a.action] - ACTION_PRECEDENCE[b.action];
   if (actDiff !== 0) return actDiff;
-  return a.address.localeCompare(b.address);
+  return compareCodeUnits(a.address, b.address);
 };
 
 const pickDominantSeverity = (
@@ -1261,6 +1444,18 @@ const computePatch = (baseline: Model, current: Model): JsonPatchOp[] => {
 // Public entry point
 // -----------------------------------------------------------------------------
 
+const renameLimitNotes = (tracker: RenameLimitTracker): DiffNote[] =>
+  tracker.limited.map((l) => ({
+    code: "renameDetectionLimited",
+    message: `Rename detection for ${l.kind} matched exact identifiers only: ${l.removed} removed × ${l.added} added exceeds the ${tracker.budget}-pair budget, so fuzzy renames among them may be reported as remove + add.`,
+    context: {
+      kind: l.kind,
+      removed: String(l.removed),
+      added: String(l.added),
+      budget: String(tracker.budget),
+    },
+  }));
+
 /**
  * Compute the structural diff between two C4 Models. Pure function —
  * no I/O, no globals; safe to call from any layer that has access
@@ -1278,12 +1473,17 @@ export const computeDiff = (
   currentSide: DiffSide,
   options: DiffOptions = {},
 ): DiffData => {
+  const tracker: RenameLimitTracker = {
+    budget: options.renamePairBudget ?? DEFAULT_RENAME_PAIR_BUDGET,
+    limited: [],
+  };
   const { changes: elementChanges, renameMap } = diffElements(
     baseline,
     current,
     options,
+    tracker,
   );
-  const boundaryChanges = diffBoundaries(baseline, current, options);
+  const boundaryChanges = diffBoundaries(baseline, current, options, tracker);
   const relationChanges = diffRelations(baseline, current, renameMap);
   const workspaceChanges = diffWorkspace(baseline.workspace, current.workspace);
 
@@ -1296,10 +1496,12 @@ export const computeDiff = (
 
   const summary = buildSummary(allChanges);
   const groups = detectChangeGroups(allChanges, baseline, current);
+  const notes = renameLimitNotes(tracker);
   return {
     summary,
     changes: allChanges,
     ...(groups.length > 0 ? { groups } : {}),
+    ...(notes.length > 0 ? { notes } : {}),
     ...(options.withPatch ? { patch: computePatch(baseline, current) } : {}),
     baseline: baselineSide,
     current: currentSide,

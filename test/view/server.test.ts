@@ -51,4 +51,22 @@ describe("aact view server startup", () => {
 
     await server.close();
   });
+
+  it("binds to localhost even when HOST names another interface", async () => {
+    // listhen reads HOST when no hostname is given; a LAN-reachable
+    // view server would leak the tokened URL over plain HTTP.
+    vi.stubEnv("HOST", "203.0.113.7");
+    try {
+      const server = await startServer({
+        authToken: TOKEN,
+        initialEnvelope: {} as never,
+        noOpen: true,
+        port: 0,
+      });
+      expect(new URL(server.url).hostname).toBe("localhost");
+      await server.close();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

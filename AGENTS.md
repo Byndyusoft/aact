@@ -25,9 +25,20 @@ npx aact skill install --dry-run    # show paths, write nothing
 npx aact skill install --force      # overwrite unmanaged directory
 ```
 
+The skill is not bundled in the npm package. `skill install` clones it
+with `git` from <https://github.com/ChS23/aact-architect-skill.git>
+(branch `main`) at install time, so it needs `git` and network access.
+Pin a branch or tag with `--ref`, or point at another repository (a fork,
+an internal mirror) with `--repo`:
+
+```bash
+npx aact skill install --claude --ref <tag>
+npx aact skill install --claude --repo https://git.example.com/aact-architect-skill.git
+```
+
 Re-running `npx aact skill install` updates an existing managed install
 in place. A `.aact-skill.json` marker file tracks managed state — never
-delete it by hand. Override the source with `--repo` and `--ref`.
+delete it by hand.
 
 To scaffold a project that aact can lint:
 
@@ -105,14 +116,20 @@ and jumping happens internally.
 ## Setup (contributors)
 
 Use **pnpm 11**, not npm or yarn. Supported Node.js lines are the
-current LTS lines tested in CI: **22** and **24**. Node 26 is allowed
-while current, but CI support starts when it becomes LTS.
+current LTS lines tested in CI: **22**, **24** and **26**. An odd-numbered
+(non-LTS) release is allowed while current, but is not tested in CI.
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm build         # unbuild → dist/, declarations + CLI shebang
 pnpm typecheck
 ```
+
+`CLAUDE.md` and `.github/copilot-instructions.md` are symlinks to
+`AGENTS.md`. Edit `AGENTS.md` and keep the links intact. On Windows, enable
+symlinks before cloning (`git config --global core.symlinks true`, plus
+Developer Mode or an elevated shell); otherwise git checks them out as
+plain text files containing the target path.
 
 ## Tests
 
@@ -193,7 +210,8 @@ and LSP defaults). Register in `src/formats/registry.ts`.
 The C4-PUML and Structurizr DSL parsers are hand-written chevrotain
 grammars under `src/formats/<name>/parser/`. Reference grammars for
 both formats live in `.parser-refs/` (fetched on demand via
-`scripts/fetch-parser-refs.sh`, not checked in).
+`scripts/fetch-parser-refs.sh`, not checked in). The script needs
+`bash` and `git`; on Windows run it from Git Bash or WSL.
 
 ## Auto-fix
 

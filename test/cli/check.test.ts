@@ -19,6 +19,11 @@ import { stripAnsi } from "../helpers/stripAnsi";
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(),
   writeFile: vi.fn(),
+  access: vi.fn(),
+  realpath: vi.fn(),
+  rename: vi.fn(),
+  stat: vi.fn(),
+  unlink: vi.fn(),
 }));
 
 vi.mock("../../src/cli/loadModel", async () => {
@@ -216,6 +221,20 @@ describe("executeCheck — exit code matrix", () => {
     expect(conflictDiags?.length ?? 0).toBeGreaterThan(0);
   });
 
+  it("stops with fix.sourceChanged when the entry file changes while loading", async () => {
+    mockLoadModel.mockResolvedValueOnce({
+      model: violatingModel(),
+      issues: [],
+    });
+    mockReadFile
+      .mockResolvedValueOnce("before load")
+      .mockResolvedValue("after load");
+    await expect(
+      executeCheck(plantumlConfig, { fix: true }),
+    ).rejects.toMatchObject({ kind: "fix.sourceChanged" });
+    expect(mockWriteFile).not.toHaveBeenCalled();
+  });
+
   it("exitCode 1 after --fix when violations remain (Codex P1 — was 0)", async () => {
     mockLoadModel
       .mockResolvedValueOnce({ model: violatingModel(), issues: [] })
@@ -364,6 +383,63 @@ describe("executeCheck — diagnostics", () => {
         kind: "fix.skipped",
         context: { rule: "crud" },
         message: expect.stringContaining("would create a dependency cycle"),
+      }),
+    );
+  });
+
+  it("does not let two redirects in one --fix close a cycle together (#22)", async () => {
+    // Each redirect is safe against the original model; applied together,
+    // orders_api → stock_api and stock_api → orders_api form a cycle.
+    const crossModel = () =>
+      makeModel({
+        elements: [
+          {
+            name: "orders_api",
+            relations: [{ to: "orders_repo" }, { to: "stock_db" }],
+          },
+          { name: "orders_repo", relations: [{ to: "orders_db" }] },
+          { name: "orders_db", kind: "ContainerDb" },
+          {
+            name: "stock_api",
+            relations: [{ to: "stock_repo" }, { to: "orders_db" }],
+          },
+          { name: "stock_repo", relations: [{ to: "stock_db" }] },
+          { name: "stock_db", kind: "ContainerDb" },
+        ],
+        boundaries: [
+          {
+            name: "orders_ctx",
+            elementNames: ["orders_api", "orders_repo", "orders_db"],
+          },
+          {
+            name: "stock_ctx",
+            elementNames: ["stock_api", "stock_repo", "stock_db"],
+          },
+        ],
+      });
+    mockLoadFormat.mockResolvedValue(fakeFormat("plantuml"));
+    mockLoadModel.mockResolvedValue({ model: crossModel(), issues: [] });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const preview = await executeCheck(
+      {
+        source: { type: "plantuml", path: "test.puml" },
+        rules: { acyclic: true, crud: true, dbPerService: true },
+      },
+      { "dry-run": true },
+    );
+
+    const redirects = (preview.data.suggestedFixes ?? [])
+      .flatMap((f) => f.edits)
+      .map((e) => ("content" in e ? e.content : ""))
+      .filter((c) =>
+        /Rel\((orders_api, stock_api|stock_api, orders_api)/.test(c),
+      );
+    expect(new Set(redirects).size).toBe(1);
+    expect(preview.diagnostics).toContainEqual(
+      expect.objectContaining({
+        kind: "fix.skipped",
+        message: expect.stringContaining("another fix in this run"),
       }),
     );
   });
@@ -749,6 +825,37 @@ describe("renderCheckText", () => {
     expect(output()).toMatch(/^::error title=acl::my_service:/m);
   });
 
+  it("adds the --fix outcome after the annotations in github-actions mode", () => {
+    const { sink, output } = captureSink();
+    renderGha(
+      buildEnvelope({
+        command: "check",
+        exitCode: 0,
+        data: {
+          mode: "fix",
+          violations: [],
+          suggestedFixes: [],
+          summary: { failed: 0, passed: 1, violations: 0 },
+          rules: [],
+          fixesApplied: {
+            count: 1,
+            remaining: 0,
+            resolved: 2,
+            introduced: 0,
+            writePath: "/abs/architecture.puml",
+            before: {
+              violations: [],
+              summary: { failed: 1, passed: 0, violations: 2 },
+            },
+          },
+        },
+        meta: { durationMs: 1, configPath: null, source: null },
+      }),
+      sink,
+    );
+    expect(stripAnsi(output())).toContain("1 fix applied");
+  });
+
   it("annotates github errors with file/line/col when sourceLocation is present", () => {
     const { sink, output } = captureSink();
     renderGha(
@@ -890,6 +997,58 @@ describe("renderCheckText", () => {
     );
     expect(output()).toContain("3 fixes applied");
     expect(output()).toContain("/abs/test.puml");
+  });
+
+  it("marks a skipped fix instead of ticking it, and credits merges per fix", () => {
+    const { sink, output } = captureSink();
+    const fix = (ruleId: string, description: string) => ({
+      ruleId,
+      description,
+      edits: [],
+    });
+    renderHuman(
+      buildEnvelope({
+        command: "check",
+        exitCode: 1,
+        data: {
+          mode: "fix",
+          violations: [],
+          suggestedFixes: [
+            fix("crud", "Route a via a_repo"),
+            fix("crud", "Route b via b_repo"),
+            fix("acl", "Add pay_acl"),
+          ],
+          summary: { failed: 1, passed: 7, violations: 1 },
+          rules: [],
+          mergedFixes: { crud: ["dbPerService"] },
+          alsoResolves: [["dbPerService"], [], []],
+          fixesApplied: {
+            count: 2,
+            remaining: 1,
+            resolved: 2,
+            introduced: 0,
+            writePath: "/abs/test.puml",
+            skipped: [{ index: 2, ruleId: "acl", description: "Add pay_acl" }],
+            before: {
+              violations: [],
+              summary: { failed: 1, passed: 7, violations: 1 },
+            },
+          },
+        },
+        meta: { durationMs: 1, configPath: null, source: null },
+      }),
+      sink,
+    );
+    const lines = output().split("\n");
+    const line = (needle: string) => lines.find((l) => l.includes(needle));
+    expect(line("Route a via a_repo")).toContain("✓");
+    expect(line("Route a via a_repo")).toContain(
+      "(also resolves: dbPerService)",
+    );
+    expect(line("Route b via b_repo")).toContain("✓");
+    expect(line("Route b via b_repo")).not.toContain("also resolves");
+    expect(line("Add pay_acl")).not.toContain("✓");
+    expect(line("Add pay_acl")).toContain("skipped");
   });
 
   it("reports violations a fix introduced instead of netting them out", () => {

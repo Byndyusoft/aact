@@ -224,6 +224,16 @@ describe("AactConfigSchema — analyze / generate / output", () => {
     ).toBe(false);
   });
 
+  it("analyze.topN: negative or fractional rejected, 0 accepted", () => {
+    expect(parses({ ...baseSource, analyze: { topN: -1 } }).success).toBe(
+      false,
+    );
+    expect(parses({ ...baseSource, analyze: { topN: 1.5 } }).success).toBe(
+      false,
+    );
+    expect(parses({ ...baseSource, analyze: { topN: 0 } }).success).toBe(true);
+  });
+
   it("analyze.topN: number accepted, string rejected", () => {
     expect(parses({ ...baseSource, analyze: { topN: 5 } }).success).toBe(true);
     expect(parses({ ...baseSource, analyze: { topN: "5" } }).success).toBe(

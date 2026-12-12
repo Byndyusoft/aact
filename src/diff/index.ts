@@ -6,7 +6,11 @@ export {
   type LoadBaselineInput,
   type LoadBaselineResult,
 } from "./baseline";
-export { computeDiff, DEFAULT_RENAME_THRESHOLD } from "./computeDiff";
+export {
+  computeDiff,
+  DEFAULT_RENAME_PAIR_BUDGET,
+  DEFAULT_RENAME_THRESHOLD,
+} from "./computeDiff";
 export type {
   BoundaryChange,
   Change,
@@ -14,6 +18,7 @@ export type {
   ChangeGroup,
   ChangeSeverity,
   DiffData,
+  DiffNote,
   DiffOptions,
   DiffSide,
   DiffSummary,

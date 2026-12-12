@@ -1,12 +1,19 @@
-import { pathToFileURL } from "node:url";
-
 import type { ModelIssue } from "../../model";
 import { issueKindMap } from "../loadModel";
-import type { SarifAdapter, SarifLog, SarifResult } from "../output";
+import type {
+  SarifAdapter,
+  SarifArtifactLocation,
+  SarifLog,
+  SarifResult,
+} from "../output";
+import {
+  computeRepoRoot,
+  sarifArtifactLocation,
+  srcRootUri,
+} from "../output/sarifUri";
 import type { ModelData } from "./model";
 
-const SARIF_SCHEMA =
-  "https://schemastore.azurewebsites.net/schemas/json/sarif-2.1.0-rtm.6.json";
+const SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json";
 const AACT_INFO_URI = "https://github.com/Byndyusoft/aact";
 
 /**
@@ -79,7 +86,10 @@ const issueMessage = (i: ModelIssue): string => {
   }
 };
 
-const issueToResult = (i: ModelIssue, sourceUri: string): SarifResult => ({
+const issueToResult = (
+  i: ModelIssue,
+  artifactLocation: SarifArtifactLocation,
+): SarifResult => ({
   // Same id as `aact model --json`'s `diagnostics[].kind` (the camelCase
   // `DiagnosticKind`), so agents key on one vocabulary across JSON and SARIF.
   ruleId: issueKindMap[i.kind],
@@ -88,7 +98,7 @@ const issueToResult = (i: ModelIssue, sourceUri: string): SarifResult => ({
   locations: [
     {
       physicalLocation: {
-        artifactLocation: { uri: sourceUri },
+        artifactLocation,
         region: { startLine: 1 },
       },
     },
@@ -96,7 +106,11 @@ const issueToResult = (i: ModelIssue, sourceUri: string): SarifResult => ({
 });
 
 export const modelSarifAdapter: SarifAdapter<ModelData> = (envelope) => {
-  const sourcePath = envelope.meta.source ?? "unknown";
+  const repoRoot = computeRepoRoot();
+  const artifactLocation = sarifArtifactLocation(
+    envelope.meta.source,
+    repoRoot,
+  );
   const seenKinds = new Set(envelope.data.issues.map((i) => i.kind));
   const rules = [...seenKinds]
     .toSorted((a, b) => a.localeCompare(b))
@@ -121,9 +135,11 @@ export const modelSarifAdapter: SarifAdapter<ModelData> = (envelope) => {
           },
         },
         originalUriBaseIds: {
-          SRCROOT: { uri: pathToFileURL(`${process.cwd()}/`).href },
+          SRCROOT: { uri: srcRootUri(repoRoot) },
         },
-        results: envelope.data.issues.map((i) => issueToResult(i, sourcePath)),
+        results: envelope.data.issues.map((i) =>
+          issueToResult(i, artifactLocation),
+        ),
       },
     ],
   };

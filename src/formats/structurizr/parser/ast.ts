@@ -355,8 +355,10 @@ export interface PropertyEntry extends AstNodeBase {
 
 /**
  * `perspectives { <name> <description> [value] ... }` — exactly 2 or 3
- * tokens per line. Maps to `Container.properties["perspective.<name>"]`
- * during toModel. See grammar.md §1.4.
+ * tokens per line — or, since Structurizr DSL 6.1, the block form
+ * `perspective <name> { description "…" value "…" url "…" }`. Both
+ * map to `Container.properties["perspective.<name>"]` during toModel.
+ * See grammar.md §1.4.
  */
 export interface PerspectivesBlock extends AstNodeBase {
   readonly kind: "perspectives";
@@ -368,6 +370,8 @@ export interface PerspectiveEntry extends AstNodeBase {
   readonly name: Identifier;
   readonly description: StringLiteral;
   readonly value?: StringLiteral;
+  /** Block form only. */
+  readonly url?: StringLiteral;
 }
 
 // ── Top-level directives ────────────────────────────────────────────────

@@ -8,7 +8,7 @@
 
 ## Why
 
-Mixing business logic with raw SQL or storage calls couples a domain service to its persistence schema and makes both harder to evolve. Funnelling data access through a dedicated repo/relay container standardises the API surface (one CRUD endpoint per data store), lets the DB owner optimise indexes and query patterns for a known shape, and lines up with the Single Responsibility and Common Closure principles — services hold logic, repos hold persistence.
+Mixing business logic with raw SQL or storage calls couples a domain service to its persistence schema and makes both harder to evolve. Funnelling data access through a dedicated repo/relay container standardises the API surface (one CRUD endpoint per data store), lets the DB owner optimise indexes and query patterns for a known shape, and lines up with the Single Responsibility and Common Closure principles — services hold logic, repos hold persistence. A repo may front more than one store (a database and its cache); single ownership of each database is what dbPerService checks. Only our own services and databases are checked — a person or an external system reaching a database is outside this rule. A repo's non-database dependency is reported without an auto-fix: where it belongs is a design decision.
 
 ## Examples
 

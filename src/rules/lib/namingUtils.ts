@@ -15,7 +15,8 @@ export const detectNamingConvention = (model: Model): NamingConvention => {
 
   const withUnderscore = names.filter((n) => n.includes("_")).length;
   const withHyphen = names.filter((n) => n.includes("-")).length;
-  const withCamel = names.filter((n) => /[a-z][A-Z]/.test(n)).length;
+  // A digit before the hump counts too: `service1Db` is camelCase.
+  const withCamel = names.filter((n) => /[a-z\d][A-Z]/.test(n)).length;
 
   if (withHyphen > withUnderscore && withHyphen > withCamel) return "kebab";
   if (withCamel > withUnderscore) return "camel";
@@ -38,4 +39,17 @@ export const joinName = (
       return `${base}_${word}`;
     }
   }
+};
+
+/**
+ * Split a model name into its scope prefix and local identifier.
+ * Structurizr `!identifiers hierarchical` names elements by dotted path
+ * (`shop.ordersDb`); a name derived for a sibling keeps the prefix and
+ * transforms only the last segment. Flat names have an empty scope.
+ */
+export const splitScopedName = (
+  name: string,
+): { readonly scope: string; readonly local: string } => {
+  const dot = name.lastIndexOf(".");
+  return { scope: name.slice(0, dot + 1), local: name.slice(dot + 1) };
 };

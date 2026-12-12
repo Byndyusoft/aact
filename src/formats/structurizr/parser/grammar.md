@@ -96,6 +96,8 @@ fixtures (Big Bank, getting-started, multi-line, etc.).
 - `!impliedRelationships true` ancestor-edge propagation
 - multi-string `tags "a" "b" "c"` form
 - perspective without explicit value records `""`
+- block-form perspective (`perspective <name> { description / value / url }`,
+  DSL 6.1) maps like the one-line form, plus `perspective.<name>.url`
 - CustomElement (`element <name>` keyword) → Container with `["Element"]` tag
 
 ### Closed (NOTABLE — landed since the original inventory)
@@ -122,7 +124,9 @@ group "Layer" }` sets `Component.properties.group = "Layer"`.
 - **Selectors `!element`/`!elements`/`!relationship`/
   `!relationships`** — declaration blocks are stripped opaque so
   selector-bearing fixtures parse cleanly; a loader warning is emitted
-  because the body is not propagated to selected model items.
+  because the body is not propagated to selected model items. The
+  selector header may hold anything up to the `{` on the same line
+  (`!elements group {`, `!elements element.type==Container {`).
 - **Bare `impliedRelationships`** — accepted alongside
   `!impliedRelationships` (reference uses case-insensitive
   bang-stripping). Both feed the same toModel strategy.
@@ -366,7 +370,10 @@ verbatim. Until that writer exists, only the block range is preserved
 
 ## 3. Parsed-then-info-issue
 
-Recognised so a legal DSL file does not crash the parser. Emits
+Recognised so a legal DSL file does not crash the parser. A block
+form is stripped through its closing `}`; a body-less statement
+(`de = deploymentEnvironment "Live"`, `containerInstance api`) is
+stripped to the end of its line. Emits
 `ModelIssue` severity=info ("deployment view is outside aact's C4
 scope; ignored") at toModel time. Not surfaced in Model, not surfaced
 in raw.

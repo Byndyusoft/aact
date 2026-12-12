@@ -6,10 +6,13 @@ import { cliCommand, cliCommandWithConfig } from "../../src/cli/run";
 
 vi.mock("../../src/cli/loadConfig", () => ({
   loadAndValidateConfig: vi.fn(),
+  configPathOfFailure: vi.fn(() => {}),
 }));
 
-const { loadAndValidateConfig } = await import("../../src/cli/loadConfig");
+const { loadAndValidateConfig, configPathOfFailure } =
+  await import("../../src/cli/loadConfig");
 const mockLoadConfig = vi.mocked(loadAndValidateConfig);
+const mockConfigPathOfFailure = vi.mocked(configPathOfFailure);
 
 // vitest.config.ts has `restoreMocks: true`, which auto-restores spies between
 // tests. So we (re-)create the spies in beforeEach and rely on the global
@@ -261,5 +264,100 @@ describe("cliCommandWithConfig", () => {
     await runCommand(cmd, { rawArgs: [] });
 
     expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("cliCommandWithConfig — positional source vs. config errors", () => {
+  beforeEach(() => {
+    mockConfigPathOfFailure.mockReset();
+  });
+
+  const makeCmd = (
+    execute: (...args: unknown[]) => Promise<{ data: null; exitCode: 0 }>,
+  ) =>
+    cliCommandWithConfig({
+      name: "check",
+      meta: { name: "check" },
+      args: {
+        json: { type: "boolean" },
+        config: { type: "string" },
+        source: { type: "positional", required: false },
+      },
+      renderText: () => {},
+      execute,
+    });
+
+  const envelope = () =>
+    JSON.parse(capturedStdout()) as {
+      exitCode: number;
+      diagnostics: { kind: string }[];
+      meta: { configPath: string | null };
+    };
+
+  it("falls back to defaults only when no config was found", async () => {
+    mockLoadConfig.mockRejectedValue(
+      new ToolError("config.missingSource", "No aact config found."),
+    );
+    const execute = vi.fn().mockResolvedValue({ data: null, exitCode: 0 });
+
+    await runCommand(makeCmd(execute), { rawArgs: ["--json", "arch.puml"] });
+
+    expect(execute).toHaveBeenCalledOnce();
+    const [, config] = execute.mock.calls[0] as [unknown, { rules: object }];
+    expect(Object.keys(config.rules).length).toBeGreaterThan(0);
+    expect(envelope().meta.configPath).toBeNull();
+    expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  it("does not paper over an invalid config with a positional source", async () => {
+    const error = new ToolError("config.invalidSchema", "source: bad");
+    mockLoadConfig.mockRejectedValue(error);
+    mockConfigPathOfFailure.mockReturnValue("/proj/aact.config.ts");
+    const execute = vi.fn();
+
+    await runCommand(makeCmd(execute), { rawArgs: ["--json", "arch.puml"] });
+
+    expect(execute).not.toHaveBeenCalled();
+    const env = envelope();
+    expect(env.exitCode).toBe(2);
+    expect(env.diagnostics[0].kind).toBe("config.invalidSchema");
+    // The discovered config is named even without --config.
+    expect(env.meta.configPath).toBe("/proj/aact.config.ts");
+    expect(exitSpy).toHaveBeenCalledWith(2);
+  });
+
+  it("does not fall back when an explicit --config is missing", async () => {
+    mockLoadConfig.mockRejectedValue(
+      new ToolError("config.missingSource", "No aact config found."),
+    );
+    const execute = vi.fn();
+
+    await runCommand(makeCmd(execute), {
+      rawArgs: ["--json", "--config", "nope.ts", "arch.puml"],
+    });
+
+    expect(execute).not.toHaveBeenCalled();
+    const env = envelope();
+    expect(env.exitCode).toBe(2);
+    expect(env.meta.configPath).toBe("nope.ts");
+  });
+
+  it("keeps the loaded configPath when a positional overrides the source", async () => {
+    mockLoadConfig.mockResolvedValue({
+      config: {
+        source: { type: "plantuml" as const, path: "./a.puml" },
+        rules: { crud: true },
+      },
+      configPath: "/proj/aact.config.ts",
+    });
+    const execute = vi.fn().mockResolvedValue({ data: null, exitCode: 0 });
+
+    await runCommand(makeCmd(execute), { rawArgs: ["--json", "b.puml"] });
+
+    expect(execute).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ rules: { crud: true } }),
+      { configPath: "/proj/aact.config.ts", source: path.resolve("b.puml") },
+    );
   });
 });

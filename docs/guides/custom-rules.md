@@ -5,10 +5,15 @@
 `RuleDefinition`, регистрация в конфиге — и оно работает рядом со встроенными.
 Полный рабочий код с тестами — в [examples/custom-rules](../../examples/custom-rules).
 
+Файлы примера импортируют `../../src` (в `rules/` — `../../../src`): так они
+работают на исходниках самого репозитория в его интеграционных тестах. В своём
+проекте поставьте пакет (`npm install -D aact`) и импортируйте из `"aact"` — как
+во всех сниппетах ниже.
+
 ## Правило — это один объект
 
 `check` получает [модель](./modeling.md) и опции, возвращает массив нарушений
-`{ target, targetKind, message }`. В реальном проекте импорт — из `aact`:
+`{ target, targetKind, message }`:
 
 ```ts
 import { defineRule, type Model } from "aact";
@@ -72,7 +77,10 @@ export default defineConfig({
 ## Как это выглядит на примере
 
 [examples/custom-rules](../../examples/custom-rules) — магазин из двух
-bounded-context'ов (`orders`, `inventory`) и брокера:
+bounded-context'ов (`orders`, `inventory`) и брокера. Чтобы запустить его у себя,
+скопируйте `aact.config.ts`, `architecture.puml` и `rules/` в проект с
+установленным `aact` и замените импорты `../../src` / `../../../src` на `"aact"`
+(в клоне репозитория пример работает как есть после `pnpm install`):
 
 ![Shop: два BC и брокер Events](assets/custom-rules/shop.svg)
 
@@ -82,8 +90,11 @@ bounded-context'ов (`orders`, `inventory`) и брокера:
   architecture.puml:8:5   error  bcIsolation      orders_svc: crosses bounded contexts (orders → inventory) via "inventory_svc" — route through *_api or a broker-tagged broker
   architecture.puml:13:5  error  requireOwnerTag  inventory_svc: missing ownership tag (expected "owner:<team>")
 
+
  ╭─────────✗ check───────────╮
+ │                           │
  │  2 violations in 2 rules  │
+ │                           │
  ╰───────────────────────────╯
 ```
 

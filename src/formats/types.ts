@@ -1,6 +1,6 @@
 import type { GenericSchema } from "valibot";
 
-import type { Element, Model, ModelIssue } from "../model";
+import type { Element, Model, ModelIssue, SourceLocation } from "../model";
 
 /**
  * Capability-based Format API. Один Format interface, capabilities
@@ -37,12 +37,75 @@ export interface FormatSyntax {
    * (`from -> to "description" "technology"`).
    */
   relationDecl(from: string, to: string, opts?: RelationDeclOptions): string;
+  /**
+   * Edits that add `tags` to an element's existing declaration in place,
+   * leaving the rest of it (nested relationships, properties, other
+   * arguments) untouched. `source` is the full text of
+   * `element.sourceLocation.file`. Returns `undefined` when the
+   * declaration can't be edited safely — the caller withholds its fix.
+   */
+  addTags?(
+    element: Element,
+    tags: readonly string[],
+    source: string,
+  ): readonly TextEdit[] | undefined;
+  /**
+   * Adapt `decl` — built by `relationDecl` — to the form of `original`, the
+   * declaration text it replaces, so a fix that rewires a relation changes
+   * its endpoints, not its presentation: a C4-PUML layout macro (`Rel_U`,
+   * `Rel_Neighbor`, `BiRel`…) stays, a Structurizr nested `-> target` keeps
+   * its implicit source when `sameSource`. Without it the plain `decl` is
+   * written.
+   */
+  restyleRelation?(decl: string, original: string, sameSource: boolean): string;
+  /**
+   * Rewrite the relation declaration `original` in place from `before` to
+   * `after`, touching only the parts that change — an endpoint, the
+   * description, the technology — so everything else the author wrote
+   * (links, sprites, extra arguments, an identifier, a properties block)
+   * survives. A bidirectional declaration becomes one-way unless
+   * `after.keepBidirectional`. Returns `undefined` when the declaration
+   * can't be edited that way; the caller then falls back to
+   * `relationDecl` + `restyleRelation`.
+   */
+  rewriteRelation?(
+    original: string,
+    before: RelationState,
+    after: RelationState & { readonly keepBidirectional?: boolean },
+  ): string | undefined;
+}
+
+/** What `rewriteRelation` compares: a relation's endpoints and labels. */
+export interface RelationState {
+  readonly from: string;
+  readonly to: string;
+  readonly description?: string;
+  readonly technology?: string;
+  readonly tags?: readonly string[];
+}
+
+/**
+ * Replace the text covered by `range` with `content`. A zero-width
+ * range is an insertion. Rules turn these into `replace` SourceEdits.
+ */
+export interface TextEdit {
+  readonly range: SourceLocation;
+  readonly content: string;
 }
 
 export interface RelationDeclOptions {
   readonly description?: string;
   readonly technology?: string;
-  readonly tags?: string;
+  /**
+   * Relation tags; each format joins them with its own separator. A plain
+   * string is still accepted (pre-3.2.0 callers) and written as-is.
+   */
+  readonly tags?: string | readonly string[];
+  /**
+   * Also the reverse edge `to → from` (C4-PUML `BiRel`; Structurizr, which
+   * has no bidirectional form, gets a second relationship).
+   */
+  readonly bidirectional?: boolean;
 }
 
 export interface FixCapability {
@@ -60,8 +123,26 @@ interface GeneratedFile {
   readonly content: string;
 }
 
+/**
+ * Something in the Model the generator could not represent in its target
+ * format (a C4 concept the format has no counterpart for). Generation
+ * still succeeds; the caller decides whether to surface it.
+ */
+export interface GenerateIssue {
+  /** Format name (`"compose"`, …). */
+  readonly source: string;
+  /** Sub-classification within the format, e.g. `"external-elements-dropped"`. */
+  readonly code: string;
+  readonly message: string;
+  /** What was left out: element / boundary names, or `from -> to` relations. */
+  readonly subjects: readonly string[];
+}
+
 export interface FormatOutput {
   readonly files: readonly GeneratedFile[];
+  /** Model content the output does not represent. Absent or empty when the
+   *  output covers the whole Model. */
+  readonly issues?: readonly GenerateIssue[];
 }
 
 /** A deterministic generation failure that the CLI can expose as a

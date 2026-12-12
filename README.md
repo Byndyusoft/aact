@@ -32,14 +32,16 @@ aact можно использовать двумя способами: как *
 В пустой папке:
 
 ```bash
-# Создаёт aact.config.ts и стартовый architecture.puml с одним
-# умышленным нарушением, чтобы было что чинить
+# Создаёт aact.config.ts и стартовый architecture.puml с умышленным
+# прямым доступом к БД, чтобы было что чинить
 npx aact init
 
-# Покажет 1 нарушение CRUD-правила (orders → orders_db напрямую)
+# Покажет 2 нарушения от одной связи orders → orders_db:
+# crud (доступ к БД в обход репозитория) и dbPerService (у БД два владельца)
 npx aact check
 
-# Применит auto-fix: добавит orders_repo как посредника к БД
+# Применит auto-fix: пустит orders → orders_db через уже существующий
+# orders_repo — одна правка закрывает оба нарушения
 npx aact check --fix
 
 # Снова чисто
@@ -52,15 +54,19 @@ npx aact check
 ### Остальные команды
 
 ```bash
-npx aact check --dry-run             # preview auto-fix без записи
-npx aact model                       # inspect нормализованной C4-модели
-npx aact analyze                     # coupling/cohesion метрики
-npx aact view                        # локальный live-workbench в браузере
-npx aact generate --format plantuml  # сгенерировать .puml из источника
-npx aact generate --format model-json
-npx aact generate --format kubernetes
-npx aact generate --format compose
+npx aact check --dry-run               # план автофикса без записи на диск
+npx aact model                         # нормализованная C4-модель
+npx aact analyze                       # метрики связности и связанности
+npx aact view                          # локальный workbench в браузере (нужен @aact/view)
+npx aact generate --format plantuml    # .puml из источника — в stdout
+npx aact generate --format model-json  # JSON-модель — в stdout
+npx aact generate --format kubernetes  # манифесты в ./k8s/ (или --output <dir>)
+npx aact generate --format compose     # docker-compose — в stdout
 ```
+
+`aact view` живёт в отдельном пакете: поставьте его рядом с aact
+(`npm i -D aact @aact/view`) или запускайте разово —
+`npx -p aact -p @aact/view aact view`.
 
 `--fix` пишет правки обратно в `source.path`. Отдельного
 `source.writePath` в v3 нет.
@@ -73,7 +79,7 @@ npx aact generate --format compose
   Использует `import type { AactConfig }` — рантайм-резолва пакета не
   происходит, поэтому `npx aact check` работает без `npm install aact`.
 - **`architecture.puml`** — стартовая C4-схема с одним сервисом,
-  одной БД и умышленным нарушением CRUD-правила. Замени на свою.
+  репозиторием, одной БД и умышленным прямым доступом к БД. Замени на свою.
 
 ```ts
 // aact.config.ts (фрагмент)
@@ -91,7 +97,7 @@ const config: AactConfig = {
     crud: true,
     dbPerService: true,
     cohesion: true,
-    stableDependencies: true,
+    stableDependencies: false,
     commonReuse: true,
   },
 };
@@ -111,6 +117,7 @@ npx aact skill install --cursor     # Cursor (тот же общий путь)
 npx aact skill install --copilot    # GitHub Copilot (тот же общий путь)
 npx aact skill install --cline      # Cline
 npx aact skill install --all        # все клиенты сразу
+npx aact skill install --ref <tag>  # закрепить версию скилла (ветка или тег)
 
 # Machine-readable команды (все поддерживают --json)
 npx aact model --json    # распарсенная C4-модель + диагностики
@@ -118,6 +125,11 @@ npx aact check --json    # violations + suggestedFixes + каталог прав
 npx aact check --sarif   # SARIF v2.1.0 для GitHub Code Scanning
 npx aact analyze --json  # метрики связности и связанности
 ```
+
+Скилл не входит в npm-пакет: `skill install` клонирует его через `git` из
+[ChS23/aact-architect-skill](https://github.com/ChS23/aact-architect-skill)
+(ветка `main`), поэтому нужны `git` и сеть. `--ref` закрепляет ветку или тег,
+`--repo` подменяет репозиторий (например, на свой форк).
 
 Exit codes: `0` чисто, `1` нарушения, `2` tool error. Форма envelope стабильна с `schemaVersion: 1` — полный контракт для агентов см. в [AGENTS.md](AGENTS.md).
 
@@ -130,11 +142,11 @@ import {
   acyclicRule,
   crudRule,
   analyzeArchitecture,
-  validateModel,
 } from "aact";
 
-// Загрузка через format — возвращает Model + diagnostic issues
-const { model, issues } = await plantumlFormat.load("architecture.puml");
+// Загрузка через format — возвращает Model + diagnostic issues.
+// `load` у Format опционален, поэтому `!` (или проверка `canLoad(format)`)
+const { model, issues } = await plantumlFormat.load!("architecture.puml");
 for (const issue of issues) console.warn(`model:`, issue);
 
 // Проверка правил — uniform signature (model, options?) => Violation[]
@@ -158,11 +170,11 @@ const ordersService = model.elements["orders"];
 
 ## Примеры
 
-Запускаемые из коробки (склонируй репо, `cd examples/<name>`, `npx aact check`):
+Запускаются в клоне репозитория: `pnpm install`, затем `cd examples/<name>` и `npx aact check`. Конфиги и правила примеров импортируют `../../src`, чтобы работать на исходниках репозитория; в своём проекте поставьте `aact` и пишите `import { defineConfig } from "aact"`.
 
-- [`examples/ecommerce-structurizr/`](examples/ecommerce-structurizr/) — Structurizr-источник с `workspace.json` + `workspace.dsl`, полный цикл правил и auto-fix.
+- [`examples/ecommerce-structurizr/`](examples/ecommerce-structurizr/) — Structurizr-источник с `workspace.json` + `workspace.dsl`: архитектура, которая проходит включённые правила без нарушений (эталон «чистого» прогона).
 - [`examples/custom-rules/`](examples/custom-rules/) — PlantUML-источник + два своих правила (`bcIsolation`, `requireOwnerTag`) через `defineConfig` / `defineRule` — как писать и подключать кастомные правила.
-- [`examples/violations-demo/`](examples/violations-demo/) — мини-набор умышленных нарушений по каждому правилу — чтобы посмотреть, как выглядит вывод и какие правки предлагает `--fix`.
+- [`examples/violations-demo/`](examples/violations-demo/) — мини-набор умышленных нарушений (`acl`, `crud`, `dbPerService`) — чтобы посмотреть, как выглядит вывод и какие правки предлагает `--fix`.
 
 Тестовые сценарии (для разработчиков пакета, запускаются через `vitest`):
 

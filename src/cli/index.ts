@@ -1,4 +1,4 @@
-import { defineCommand, runMain } from "citty";
+import { defineCommand } from "citty";
 
 import { version } from "../../package.json";
 import { analyze } from "./commands/analyze";
@@ -10,6 +10,7 @@ import { model } from "./commands/model";
 import { rule } from "./commands/rule";
 import { skill } from "./commands/skill";
 import { view } from "./commands/view";
+import { runCli } from "./main";
 
 const main = defineCommand({
   meta: {
@@ -30,4 +31,4 @@ const main = defineCommand({
   },
 });
 
-void runMain(main);
+void runCli(main);

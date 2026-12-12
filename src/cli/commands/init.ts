@@ -87,7 +87,7 @@ const config: AactConfig = {
   // Per-format generate options (aact generate)
   // generate: {
   //   plantuml: { boundaryLabel: "Our system" },
-  //   kubernetes: { path: "./fixtures/kubernetes" },
+  //   kubernetes: { path: "./k8s/" },
   // },
 
   // Default output mode. CLI \`--json\` always overrides per-invocation.
@@ -121,8 +121,8 @@ System_Boundary(checkout, "Checkout") {
   ContainerDb(orders_db, "Orders DB")
 }
 
-Rel(orders_repo, orders_db, "PostgreSQL")
-Rel(orders, orders_db, "PostgreSQL")
+Rel(orders_repo, orders_db, "reads/writes", "PostgreSQL")
+Rel(orders, orders_db, "reads orders", "PostgreSQL")
 @enduml
 `;
 
@@ -148,6 +148,36 @@ const fileSpecs: readonly FileSpec[] = [
   },
 ];
 
+/** Extensions c12 resolves a config name against (its SUPPORTED_EXTENSIONS). */
+const C12_EXTENSIONS = [
+  ".js",
+  ".ts",
+  ".mjs",
+  ".cjs",
+  ".mts",
+  ".cts",
+  ".json",
+  ".jsonc",
+  ".json5",
+  ".yaml",
+  ".yml",
+  ".toml",
+] as const;
+
+/**
+ * Every file name (relative to cwd) c12 would pick up as the aact config:
+ * `aact.config.<ext>`, the `.config/` directory variants, and the
+ * `.aactrc` rc file. Any one of them means a config already exists —
+ * writing `aact.config.ts` beside an `aact.config.mjs` would create a
+ * second config that silently takes precedence.
+ */
+const configCandidates: readonly string[] = [
+  ...C12_EXTENSIONS.map((ext) => `aact.config${ext}`),
+  ...C12_EXTENSIONS.map((ext) => `.config/aact${ext}`),
+  ...C12_EXTENSIONS.map((ext) => `.config/aact.config${ext}`),
+  ".aactrc",
+];
+
 const fileExists = async (target: string): Promise<boolean> => {
   try {
     await fs.access(target);
@@ -157,6 +187,18 @@ const fileExists = async (target: string): Promise<boolean> => {
   }
 };
 
+const findExisting = async (
+  cwd: string,
+  spec: FileSpec,
+): Promise<string | undefined> => {
+  const names = spec.kind === "config" ? configCandidates : [spec.fileName];
+  for (const name of names) {
+    const candidate = path.resolve(cwd, name);
+    if (await fileExists(candidate)) return candidate;
+  }
+  return undefined;
+};
+
 export const executeInit = async (): Promise<ExecuteResult<InitData>> => {
   const cwd = process.cwd();
   const created: InitCreated[] = [];
@@ -164,8 +206,9 @@ export const executeInit = async (): Promise<ExecuteResult<InitData>> => {
 
   for (const spec of fileSpecs) {
     const target = path.resolve(cwd, spec.fileName);
-    if (await fileExists(target)) {
-      skipped.push({ path: target, kind: spec.kind, reason: "exists" });
+    const existing = await findExisting(cwd, spec);
+    if (existing !== undefined) {
+      skipped.push({ path: existing, kind: spec.kind, reason: "exists" });
       continue;
     }
     await fs.writeFile(target, spec.content);

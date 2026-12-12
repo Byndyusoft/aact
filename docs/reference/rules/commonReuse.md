@@ -8,7 +8,7 @@
 
 ## Why
 
-Robert Martin's Common Reuse Principle: 'classes that are reused together belong in the same package.' Applied at the C4 boundary level, this means a context's public API is either consumed as a coherent whole or not at all — picking-and-choosing parts forces the boundary to maintain unstable shapes for every consumer's slice. If most consumers only need a fraction, that fraction wants to move to its own boundary; if everyone uses everything, the current boundary is correctly sized.
+Robert Martin's Common Reuse Principle: 'classes that are reused together belong in the same package.' Applied at the C4 boundary level, this means a context's public API is either consumed as a coherent whole or not at all — picking-and-choosing parts forces the boundary to maintain unstable shapes for every consumer's slice. If most consumers only need a fraction, that fraction wants to move to its own boundary; if everyone uses everything, the current boundary is correctly sized. Only our own services count: people and external systems are neither consumers nor make an element part of the public surface.
 
 ## Examples
 
@@ -21,10 +21,13 @@ System_Boundary(billing, "Billing") {
   Container(refund, "Refund")
 }
 Container(orders, "Orders")
+Container(support, "Support")
 Rel(orders, invoice, "")
+Rel(support, invoice, "")
+Rel(support, refund, "")
 ```
 
-`orders` uses 1 of 3 billing containers — partial coupling. Either `invoice` belongs elsewhere, or `orders` should pull more from `billing`.
+`invoice` and `refund` are billing's public surface (called from outside it; `tax` is private). `orders` uses only `invoice` — partial coupling. Either `refund` belongs in its own context, or `orders` should depend on all of billing's public API.
 
 **✓ Good**
 
@@ -38,7 +41,7 @@ Rel(orders, invoice, "")
 Rel(orders, tax, "")
 ```
 
-Full coverage of billing's public surface.
+`orders` is the only consumer and calls both `invoice` and `tax` — full coverage of billing's public surface.
 
 ## Resources
 

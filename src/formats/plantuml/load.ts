@@ -3,11 +3,20 @@ import fs from "node:fs/promises";
 import path from "pathe";
 
 import type { ModelIssue } from "../../model";
-import { toIncludeError } from "../_shared/includeError";
+import { IncludeNotFoundError, toIncludeError } from "../_shared/includeError";
+import type { ExpandedSource, IncludePiece } from "../_shared/includeMap";
+import {
+  describeParseErrorAt,
+  joinPieces,
+  parseErrorPosition,
+  remapIncludedLocations,
+} from "../_shared/includeMap";
+import { SourceParseError } from "../_shared/sourceParseError";
 import type { LoadResult } from "../types";
 import type { PreParseIssue } from "./parser";
 import type { ChevrotainParseError } from "./parser";
 import { parseSource } from "./parser";
+import { stripBlockComments } from "./parser/preParse";
 
 const preParseIssueToModelIssue = (issue: PreParseIssue): ModelIssue => ({
   kind: "loader-warning",
@@ -17,20 +26,39 @@ const preParseIssueToModelIssue = (issue: PreParseIssue): ModelIssue => ({
 });
 
 const HTTP_URL_RE = /^https?:\/\//iu;
-const INCLUDE_DIRECTIVES = ["!include_once", "!include_many", "!include"];
+const INCLUDE_DIRECTIVES = [
+  "!include_once",
+  "!include_many",
+  "!includesub",
+  "!include",
+];
+
+/**
+ * Set key for include bookkeeping. Windows paths are case-insensitive,
+ * so `Common.puml` and `common.puml` are one file there: keyed
+ * verbatim, `!include_once` would inline it twice and a cycle through
+ * differently-cased spellings would recurse until the stack overflows.
+ */
+const includeKey = (absPath: string): string =>
+  process.platform === "win32" ? absPath.toLowerCase() : absPath;
 
 interface IncludeDirective {
-  readonly kind: "include" | "include_once" | "include_many";
+  readonly kind: "include" | "include_once" | "include_many" | "includesub";
+  /** File part of the target. */
   readonly target: string;
+  /** `!N` / `!ID` after the file (`parts.puml!1`) — a diagram block,
+   *  or the `!startsub` name for `!includesub`. */
+  readonly selector?: string;
 }
 
 const formatPlantumlParseErrors = (
   filepath: string,
   errors: readonly ChevrotainParseError[],
+  source: ExpandedSource,
 ): string => {
   const summary = errors
     .slice(0, 5)
-    .map((e) => `  ${e.line ?? "?"}:${e.column ?? "?"} ${e.message}`)
+    .map((e) => `  ${describeParseErrorAt(filepath, source, e)} ${e.message}`)
     .join("\n");
   const more = errors.length > 5 ? `\n  ...and ${errors.length - 5} more.` : "";
   return `Failed to parse PlantUML ${filepath}:\n${summary}${more}`;
@@ -58,7 +86,7 @@ const localIncludeDirective = (line: string): IncludeDirective | undefined => {
   if (raw.length === 0 || !/\s/u.test(raw[0])) return undefined;
 
   const value = raw.trim();
-  const target =
+  let target =
     value.startsWith('"') || value.startsWith("'")
       ? stripQuoted(value)
       : (value.split(/\s+/u)[0] ?? "");
@@ -71,75 +99,361 @@ const localIncludeDirective = (line: string): IncludeDirective | undefined => {
   ) {
     return undefined;
   }
-  if (directive === "!include_once") return { kind: "include_once", target };
-  if (directive === "!include_many") return { kind: "include_many", target };
-  return { kind: "include", target };
+  let selector: string | undefined;
+  const bang = target.lastIndexOf("!");
+  if (bang > 0) {
+    selector = target.slice(bang + 1);
+    target = target.slice(0, bang);
+  }
+  const kind = directive.slice(1) as IncludeDirective["kind"];
+  return { kind, target, selector };
+};
+
+const STARTUML_RE = /^[ \t]*@startuml\b/;
+const ENDUML_RE = /^[ \t]*@enduml\b/;
+const IF_OPEN_RE = /^[ \t]*!(?:if|ifdef|ifndef)\b/;
+const ELSE_RE = /^[ \t]*!(?:else|elseif)\b/;
+const ENDIF_RE = /^[ \t]*!endif\b/;
+
+/** Index of the `@startuml` lines that open each diagram of a file. */
+const diagramStarts = (lines: readonly string[]): number[] =>
+  lines.flatMap((line, i) => (STARTUML_RE.test(line) ? [i] : []));
+
+/**
+ * Line indices of an included file that are inlined, as `keep` (the
+ * line itself) or `blank` (a `@startuml` / `@enduml` / `!startsub`
+ * wrapper: its text becomes spaces so it reaches no parser pass).
+ *
+ *   - `!includesub file!SUB` — the lines between `!startsub SUB` and
+ *     `!endsub`, every such section in order.
+ *   - `!include file!N` / `file!ID` — the N-th (0-based) diagram, or
+ *     the one opened by `@startuml(id=ID)`.
+ *   - `!include file` — the first diagram when the file has any,
+ *     otherwise the whole file.
+ *
+ * Returns undefined when the selector names nothing in the file.
+ */
+const selectLines = (
+  lines: readonly string[],
+  include: IncludeDirective | undefined,
+): LineAction[] | undefined => {
+  if (include === undefined) return lines.map(() => "keep");
+  if (include.kind === "includesub") {
+    return subsectionLines(lines, include.selector ?? "");
+  }
+  return diagramLines(lines, include.selector);
+};
+
+type LineAction = "keep" | "blank" | "skip";
+
+const subsectionLines = (
+  lines: readonly string[],
+  name: string,
+): LineAction[] | undefined => {
+  const plan: LineAction[] = lines.map(() => "skip");
+  let inside = false;
+  let found = false;
+  for (const [i, line] of lines.entries()) {
+    const start = /^[ \t]*!startsub[ \t]+(\S+)/.exec(line);
+    if (start) {
+      inside = start[1] === name;
+      found ||= inside;
+    } else if (/^[ \t]*!endsub\b/.test(line)) {
+      inside = false;
+    } else if (inside) {
+      plan[i] = "keep";
+    }
+  }
+  return found ? plan : undefined;
+};
+
+const STARTUML_ID_RE =
+  /^[ \t]*@startuml[ \t]*\([ \t]*id[ \t]*=[ \t]*([^)\s]+)[ \t]*\)/;
+
+const diagramLines = (
+  lines: readonly string[],
+  selector: string | undefined,
+): LineAction[] | undefined => {
+  const starts = diagramStarts(lines);
+  if (starts.length === 0) {
+    return selector === undefined ? lines.map(() => "keep") : undefined;
+  }
+  let first = starts[0];
+  if (selector !== undefined) {
+    const picked = /^\d+$/u.test(selector)
+      ? starts[Number(selector)]
+      : starts.find((i) => STARTUML_ID_RE.exec(lines[i])?.[1] === selector);
+    if (picked === undefined) return undefined;
+    first = picked;
+  }
+  const plan: LineAction[] = lines.map(() => "skip");
+  plan[first] = "blank";
+  for (let i = first + 1; i < lines.length; i++) {
+    if (ENDUML_RE.test(lines[i])) {
+      plan[i] = "blank";
+      break;
+    }
+    plan[i] = "keep";
+  }
+  return plan;
+};
+
+/**
+ * Mirror preParse's conditional handling: only the first branch of an
+ * `!if` is kept, so an include in an `!else` branch is never resolved.
+ * `ifStack` holds one entry per open `!if`, true once it reached its
+ * `!else`.
+ */
+const trackConditional = (ifStack: boolean[], line: string): void => {
+  if (IF_OPEN_RE.test(line)) ifStack.push(false);
+  else if (ELSE_RE.test(line) && ifStack.length > 0)
+    ifStack[ifStack.length - 1] = true;
+  else if (ENDIF_RE.test(line)) ifStack.pop();
+};
+
+const statOrUndefined = async (
+  p: string,
+): Promise<Awaited<ReturnType<typeof fs.stat>> | undefined> => {
+  try {
+    return await fs.stat(p);
+  } catch {
+    return;
+  }
+};
+
+const C4_STDLIB_FILE_RE = /^C4(?:_[A-Za-z]+)?\.puml$/u;
+
+/** Expansion budget. Each `!include` inlines its file again, so files
+ *  that include the next one twice grow the text exponentially; past
+ *  this the load stops with an error instead of running for minutes. */
+const MAX_INCLUDE_EXPANSIONS = 10_000;
+const MAX_EXPANDED_CHARS = 64 * 1024 * 1024;
+
+interface ExpandContext {
+  readonly stack: Set<string>;
+  /** Includes inlined and characters read so far, against the budget. */
+  expansions: number;
+  chars: number;
+  /** File system lookups by absolute path — a file included many times
+   *  is stat-ed, resolved and read once. */
+  readonly fsCache: Map<string, Promise<unknown>>;
+  readonly includedOnce: Set<string>;
+  /** Warnings for includes that could not be inlined but did not fail
+   *  the load (inside a conditional, or a missing `!N` / `!SUB`). */
+  readonly issues: ModelIssue[];
+}
+
+const cached = <T>(
+  ctx: ExpandContext,
+  key: string,
+  load: () => Promise<T>,
+): Promise<T> => {
+  let hit = ctx.fsCache.get(key) as Promise<T> | undefined;
+  if (hit === undefined) {
+    hit = load();
+    ctx.fsCache.set(key, hit);
+  }
+  return hit;
+};
+
+const realpathOf = (ctx: ExpandContext, p: string): Promise<string> =>
+  cached(ctx, `realpath:${p}`, () => fs.realpath(p));
+
+const includeWarning = (message: string, code: string): ModelIssue => ({
+  kind: "loader-warning",
+  source: "plantuml",
+  code,
+  message,
+});
+
+const lineEnding = (line: string): string => {
+  if (line.endsWith("\r\n")) return "\r\n";
+  if (line.endsWith("\n")) return "\n";
+  return "";
 };
 
 const expandPlantumlIncludes = async (
   filepath: string,
-  stack = new Set<string>(),
-  includedOnce = new Set<string>(),
-): Promise<string> => {
+  ctx: ExpandContext,
+  include?: IncludeDirective,
+): Promise<IncludePiece[]> => {
   const absPath = path.resolve(filepath);
-  if (stack.has(absPath)) {
+  // Keyed by the real path, so a cycle through a symlink (`loop -> .`)
+  // is caught instead of recursing until ELOOP.
+  const key = includeKey(await realpathOf(ctx, absPath));
+  if (ctx.stack.has(key)) {
     throw new Error(`PlantUML include cycle detected: ${absPath}`);
   }
 
-  stack.add(absPath);
+  ctx.stack.add(key);
   try {
-    const raw = await fs.readFile(absPath, "utf8");
-    const out: string[] = [];
-    let lineNumber = 0;
-    for (const line of raw.split(/(?<=\n)/u)) {
-      lineNumber += 1;
-      let newline = "";
-      if (line.endsWith("\r\n")) newline = "\r\n";
-      else if (line.endsWith("\n")) newline = "\n";
+    const raw = await cached(ctx, `read:${absPath}`, () =>
+      fs.readFile(absPath, "utf8"),
+    );
+    ctx.chars += raw.length;
+    if (ctx.chars > MAX_EXPANDED_CHARS) {
+      throw new Error(
+        `PlantUML !include expansion exceeds ${MAX_EXPANDED_CHARS / 1024 / 1024} MiB of text (at ${absPath}) — a file is probably included repeatedly; use !include_once.`,
+      );
+    }
+    const lines = raw.split(/(?<=\n)/u);
+    // Directives are read from a copy with block comments blanked —
+    // same length, same line breaks — so a commented-out `!include`
+    // is never resolved.
+    const masked = stripBlockComments(raw).split(/(?<=\n)/u);
+    const plan = selectLines(
+      masked.map((l) => l.slice(0, l.length - lineEnding(l).length)),
+      include,
+    );
+    if (plan === undefined) {
+      const what = include?.kind === "includesub" ? "!startsub" : "diagram";
+      ctx.issues.push(
+        includeWarning(
+          `!${include?.kind} "${include?.target}!${include?.selector}" names no ${what} in ${absPath}; nothing was included.`,
+          "include-not-expanded",
+        ),
+      );
+      return [];
+    }
+    const out: IncludePiece[] = [];
+    const ifStack: boolean[] = [];
+    let lineOffset = 0;
+    for (const [index, line] of lines.entries()) {
+      const piece: IncludePiece = {
+        text: line,
+        file: absPath,
+        offset: lineOffset,
+        line: index + 1,
+      };
+      lineOffset += line.length;
+      const action = plan[index];
+      if (action === "skip") continue;
+      if (action === "blank") {
+        out.push({ ...piece, text: line.replaceAll(/[^\r\n]/gu, " ") });
+        continue;
+      }
+      const newline = lineEnding(line);
+      const content = masked[index].slice(
+        0,
+        masked[index].length - newline.length,
+      );
 
-      const content = newline ? line.slice(0, -newline.length) : line;
-      const include = localIncludeDirective(content);
-      if (include === undefined) {
-        out.push(line);
+      trackConditional(ifStack, content);
+
+      const directive = localIncludeDirective(content);
+      if (directive === undefined || ifStack.includes(true)) {
+        out.push(piece);
         continue;
       }
 
-      const includePath = path.resolve(path.dirname(absPath), include.target);
-      if (include.kind === "include_once" && includedOnce.has(includePath)) {
-        if (newline) out.push(newline);
-        continue;
-      }
-      if (include.kind === "include_once") includedOnce.add(includePath);
-
-      let expanded: string;
-      try {
-        expanded = await expandPlantumlIncludes(
-          includePath,
-          stack,
-          includedOnce,
+      const includePath = path.resolve(path.dirname(absPath), directive.target);
+      const site = {
+        missingPath: includePath,
+        target: directive.target,
+        includedFrom: absPath,
+        line: index + 1,
+        column: content.length - content.trimStart().length + 1,
+      };
+      const where = `"${directive.target}" (included from ${absPath}:${site.line}:${site.column})`;
+      // A directory fails with a bare EISDIR and a FIFO blocks the read
+      // forever: only regular files are read.
+      const stat = await cached(ctx, `stat:${includePath}`, () =>
+        statOrUndefined(includePath),
+      );
+      if (stat !== undefined && !stat.isFile()) {
+        throw new Error(
+          `PlantUML !include target is not a regular file: ${includePath}, ${where}.`,
         );
+      }
+      if (++ctx.expansions > MAX_INCLUDE_EXPANSIONS) {
+        throw new Error(
+          `PlantUML !include expansion exceeds ${MAX_INCLUDE_EXPANSIONS} included files at ${where} — a file is probably included repeatedly; use !include_once.`,
+        );
+      }
+      const includeOnceKey = includeKey(
+        stat === undefined ? includePath : await realpathOf(ctx, includePath),
+      );
+      if (
+        directive.kind === "include_once" &&
+        ctx.includedOnce.has(includeOnceKey)
+      ) {
+        if (newline) out.push({ text: newline });
+        continue;
+      }
+      if (directive.kind === "include_once")
+        ctx.includedOnce.add(includeOnceKey);
+
+      let expanded: IncludePiece[];
+      try {
+        expanded = await expandPlantumlIncludes(includePath, ctx, directive);
       } catch (error) {
         // A missing include must name the include, not the entry point
         // the CLI happened to be pointed at.
-        throw toIncludeError(
-          error,
-          {
-            missingPath: includePath,
-            target: include.target,
-            includedFrom: absPath,
-            line: lineNumber,
-            column: content.length - content.trimStart().length + 1,
-          },
-          "PlantUML",
-        );
+        const mapped = toIncludeError(error, site, "PlantUML");
+        // Inside an `!if` the include may be meant for another
+        // environment (`!ifdef LOCAL_DEV`): warn, keep loading.
+        if (
+          ifStack.length > 0 &&
+          mapped instanceof IncludeNotFoundError &&
+          mapped.site === site
+        ) {
+          ctx.issues.push(
+            includeWarning(
+              `Included file not found: ${includePath} (referenced as "${directive.target}" inside an !if block at ${absPath}:${site.line}); it was skipped.`,
+              "include-not-found",
+            ),
+          );
+          out.push({ ...piece, text: line.replaceAll(/[^\r\n]/gu, " ") });
+          continue;
+        }
+        throw mapped;
       }
-      out.push(expanded);
-      if (newline && !expanded.endsWith("\n")) out.push(newline);
+      out.push(...expanded);
+      if (newline && !(expanded.at(-1)?.text.endsWith("\n") ?? false)) {
+        out.push({ text: newline });
+      }
     }
-    return out.join("");
+    return out;
   } finally {
-    stack.delete(absPath);
+    ctx.stack.delete(key);
   }
+};
+
+/**
+ * Preprocessor notes (`!procedure` body not expanded, `!if` branch
+ * ignored) raised inside included files. A vendored C4-PlantUML stdlib
+ * defines hundreds of procedures, so per-body notes would bury the
+ * user's own: notes from the stdlib files are dropped, those from
+ * other included files fold into one note per file.
+ */
+const foldIncludedPreprocessorIssues = (
+  issues: readonly PreParseIssue[],
+  entry: string,
+  expanded: ExpandedSource,
+): ModelIssue[] => {
+  const out: ModelIssue[] = [];
+  const perFile = new Map<string, number>();
+  for (const issue of issues) {
+    const file =
+      issue.category === "preprocessor" && expanded.hasIncludes
+        ? remapIncludedLocations(issue.range, expanded)?.file
+        : undefined;
+    if (file === undefined || file === entry) {
+      out.push(preParseIssueToModelIssue(issue));
+      continue;
+    }
+    if (C4_STDLIB_FILE_RE.test(path.basename(file))) continue;
+    perFile.set(file, (perFile.get(file) ?? 0) + 1);
+  }
+  for (const [file, count] of perFile) {
+    out.push({
+      kind: "loader-warning",
+      source: "plantuml",
+      code: "preparse-info",
+      message: `${count} preprocessor block(s) in included ${file} (\`!procedure\` bodies, \`!if\` branches, loops, macro calls) were not expanded.`,
+    });
+  }
+  return out;
 };
 
 /**
@@ -156,16 +470,42 @@ const expandPlantumlIncludes = async (
  */
 export const load = async (filePath: string): Promise<LoadResult> => {
   const filepath = path.resolve(filePath);
-  const raw = await expandPlantumlIncludes(filepath);
-  const result = parseSource(raw, filepath);
-  if (result.parseErrors.length > 0) {
-    throw new Error(formatPlantumlParseErrors(filepath, result.parseErrors));
+  const entryStat = await fs.stat(filepath);
+  if (!entryStat.isFile()) {
+    throw new Error(`Not a regular file: ${filepath}`);
   }
-  return {
-    model: result.model,
-    issues: [
-      ...result.issues,
-      ...result.preParseIssues.map(preParseIssueToModelIssue),
-    ],
+  const ctx: ExpandContext = {
+    stack: new Set(),
+    expansions: 0,
+    chars: 0,
+    fsCache: new Map(),
+    includedOnce: new Set(),
+    issues: [],
   };
+  const expanded = joinPieces(
+    filepath,
+    await expandPlantumlIncludes(filepath, ctx),
+  );
+  const result = parseSource(expanded.text, filepath);
+  if (result.parseErrors.length > 0) {
+    throw new SourceParseError(
+      formatPlantumlParseErrors(filepath, result.parseErrors, expanded),
+      parseErrorPosition(filepath, expanded, result.parseErrors[0]),
+    );
+  }
+  return remapIncludedLocations(
+    {
+      model: result.model,
+      issues: [
+        ...ctx.issues,
+        ...result.issues,
+        ...foldIncludedPreprocessorIssues(
+          result.preParseIssues,
+          filepath,
+          expanded,
+        ),
+      ],
+    },
+    expanded,
+  );
 };

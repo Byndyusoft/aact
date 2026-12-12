@@ -8,7 +8,7 @@
 
 ## Why
 
-When two or more services share a database, the schema becomes a multi-team coupling point: every column rename, index change, or migration needs coordination across teams that otherwise wouldn't talk. This is the canonical 'shared database antipattern' — it kills the independence promise of microservices. One repo/relay container owns the DB, exposes a typed API, and absorbs all schema churn behind it. Other services consume the API, not the rows.
+When two or more services share a database, the schema becomes a multi-team coupling point: every column rename, index change, or migration needs coordination across teams that otherwise wouldn't talk. This is the canonical 'shared database antipattern' — it kills the independence promise of microservices. One repo/relay container owns the DB, exposes a typed API, and absorbs all schema churn behind it. Other services consume the API, not the rows. A transactional-outbox relay that reads the outbox table next to the owner doesn't make the database shared, and people and external systems are not owners. Without a tagged owner, --fix routes through the accessor closest to the database in the boundary tree, or leaves the violation alone when there is no single closest one.
 
 ## Examples
 

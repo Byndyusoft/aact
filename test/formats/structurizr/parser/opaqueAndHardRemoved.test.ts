@@ -185,6 +185,41 @@ describe("Structurizr parser — auxiliary directives (!docs / !script / etc)", 
     );
   });
 
+  it("strips selector blocks whatever the selector expression is", () => {
+    // `group` lexes as a keyword, `==` as two `=` — the header is
+    // skipped up to the `{` on the same line regardless.
+    const src = `workspace {
+      model {
+        user = person "User"
+        group = group "Group" {
+          softwareSystem "A"
+        }
+        !elements group {
+          user -> this "Uses"
+        }
+        !elements element.type==SoftwareSystem {
+          tag "x"
+        }
+      }
+    }`;
+    const { model, parseErrors, opaqueBlocks } = parse(src);
+    expect(parseErrors).toEqual([]);
+    expect(opaqueBlocks.map((b) => b.name)).toEqual(["!elements", "!elements"]);
+    expect(Object.keys(model.elements)).toHaveLength(2);
+    expect(model.elements.user?.relations).toEqual([]);
+  });
+
+  it("leaves a selector without a same-line `{` to the parser", () => {
+    const { parseErrors } = parse(`workspace {
+      model {
+        !element api
+        {
+        }
+      }
+    }`);
+    expect(parseErrors.length).toBeGreaterThan(0);
+  });
+
   it("strips `archetypes { ... }` block (declaration parses cleanly)", () => {
     // Reference fixture `archetypes.dsl` declares alias→base-kind
     // mappings; aact does not yet support alias usages in the model
