@@ -2,6 +2,7 @@ import consola from "consola";
 
 import type { Element, Model, Relation, SourceLocation } from "../model";
 import { allElements, getElement, targetOf } from "../model";
+import { hasTag } from "./lib/elementRoles";
 import { insertLinesAfter, isWithin, replaceRelation } from "./lib/fixText";
 import {
   DEFAULT_ACL_NAME_PATTERNS,
@@ -40,7 +41,7 @@ export interface AclOptions {
  *  with naming conventions, and tagged-by-the-book modern projects. */
 const isAcl = (element: Element, options: AclOptions | undefined): boolean => {
   const tag = options?.tag ?? "acl";
-  if (element.tags.includes(tag)) return true;
+  if (hasTag(element.tags, tag)) return true;
   return matchesAnyName(
     element.name,
     options?.namePatterns ?? DEFAULT_ACL_NAME_PATTERNS,
@@ -184,18 +185,19 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
       const externalRelations = foreignRelations(model, element);
 
       if (!isAcl(element, options) && externalRelations.length > 0) {
-        const names = externalRelations.map((r) => r.to).join(", ");
-        const label = externalRelations.length === 1 ? "system" : "systems";
+        const targets = [...new Set(externalRelations.map((r) => r.to))];
+        const names = targets.join(", ");
+        const label = targets.length === 1 ? "system" : "systems";
         // Anchor on the first offending edge — lint-style "click on
         // violation, jump to the Rel line that broke the rule".
         const firstEdge = externalRelations[0];
         const related: RelatedLocation[] = [];
-        for (const r of externalRelations) {
-          const target = getElement(model, r.to);
+        for (const name of targets) {
+          const target = getElement(model, name);
           if (target?.sourceLocation) {
             related.push({
               sourceLocation: target.sourceLocation,
-              message: `external system: ${r.to}`,
+              message: `external system: ${name}`,
             });
           }
         }

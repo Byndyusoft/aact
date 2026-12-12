@@ -5,7 +5,7 @@ import path from "node:path";
 import { executeCheck } from "../../src/cli/commands/check";
 import { loadModel } from "../../src/cli/loadModel";
 import type { AactConfig } from "../../src/config";
-import type { SourceLocation } from "../../src/model";
+import type { Model, SourceLocation } from "../../src/model";
 import { crudRule } from "../../src/rules";
 import type { RuleDefinition, SourceEdit } from "../../src/rules/types";
 
@@ -80,34 +80,70 @@ describe("check --fix — fixesApplied.count", () => {
 
 describe("check --fix — a fix lands whole or not at all", () => {
   it("drops every edit of a fix that overlaps an earlier one", async () => {
-    // acl and crud both rewrite the one relation; before, crud's new repo
-    // landed while its redirect was dropped — an orphan repo.
+    // Before, the second fix's new element landed while its redirect was
+    // dropped as a conflict — an orphan element, "2 fixes applied".
     const file = await source(
       "a.puml",
       [
         'Container(svc, "Svc")',
-        'ContainerDb_Ext(partner_db, "Partner DB")',
-        'Rel(svc, partner_db, "reads", "JDBC")',
+        'Container(api, "API")',
+        'Rel(svc, api, "calls")',
         "",
       ].join("\n"),
     );
+    const rule = (
+      name: string,
+      edits: (model: Model) => SourceEdit[],
+    ): RuleDefinition => ({
+      name,
+      description: name,
+      check: () => [{ target: "svc", targetKind: "element", message: name }],
+      fix: ({ model }) => [
+        { ruleId: name, description: `${name} fix`, edits: edits(model) },
+      ],
+    });
+    const relation = (model: Model) =>
+      model.elements.svc.relations[0].sourceLocation!;
     const result = await executeCheck(
-      pumlConfig(file, { rules: { acl: true, crud: true } }),
+      pumlConfig(file, {
+        customRules: [
+          rule("first", (model) => [
+            {
+              kind: "replace",
+              range: relation(model),
+              content: 'Rel(svc, api, "first")',
+            },
+          ]),
+          rule("second", (model) => [
+            {
+              kind: "insert-after",
+              anchor: model.elements.svc.sourceLocation!,
+              content: '\nContainer(orphan, "Orphan")',
+            },
+            {
+              kind: "replace",
+              range: relation(model),
+              content: 'Rel(svc, orphan, "second")',
+            },
+          ]),
+        ],
+      }),
       { fix: true },
     );
     const after = await readFile(file, "utf8");
-    expect(after).not.toContain("partner_repo");
+    expect(after).toContain('Rel(svc, api, "first")');
+    expect(after).not.toContain("orphan");
     expect(result.data.fixesApplied?.count).toBe(1);
     expect(result.data.fixesApplied?.skipped).toEqual([
-      expect.objectContaining({ ruleId: "crud" }),
+      { index: 1, ruleId: "second", description: "second fix" },
     ]);
     const conflicts = result.diagnostics?.filter(
       (d) => d.kind === "fix.editConflict",
     );
     expect(conflicts).toHaveLength(1);
     expect(conflicts?.[0].context).toMatchObject({
-      rule: "crud",
-      keptRule: "acl",
+      rule: "second",
+      keptRule: "first",
     });
   });
 

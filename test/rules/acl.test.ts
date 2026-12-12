@@ -729,3 +729,35 @@ describe("aclRule.fix — one ACL per external system", () => {
     ).toEqual([]);
   });
 });
+
+describe("aclRule.check — tags and message", () => {
+  it("matches the ACL tag in any case", () => {
+    const model = makeModel({
+      elements: [
+        { name: "y", tags: ["ACL"], relations: [{ to: "ext_system" }] },
+        extSystem,
+      ],
+    });
+    expect(aclRule.check(model)).toEqual([]);
+  });
+
+  it("names each external system once", () => {
+    const model = makeModel({
+      elements: [
+        {
+          name: "svc",
+          relations: [
+            { to: "ext_system", description: "a" },
+            { to: "ext_system", description: "b" },
+          ],
+        },
+        extSystem,
+      ],
+    });
+    const [v] = aclRule.check(model);
+    expect(v.message).toBe(
+      "calls external system ext_system without an ACL layer",
+    );
+    expect(v.relatedLocations).toHaveLength(1);
+  });
+});
