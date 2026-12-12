@@ -13,11 +13,13 @@ export type RelationStyle = "sync" | "async" | "unspecified";
 export interface BoundaryAnalysis {
   readonly name: string;
   readonly label: string;
-  /** Edges that start and end inside this boundary's element set. */
+  /** Edges that start and end inside this boundary's transitive element
+   *  set (its own elements plus those of nested sub-boundaries, at any
+   *  depth). */
   readonly cohesion: number;
-  /** Edges that cross this boundary's element set — going either to a
-   *  sibling sub-boundary, to an unrelated element, or outside the
-   *  parent's scope (attributed to the parent in that case). */
+  /** Edges that start inside this boundary's transitive element set and
+   *  end outside it. Each boundary is measured independently — an edge
+   *  can be coupling for a nested boundary and cohesion for its parent. */
   readonly coupling: number;
   /** Of `coupling`, how many are classified as synchronous interactions. */
   readonly syncCoupling: number;
@@ -63,8 +65,8 @@ export interface CyclesInfo {
    *  `self-relation` issues and excluded from this count to avoid
    *  double-counting. */
   readonly count: number;
-  /** Element names of the smallest non-trivial cycle, in traversal order.
-   *  `null` when no cycles exist. */
+  /** Element names of a shortest directed cycle, in edge direction —
+   *  `[a, b, c]` reads `a → b → c → a`. `null` when no cycles exist. */
   readonly smallest: readonly string[] | null;
 }
 
@@ -170,80 +172,51 @@ const incrementStyleBucket = (
   else boundary.unspecifiedCoupling++;
 };
 
+/**
+ * Transitive element set of a boundary: its own `elementNames` plus
+ * every element of every nested sub-boundary, at any depth. The
+ * `visited` guard keeps a malformed (cyclic) nesting from recursing
+ * forever — `validateModel` reports the cycle separately.
+ */
+const collectMembers = (
+  model: Model,
+  boundary: Boundary,
+  into: Set<string>,
+  visited: Set<string>,
+): Set<string> => {
+  if (visited.has(boundary.name)) return into;
+  visited.add(boundary.name);
+  for (const name of boundary.elementNames) into.add(name);
+  for (const childName of boundary.boundaryNames) {
+    const child = getBoundary(model, childName);
+    if (child) collectMembers(model, child, into, visited);
+  }
+  return into;
+};
+
+/**
+ * Classify one relation against one boundary's transitive member set.
+ * Every boundary is classified independently — a nested boundary's
+ * numbers are never pushed into its parent:
+ *   - both ends inside → cohesion;
+ *   - source inside, target outside → coupling (efferent);
+ *   - source outside → not this boundary's edge.
+ */
 const classifyRelationForBoundary = (
-  names: Set<string>,
-  childNames: Set<string> | undefined,
-  parentBoundary: Boundary | undefined,
+  members: ReadonlySet<string>,
   from: Element,
   relation: Relation,
   style: RelationStyle,
   result: MutableBoundaryAnalysis,
-  parentResult: MutableBoundaryAnalysis | undefined,
 ): void => {
-  if (!names.has(from.name)) return;
-
-  if (names.has(relation.to)) {
+  if (!members.has(from.name)) return;
+  if (members.has(relation.to)) {
     result.cohesion++;
     return;
   }
-
-  const isInParentSibling = childNames?.has(relation.to) ?? false;
-
-  if (!parentBoundary || isInParentSibling) {
-    result.coupling++;
-    incrementStyleBucket(result, style);
-    result.couplingRelations.push({ from: from.name, to: relation.to });
-    if (parentResult) parentResult.cohesion++;
-  } else if (parentResult) {
-    parentResult.coupling++;
-    incrementStyleBucket(parentResult, style);
-    parentResult.couplingRelations.push({
-      from: from.name,
-      to: relation.to,
-    });
-  }
-};
-
-interface BoundaryLookups {
-  nameSet: Set<string>;
-  childNames: Set<string> | undefined;
-  parentBoundary: Boundary | undefined;
-}
-
-const buildBoundaryLookups = (model: Model): Map<string, BoundaryLookups> => {
-  const boundaries = Object.values(model.boundaries);
-  const nameSets = new Map(
-    boundaries.map((b) => [b.name, new Set(b.elementNames)]),
-  );
-
-  const parentMap = new Map<string, Boundary>();
-  for (const b of boundaries) {
-    for (const childName of b.boundaryNames) {
-      const child = getBoundary(model, childName);
-      if (child) parentMap.set(child.name, b);
-    }
-  }
-
-  const result = new Map<string, BoundaryLookups>();
-  for (const b of boundaries) {
-    const parentBoundary = parentMap.get(b.name);
-    let childNames: Set<string> | undefined;
-    if (parentBoundary) {
-      childNames = new Set<string>();
-      for (const siblingName of parentBoundary.boundaryNames) {
-        const sibling = getBoundary(model, siblingName);
-        if (sibling) {
-          for (const cName of sibling.elementNames) childNames.add(cName);
-        }
-      }
-    }
-    result.set(b.name, {
-      nameSet: nameSets.get(b.name)!,
-      childNames,
-      parentBoundary,
-    });
-  }
-  return result;
+  result.coupling++;
+  incrementStyleBucket(result, style);
+  result.couplingRelations.push({ from: from.name, to: relation.to });
 };
 
 const computeRatio = (cohesion: number, coupling: number): number | null => {
@@ -257,10 +230,9 @@ const analyzeBoundaries = (
   relations: readonly RelationWithSource[],
   styles: ReadonlyMap<Relation, RelationStyle>,
 ): BoundaryAnalysis[] => {
-  const lookups = buildBoundaryLookups(model);
   const results = new Map<string, MutableBoundaryAnalysis>();
   for (const boundary of Object.values(model.boundaries)) {
-    results.set(boundary.name, {
+    const result: MutableBoundaryAnalysis = {
       name: boundary.name,
       label: boundary.label,
       cohesion: 0,
@@ -270,24 +242,16 @@ const analyzeBoundaries = (
       unspecifiedCoupling: 0,
       ratio: null,
       couplingRelations: [],
-    });
-  }
-  for (const boundary of Object.values(model.boundaries)) {
-    const { nameSet, childNames, parentBoundary } = lookups.get(boundary.name)!;
-    const result = results.get(boundary.name)!;
-    const parentResult = parentBoundary
-      ? results.get(parentBoundary.name)
-      : undefined;
+    };
+    results.set(boundary.name, result);
+    const members = collectMembers(model, boundary, new Set(), new Set());
     for (const { from, relation } of relations) {
       classifyRelationForBoundary(
-        nameSet,
-        childNames,
-        parentBoundary,
+        members,
         from,
         relation,
         styles.get(relation) ?? "unspecified",
         result,
-        parentResult,
       );
     }
   }
@@ -341,7 +305,9 @@ const topN = <T extends { count: number }>(
   [...items]
     .filter((it) => it.count > 0)
     .sort((a, b) => b.count - a.count || 0)
-    .slice(0, n);
+    // Library callers bypass config validation: a negative `n` would
+    // make `slice` drop items from the end instead of returning none.
+    .slice(0, Math.max(0, n));
 
 const analyzeHotspots = (
   model: Model,
@@ -446,8 +412,57 @@ const findCycles = (model: Model): CyclesInfo => {
   // SCCs with a self-edge) are surfaced as ModelIssue separately.
   const cycles = sccs.filter((scc) => scc.length > 1);
   if (cycles.length === 0) return { count: 0, smallest: null };
-  cycles.sort((a, b) => a.length - b.length);
-  return { count: cycles.length, smallest: cycles[0] };
+  let shortest: string[] | undefined;
+  for (const scc of cycles) {
+    const candidate = shortestCycleIn(scc, adjacency, elements);
+    if (!shortest || candidate.length < shortest.length) shortest = candidate;
+  }
+  return { count: cycles.length, smallest: shortest! };
+};
+
+/**
+ * Shortest directed cycle inside one strongly-connected component, in
+ * edge direction (`[a, b, c]` means `a → b → c → a`). BFS from every
+ * member, restricted to the component, finds the shortest path back to
+ * the start; the overall minimum wins. Members are tried in model
+ * declaration order so ties resolve deterministically. O(V · (V + E))
+ * per component — fine at C4 scale.
+ */
+const shortestCycleIn = (
+  scc: readonly string[],
+  adjacency: ReadonlyMap<string, readonly string[]>,
+  elements: readonly Element[],
+): string[] => {
+  const members = new Set(scc);
+  const starts = elements.map((e) => e.name).filter((n) => members.has(n));
+  let best: string[] | undefined;
+  for (const start of starts) {
+    const parent = new Map<string, string>();
+    const queue: string[] = [start];
+    let closing: string | undefined;
+    for (let i = 0; i < queue.length && closing === undefined; i++) {
+      const v = queue[i];
+      for (const w of adjacency.get(v)!) {
+        // Self-loops are `self-relation` issues, not cycles here.
+        if (!members.has(w) || w === v) continue;
+        if (w === start) {
+          closing = v;
+          break;
+        }
+        if (parent.has(w)) continue;
+        parent.set(w, v);
+        queue.push(w);
+      }
+    }
+    // Every member of a non-trivial SCC lies on a cycle, so BFS always
+    // gets back to `start`.
+    const path: string[] = [];
+    for (let v = closing!; v !== start; v = parent.get(v)!) path.push(v);
+    path.push(start);
+    path.reverse();
+    if (!best || path.length < best.length) best = path;
+  }
+  return best!;
 };
 
 const analyzeModel = (
