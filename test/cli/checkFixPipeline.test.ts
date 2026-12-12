@@ -702,3 +702,250 @@ describe("check — nothing enabled", () => {
     );
   });
 });
+
+describe("check --fix — custom rule contract", () => {
+  const svc = 'Container(svc, "Svc")\n';
+  const ok = () => [
+    { target: "svc", targetKind: "element" as const, message: "m" },
+  ];
+  const run = async (rule: Partial<RuleDefinition>, fix = true) => {
+    const file = await source("a.puml", svc);
+    return executeCheck(
+      pumlConfig(file, {
+        customRules: [
+          { name: "custom", description: "custom", check: ok, ...rule },
+        ] as RuleDefinition[],
+      }),
+      { fix },
+    );
+  };
+
+  it.each([
+    [
+      "an async check",
+      { check: () => Promise.resolve(ok()) },
+      "must be synchronous",
+    ],
+    [
+      "a violation without targetKind",
+      { check: () => [{ target: "svc", message: "m" }] },
+      "invalid violation at index 0",
+    ],
+    [
+      "a violation with a bad targetKind",
+      { check: () => [{ target: "svc", targetKind: "banana", message: "m" }] },
+      "invalid violation at index 0",
+    ],
+    ["a non-array fix result", { fix: () => ({}) }, "a non-array"],
+    ["an async fix", { fix: () => Promise.resolve([]) }, "must be synchronous"],
+    ["a null fix entry", { fix: () => [null] }, "a non-object fix at index 0"],
+    [
+      "a fix of another rule",
+      { fix: () => [{ ruleId: "crud", description: "d", edits: [] }] },
+      'ruleId "crud"',
+    ],
+    [
+      "a fix without a description",
+      { fix: () => [{ ruleId: "custom", edits: [] }] },
+      "without a string description",
+    ],
+    [
+      "a fix without edits",
+      { fix: () => [{ ruleId: "custom", description: "d", edits: null }] },
+      "without an edits array",
+    ],
+    [
+      "an edit of an unknown kind",
+      {
+        fix: () => [
+          { ruleId: "custom", description: "d", edits: [{ kind: "zap" }] },
+        ],
+      },
+      'unknown kind "zap"',
+    ],
+    [
+      "an edit that isn't an object",
+      { fix: () => [{ ruleId: "custom", description: "d", edits: [1] }] },
+      "not an object",
+    ],
+    [
+      "an edit without a location",
+      {
+        fix: () => [
+          {
+            ruleId: "custom",
+            description: "d",
+            edits: [{ kind: "remove", range: { file: "x" } }],
+          },
+        ],
+      },
+      "no valid range location",
+    ],
+  ] as unknown as [string, Partial<RuleDefinition>, string][])(
+    "names the rule for %s",
+    async (_label, rule, detail) => {
+      const failure = run(rule);
+      await expect(failure).rejects.toMatchObject({
+        kind: "config.invalidCustomRule",
+      });
+      await expect(failure).rejects.toThrow(/Rule "custom"/);
+      await expect(failure).rejects.toThrow(detail);
+    },
+  );
+
+  it("rejects an edit without content", async () => {
+    await expect(
+      run({
+        fix: ({ model }) => [
+          {
+            ruleId: "custom",
+            description: "d",
+            edits: [
+              {
+                kind: "insert-after",
+                anchor: model.elements.svc.sourceLocation!,
+              } as SourceEdit,
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow("no string content");
+  });
+
+  it("rejects an edit past the end of the file before writing anything", async () => {
+    const file = await source("a.puml", svc);
+    const failure = executeCheck(
+      pumlConfig(file, {
+        customRules: [
+          {
+            name: "custom",
+            description: "custom",
+            check: ok,
+            fix: ({ model }) => {
+              const loc = model.elements.svc.sourceLocation!;
+              const far = { ...loc.end, offset: 999_999 };
+              return [
+                {
+                  ruleId: "custom",
+                  description: "d",
+                  edits: [
+                    {
+                      kind: "insert-after",
+                      anchor: { ...loc, start: far, end: far },
+                      content: "X",
+                    },
+                  ],
+                },
+              ];
+            },
+          },
+        ],
+      }),
+      { fix: true },
+    );
+    await expect(failure).rejects.toMatchObject({
+      kind: "config.invalidCustomRule",
+    });
+    await expect(failure).rejects.toThrow("outside");
+    expect(await readFile(file, "utf8")).toBe(`@startuml\n${svc}@enduml\n`);
+  });
+
+  it("refuses to edit a file the model wasn't loaded from", async () => {
+    const other = path.join(dir, "other.txt");
+    await writeFile(other, "keep");
+    await expect(
+      run({
+        fix: ({ model }) => [
+          {
+            ruleId: "custom",
+            description: "d",
+            edits: [
+              {
+                kind: "insert-after",
+                anchor: { ...model.elements.svc.sourceLocation!, file: other },
+                content: "PWNED",
+              },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow("not a source file of the model");
+    expect(await readFile(other, "utf8")).toBe("keep");
+  });
+
+  it.each([null, [1], true, "x"])(
+    "passes undefined options for a %j config value",
+    async (value) => {
+      const file = await source("a.puml", svc);
+      const seen: unknown[] = [];
+      await executeCheck(
+        pumlConfig(file, {
+          rules: { custom: value as never },
+          customRules: [
+            {
+              name: "custom",
+              description: "custom",
+              check: (_model, options) => {
+                seen.push(options);
+                return [];
+              },
+            },
+          ],
+        }),
+        {},
+      );
+      expect(seen).toEqual([undefined]);
+    },
+  );
+});
+
+describe("check --fix — the source must stay what the model was built from", () => {
+  it("writes nothing when the file changes before the fix lands", async () => {
+    const file = await source(
+      "a.puml",
+      'Container(orders, "Orders")\nContainerDb(orders_db, "DB")\nRel(orders, orders_db, "reads")\n',
+    );
+    const edited = "@startuml\n' edited meanwhile\n@enduml\n";
+    const meddler: RuleDefinition = {
+      name: "meddler",
+      description: "meddler",
+      check: () => [],
+    };
+    // The file changes after the model (and the fixes) were computed.
+    const { writeFileSync } = await import("node:fs");
+    const crudWithEdit: RuleDefinition = {
+      ...crudRule,
+      name: "crudEdit",
+      fix: (ctx) => {
+        const fixes = crudRule.fix!({ ...ctx, options: undefined });
+        writeFileSync(file, edited);
+        return fixes.map((f) => ({ ...f, ruleId: "crudEdit" }));
+      },
+    };
+    const failure = executeCheck(
+      pumlConfig(file, { customRules: [meddler, crudWithEdit] }),
+      { fix: true },
+    );
+    await expect(failure).rejects.toMatchObject({ kind: "fix.sourceChanged" });
+    expect(await readFile(file, "utf8")).toBe(edited);
+  });
+
+  it("refuses a source that isn't UTF-8", async () => {
+    const file = path.join(dir, "latin1.puml");
+    await writeFile(
+      file,
+      Buffer.concat([
+        Buffer.from('@startuml\nContainer(orders, "Caf'),
+        Buffer.from([0xE9]),
+        Buffer.from(
+          '")\nContainerDb(orders_db, "DB")\nRel(orders, orders_db, "reads")\n@enduml\n',
+        ),
+      ]),
+    );
+    const before = await readFile(file);
+    await expect(
+      executeCheck(pumlConfig(file, { rules: { crud: true } }), { fix: true }),
+    ).rejects.toMatchObject({ kind: "fix.sourceNotUtf8" });
+    expect((await readFile(file)).equals(before)).toBe(true);
+  });
+});

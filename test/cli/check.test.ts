@@ -19,6 +19,11 @@ import { stripAnsi } from "../helpers/stripAnsi";
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(),
   writeFile: vi.fn(),
+  access: vi.fn(),
+  realpath: vi.fn(),
+  rename: vi.fn(),
+  stat: vi.fn(),
+  unlink: vi.fn(),
 }));
 
 vi.mock("../../src/cli/loadModel", async () => {
@@ -214,6 +219,20 @@ describe("executeCheck — exit code matrix", () => {
       (d) => d.kind === "fix.editConflict",
     );
     expect(conflictDiags?.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it("stops with fix.sourceChanged when the entry file changes while loading", async () => {
+    mockLoadModel.mockResolvedValueOnce({
+      model: violatingModel(),
+      issues: [],
+    });
+    mockReadFile
+      .mockResolvedValueOnce("before load")
+      .mockResolvedValue("after load");
+    await expect(
+      executeCheck(plantumlConfig, { fix: true }),
+    ).rejects.toMatchObject({ kind: "fix.sourceChanged" });
+    expect(mockWriteFile).not.toHaveBeenCalled();
   });
 
   it("exitCode 1 after --fix when violations remain (Codex P1 — was 0)", async () => {
