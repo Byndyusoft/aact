@@ -133,10 +133,16 @@ Three notable design choices:
 
 1. **Rename detection by similarity, within same kind only.** A
    `Container` won't rename into a `Person` — kinds are anchors.
-   Score combines name (Levenshtein-normalised), label, technology,
+   Score combines identity (the better of name and label,
+   Levenshtein-normalised and containment-aware), label, technology,
    external flag, tags, outgoing-relation overlap, description, and
-   properties. Default threshold `0.65`; `disableRenameDetection: true`
-   skips the heuristic entirely and surfaces pure add/remove pairs.
+   properties. Fields empty on both sides carry no weight — absent
+   evidence is not a match — and a pair whose names and labels are both
+   unrelated never pairs, whatever the other fields say. A pair must
+   score above `0` and at least the threshold (default `0.65`), so
+   `renameThreshold: 0` still never pairs forbidden (cross-kind)
+   candidates. `disableRenameDetection: true` skips the heuristic
+   entirely and surfaces pure add/remove pairs.
 
 2. **Multiset relation matching.** Relations match on the triple
    `(from, to, technology)` — supports modeling the same pair with

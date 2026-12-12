@@ -181,7 +181,9 @@ const detectRenames = <T>(
   const cost: number[][] = removed.map((r) =>
     added.map((a) => {
       const s = similarity(r, a);
-      return s >= threshold ? 1 - s : Number.POSITIVE_INFINITY;
+      // `s > 0` keeps `--rename-threshold 0` from pairing forbidden
+      // (cross-kind / unrelated-identity) pairs, which score exactly 0.
+      return s > 0 && s >= threshold ? 1 - s : Number.POSITIVE_INFINITY;
     }),
   );
   const { assignment } = hungarian(cost);
@@ -246,7 +248,17 @@ const iterativeRenameDetection = (
     unmatchedRemoved = unmatchedRemoved.filter((e) => !takenRemoved.has(e));
     unmatchedAdded = unmatchedAdded.filter((e) => !takenAdded.has(e));
   }
-  return allPairs;
+  // Re-score against the final rename context: pairs matched in the
+  // same iteration confirm each other's relation targets (a chain whose
+  // links all cross the threshold at once), which the per-iteration
+  // score could not see yet.
+  return allPairs.map((pair) => ({
+    ...pair,
+    confidence: Math.max(
+      pair.confidence,
+      elementSimilarity(pair.removed, pair.added, { renameMap }),
+    ),
+  }));
 };
 
 // -----------------------------------------------------------------------------

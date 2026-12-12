@@ -135,9 +135,15 @@ describe("computeDiff — rename detection", () => {
   });
 
   it("respects custom renameThreshold", () => {
-    // Names + labels too different — default threshold wouldn't match.
-    const a = makeModel({ elements: [{ name: "alpha", label: "Alpha" }] });
-    const b = makeModel({ elements: [{ name: "zeta", label: "Zeta" }] });
+    // Related names but a technology swap — default threshold wouldn't
+    // match, a loose one does.
+    const a = makeModel({
+      elements: [{ name: "orders", label: "Orders", technology: "Go" }],
+    });
+    const b = makeModel({
+      elements: [{ name: "ordering", label: "Ordering", technology: "Java" }],
+    });
+    expect(diff(a, b).changes.some((c) => c.action === "renamed")).toBe(false);
     const looseResult = diff(a, b, { renameThreshold: 0.1 });
     expect(looseResult.changes.some((c) => c.action === "renamed")).toBe(true);
   });
