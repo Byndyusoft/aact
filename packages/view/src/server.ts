@@ -322,6 +322,9 @@ export const startServer = async (
   });
 
   const listener = await listen(toNodeHandler(app), {
+    // Explicit, so listhen does not fall back to `process.env.HOST`: a
+    // stray HOST would otherwise expose the tokened URL on the LAN.
+    hostname: "localhost",
     port: options.port,
     baseURL: authBaseUrl,
     open: options.noOpen ? false : true,
