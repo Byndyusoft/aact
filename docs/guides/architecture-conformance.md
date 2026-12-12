@@ -154,14 +154,19 @@ npx aact check ./k8s/        # директория распознаётся к�
 ```
 
 ```text
-     error  crud  orders-api: directly accesses database orders-db — add a repo or relay
+  k8s/orders-api.yaml:4:9  error  crud  orders-api: directly accesses database orders-db — add a repo or relay
+                           ↳ database: orders-db: k8s/orders-db.yaml:4:9
+
 
  ╭────────✗ check──────────╮
+ │                         │
  │  1 violation in 1 rule  │
+ │                         │
  ╰─────────────────────────╯
-
-⚠ format.unsupportedFix  Format "kubernetes" doesn't support --fix
 ```
+
+Нарушение указывает прямо на манифест (`k8s/orders-api.yaml:4:9` — строка
+`metadata.name` workload'а), а `↳ database` — на манифест базы.
 
 Архитектура (`npx aact check architecture.dsl`) правила проходит чисто — а
 кластер нет: прод нарушает паттерн CRUD, потому что слой репозитория не
@@ -195,8 +200,19 @@ Scanning](./ci-github-code-scanning.md) и [Ревью diff в PR](./review-diff
 ## `generate`: модель → k8s (скелет)
 
 ```bash
-npx aact generate --format kubernetes --output ./out/
+npx aact generate architecture.dsl --format kubernetes --output ./out/
 ```
+
+```text
+✔ Generated 7 file(s) in ./out/
+```
+
+Источник можно передать позиционно, как в `check` и `diff`, — тогда конфиг не
+нужен. Без позиционного аргумента `generate` берёт `source` из `aact.config.ts`,
+а если конфига нет, завершается с `No aact config found` (код `2`). Без
+`--output` манифесты пишутся в `./k8s/` (или в `generate.kubernetes.path` из
+конфига). Осторожно: в этом примере `./k8s/` — это манифесты кластера, поэтому
+здесь каталог вывода задан явно.
 
 `generate` эмитит **настоящие** манифесты под текущий стабильный API (`apps/v1`
 Deployment / StatefulSet, `v1` Service / Namespace) — скелет, готовый к
