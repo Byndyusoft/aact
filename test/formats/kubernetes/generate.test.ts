@@ -112,6 +112,87 @@ describe("kubernetes generate — real manifests", () => {
     expect(out.files.map((f) => f.path)).toEqual(["api.yaml"]);
   });
 
+  it("pins an empty aact.technology so a placeholder image isn't read back as one", () => {
+    const out = gen([
+      { name: "api", kind: "Container" },
+      { name: "db", kind: "ContainerDb" },
+    ]);
+    const [dep] = docsOf(fileFor(out, "api").content);
+    expect(dep.spec.template.spec.containers[0].image).toBe("api:latest");
+    expect(dep.metadata.annotations["aact.technology"]).toBe("");
+    const [sts] = docsOf(fileFor(out, "db").content);
+    expect(sts.metadata.annotations["aact.technology"]).toBe("");
+  });
+
+  it("emits an ExternalName Service for each external system a workload calls", () => {
+    const out = gen([
+      {
+        name: "api",
+        kind: "Container",
+        relations: [{ to: "Pay_Gateway", technology: "HTTPS" }],
+      },
+      {
+        name: "Pay_Gateway",
+        kind: "System",
+        external: true,
+        technology: "Stripe",
+        description: "Card payments",
+      },
+      { name: "unused-ext", kind: "System", external: true },
+    ]);
+    expect(out.files.map((f) => f.path)).toEqual([
+      "api.yaml",
+      "externals.yaml",
+    ]);
+    const [dep] = docsOf(fileFor(out, "api").content);
+    expect(dep.spec.template.spec.containers[0].env).toEqual([
+      { name: "PAY_GATEWAY_URL", value: "https://pay-gateway" },
+    ]);
+    const [ext] = docsOf(fileFor(out, "externals").content);
+    expect(ext).toEqual({
+      apiVersion: "v1",
+      kind: "Service",
+      metadata: {
+        name: "pay-gateway",
+        annotations: {
+          "aact.external": "true",
+          "aact.kind": "System",
+          "aact.description": "Card payments",
+          "aact.element": "Pay_Gateway",
+          "aact.technology": "Stripe",
+        },
+      },
+      spec: { type: "ExternalName", externalName: "pay-gateway" },
+    });
+  });
+
+  it("writes no env var for a relation to an element it doesn't emit", () => {
+    const out = gen([
+      {
+        name: "api",
+        kind: "Container",
+        relations: [{ to: "user" }, { to: "core" }, { to: "missing" }],
+      },
+      { name: "user", kind: "Person" },
+      { name: "core", kind: "System" },
+    ]);
+    const [dep] = docsOf(fileFor(out, "api").content);
+    expect(dep.spec.template.spec.containers[0].env).toBeUndefined();
+  });
+
+  it("fails when an external Service name collides with a workload Service", () => {
+    expect(() =>
+      gen([
+        {
+          name: "orders",
+          kind: "Container",
+          relations: [{ to: "orders-svc" }],
+        },
+        { name: "orders-svc", kind: "System", external: true },
+      ]),
+    ).toThrow(/DNS-1123 name collision/);
+  });
+
   it("preserves an underscored Model name via aact.element", () => {
     const out = gen([{ name: "orders_api", kind: "Container" }]);
     const [dep] = docsOf(fileFor(out, "orders-api").content);

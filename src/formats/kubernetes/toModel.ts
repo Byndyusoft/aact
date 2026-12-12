@@ -117,6 +117,22 @@ const deriveElementName = (
   return annot[resolved.annotations.element]?.trim() ?? manifest.metadata.name;
 };
 
+/**
+ * `Service` of `type: ExternalName` annotated `aact.external: "true"` —
+ * an out-of-cluster dependency (`generate` writes these for external
+ * systems). Opt-in by annotation: a bare ExternalName is often just a
+ * DNS alias inside the cluster.
+ */
+const isExternalService = (
+  manifest: ParsedManifest,
+  resolved: ResolvedOptions,
+): boolean =>
+  classify(manifest) === "service" &&
+  manifest.spec?.type === "ExternalName" &&
+  parseExternalFlag(
+    manifest.metadata.annotations[resolved.annotations.external],
+  );
+
 const buildElement = (
   manifest: ParsedManifest,
   resolved: ResolvedOptions,
@@ -128,17 +144,21 @@ const buildElement = (
   const elementName = deriveElementName(manifest, resolved);
   const label = annot[keys.label]?.trim() || humanizeName(elementName);
   const description = annot[keys.description] ?? "";
-  const technology =
-    annot[keys.technology]?.trim() || technologyFromManifest(manifest);
+  // A present-but-empty annotation means "no technology" — `generate`
+  // writes it for placeholder images, which must not become technology.
+  const technology = Object.hasOwn(annot, keys.technology)
+    ? annot[keys.technology].trim() || undefined
+    : technologyFromManifest(manifest);
   const external = parseExternalFlag(annot[keys.external]);
   const link = annot[keys.link];
   const tags = parseCsvTags(annot[keys.tags] ?? "");
 
   const kindOverride = annot[keys.kind]?.trim();
+  const fallbackKind: ElementKind = isExternalService(manifest, resolved)
+    ? "System"
+    : inferElementKindFromManifest(manifest, resolved.imageHeuristic);
   const kind: ElementKind =
-    kindOverride && isElementKind(kindOverride)
-      ? kindOverride
-      : inferElementKindFromManifest(manifest, resolved.imageHeuristic);
+    kindOverride && isElementKind(kindOverride) ? kindOverride : fallbackKind;
 
   return Object.freeze({
     name: elementName,
@@ -181,7 +201,9 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
   const resolved = resolveOptions(input.options);
   const issues: ModelIssue[] = [];
 
-  const workloads = input.manifests.filter((m) => classify(m) === "workload");
+  const workloads = input.manifests.filter(
+    (m) => classify(m) === "workload" || isExternalService(m, resolved),
+  );
   const visible = workloads.filter(
     (m) => isInNamespaceFilter(m, resolved) && !isSkipped(m, resolved),
   );
@@ -209,7 +231,15 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
     dedupedManifests.push(manifest);
   }
 
-  const serviceMap = buildServiceMap(input.manifests, workloadElementNames);
+  const workloadMap = buildServiceMap(input.manifests, workloadElementNames);
+  // An external Service is its own target: `https://<name>` → that element.
+  const byName = new Map(workloadMap.byName);
+  for (const [manifest, name] of workloadElementNames) {
+    if (classify(manifest) === "service") {
+      byName.set(manifest.metadata.name, [name]);
+    }
+  }
+  const serviceMap = { byName };
 
   const elements: Element[] = [];
   const namespaceMembers = new Map<string, string[]>();

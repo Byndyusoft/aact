@@ -17,14 +17,19 @@ export interface KubernetesGenerateOptions {
  * Model → real, `kubectl apply`-able Kubernetes manifests (targets the
  * current stable API: `apps/v1` Deployment / StatefulSet, `v1` Service /
  * Namespace). One file per workload (Deployment|StatefulSet + its
- * Service), plus a `namespaces.yaml` for the boundaries.
+ * Service), plus a `namespaces.yaml` for the boundaries and an
+ * `externals.yaml` with one `ExternalName` Service per external system
+ * a workload calls.
  *
  * This is a **scaffold**, not a deployment source of truth: the C4 model
  * carries no resources / probes / secrets / ingress, so those are left
  * for your Helm / Kustomize setup. What it does capture round-trips —
  * `aact.*` annotations preserve kind / technology / tags / element name,
- * and relations become env-var service references that `load` reads back,
- * so `generate` → `load` reproduces the model.
+ * and relations become env-var service references that `load` reads back.
+ * `generate` → `load` → `generate` is a fixed point: every annotation and
+ * env var written is one `load` reads back. Persons, non-deployable
+ * internal elements, and boundaries without workloads have no Kubernetes
+ * counterpart and are not emitted.
  */
 
 const trimDashes = (value: string): string => {
@@ -120,7 +125,10 @@ const aactAnnotations = (e: Element): Record<string, string> => {
   return {
     // Pin the C4 kind: a placeholder image alone wouldn't round-trip it.
     "aact.kind": e.kind,
-    ...(e.technology ? { "aact.technology": e.technology } : {}),
+    // Always pinned: with no technology the image is a placeholder
+    // (`<name>:latest`, `postgres:16`), and the loader would otherwise
+    // derive a technology from it — breaking generate → load → generate.
+    "aact.technology": e.technology ?? "",
     ...(e.description ? { "aact.description": e.description } : {}),
     ...(e.tags.length > 0 ? { "aact.tags": e.tags.join(",") } : {}),
     // The Model name carries underscores DNS-1123 can't; preserve it.
@@ -134,11 +142,17 @@ const buildEnvVar = (
   defaultPort: number,
   dbTemplate: string,
 ): { name: string; value: string } | undefined => {
-  if (!target) return undefined;
+  // Only targets that exist in the output (a workload or an
+  // ExternalName Service) — anything else `load` couldn't resolve back.
+  if (!target || !(isDeployable(target) || target.external)) return undefined;
   const targetKebab = toKebab(relation.to);
   const svc = serviceName(targetKebab);
   const upper = toEnvKey(targetKebab);
 
+  if (target.external) {
+    // Addresses the ExternalName Service emitted for the target.
+    return { name: `${upper}_URL`, value: `https://${targetKebab}` };
+  }
   if (isDatabaseKind(target.kind)) {
     const value = dbTemplate
       .replaceAll("{service}", svc)
@@ -146,15 +160,34 @@ const buildEnvVar = (
       .replaceAll("{name}", targetKebab);
     return { name: `${upper}_URL`, value };
   }
-  if (target.external) {
-    return {
-      name: `${upper}_URL`,
-      value: relation.technology ?? `https://${targetKebab}`,
-    };
-  }
   return {
     name: `${upper}_URL`,
     value: `http://${svc}:${portFor(target, defaultPort)}`,
+  };
+};
+
+/**
+ * An external system a workload calls → `Service` of `type: ExternalName`,
+ * the Kubernetes idiom for an out-of-cluster dependency. `aact.external`
+ * marks it so `load` reads it back as an external element.
+ */
+const buildExternalService = (e: Element): Record<string, unknown> => {
+  const kebab = toKebab(e.name);
+  // No image here, so an absent technology needs no empty-string pin.
+  const { "aact.technology": technology, ...rest } = aactAnnotations(e);
+  const annotations = {
+    "aact.external": "true",
+    ...rest,
+    ...(technology ? { "aact.technology": technology } : {}),
+  };
+  return {
+    apiVersion: "v1",
+    kind: "Service",
+    metadata: {
+      name: kebab,
+      annotations,
+    },
+    spec: { type: "ExternalName", externalName: kebab },
   };
 };
 
@@ -237,14 +270,24 @@ export const generate = (
     "postgresql://app:secret@{service}:5432/{db}";
 
   const workloads = Object.values(model.elements).filter(isDeployable);
-  assertUniqueDnsNames(
-    workloads.map((e) => e.name),
-    "element",
+  // External systems the workloads call — emitted as ExternalName Services
+  // so the relation (and the system) survive generate → load.
+  const externalNames = new Set(
+    workloads.flatMap((e) =>
+      e.relations
+        .map((r) => model.elements[r.to])
+        .filter((t): t is Element => t?.external === true)
+        .map((t) => t.name),
+    ),
   );
-  assertUniqueDnsNames(
-    workloads.map((e) => e.name),
-    "element",
-    (name) => serviceName(toKebab(name)),
+  const externals = Object.values(model.elements).filter((e) =>
+    externalNames.has(e.name),
+  );
+  const named = [...workloads, ...externals].map((e) => e.name);
+  assertUniqueDnsNames(named, "element");
+  // Service names share one DNS namespace: `<workload>-svc` and `<external>`.
+  assertUniqueDnsNames(named, "element", (name) =>
+    externalNames.has(name) ? toKebab(name) : serviceName(toKebab(name)),
   );
   const boundaryNames = Object.values(model.boundaries)
     .filter((boundary) =>
@@ -288,5 +331,19 @@ export const generate = (
         ]
       : [];
 
-  return { files: [...namespaceFiles, ...workloadFiles] };
+  const externalFiles =
+    externals.length > 0
+      ? [
+          {
+            path: "externals.yaml",
+            content: stringifyDocs(
+              externals
+                .toSorted((a, b) => a.name.localeCompare(b.name))
+                .map(buildExternalService),
+            ),
+          },
+        ]
+      : [];
+
+  return { files: [...namespaceFiles, ...workloadFiles, ...externalFiles] };
 };
