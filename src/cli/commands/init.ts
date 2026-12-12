@@ -121,8 +121,8 @@ System_Boundary(checkout, "Checkout") {
   ContainerDb(orders_db, "Orders DB")
 }
 
-Rel(orders_repo, orders_db, "PostgreSQL")
-Rel(orders, orders_db, "PostgreSQL")
+Rel(orders_repo, orders_db, "reads/writes", "PostgreSQL")
+Rel(orders, orders_db, "reads orders", "PostgreSQL")
 @enduml
 `;
 

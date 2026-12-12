@@ -3,8 +3,10 @@ import consola from "consola";
 import type { FormatSyntax } from "../formats/types";
 import type { Element, Model } from "../model";
 import { allElements, getElement, isDatabaseElement, targetOf } from "../model";
+import type { PlannedRelations } from "./lib/boundaryUtils";
 import {
   buildElementBoundaryMap,
+  createPlannedRelations,
   resolveRedirectTarget,
 } from "./lib/boundaryUtils";
 import {
@@ -90,6 +92,7 @@ const fixNonRepoAccessesDb = (
   syntax: FormatSyntax,
   options: CrudOptions | undefined,
   convention: NamingConvention,
+  planned: PlannedRelations,
 ): FixResult | undefined => {
   const ownerTags = options?.repoTags ?? DEFAULT_REPO_TAGS;
   const dbRels = accessor.relations.filter((r) =>
@@ -126,6 +129,7 @@ const fixNonRepoAccessesDb = (
         model,
         elementBoundaryMap,
         "crud",
+        planned,
       );
       if (!redirectTarget) return [];
       // If the existing repo was identified by name convention only
@@ -355,6 +359,7 @@ Rel(orders_repo, orders_db, "SQL")`,
   fix(ctx) {
     const { model, violations, syntax, options } = ctx;
     const convention = detectNamingConvention(model);
+    const planned = ctx.plannedRelations ?? createPlannedRelations();
     const results: FixResult[] = [];
 
     for (const violation of violations) {
@@ -363,7 +368,14 @@ Rel(orders_repo, orders_db, "SQL")`,
 
       const fix = isRepo(element, options)
         ? fixRepoWithNonDbDeps(element, model)
-        : fixNonRepoAccessesDb(element, model, syntax, options, convention);
+        : fixNonRepoAccessesDb(
+            element,
+            model,
+            syntax,
+            options,
+            convention,
+            planned,
+          );
       if (fix) results.push(fix);
     }
 

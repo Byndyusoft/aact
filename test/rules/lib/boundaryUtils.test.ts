@@ -3,6 +3,7 @@ import consola from "consola";
 import { getElement } from "../../../src/model";
 import {
   buildElementBoundaryMap,
+  createPlannedRelations,
   findPublicApiCandidate,
   resolveRedirectTarget,
 } from "../../../src/rules/lib/boundaryUtils";
@@ -172,7 +173,16 @@ describe("resolveRedirectTarget", () => {
     const repo = getElement(model, "orders_repo")!;
 
     expect(
-      resolveRedirectTarget(api, db, repo, ["repo"], model, map, "test"),
+      resolveRedirectTarget(
+        api,
+        db,
+        repo,
+        ["repo"],
+        model,
+        map,
+        "test",
+        createPlannedRelations(),
+      ),
     ).toBe(repo);
   });
 
@@ -198,7 +208,16 @@ describe("resolveRedirectTarget", () => {
     const publicApi = getElement(model, "orders_api")!;
 
     expect(
-      resolveRedirectTarget(accessor, db, repo, ["repo"], model, map, "test"),
+      resolveRedirectTarget(
+        accessor,
+        db,
+        repo,
+        ["repo"],
+        model,
+        map,
+        "test",
+        createPlannedRelations(),
+      ),
     ).toBe(publicApi);
   });
 
@@ -227,6 +246,7 @@ describe("resolveRedirectTarget", () => {
       model,
       map,
       "dbPerService",
+      createPlannedRelations(),
     );
 
     expect(warn).toHaveBeenCalledOnce();
@@ -255,7 +275,16 @@ describe("resolveRedirectTarget", () => {
     const owner = getElement(model, "orders_only_svc")!;
     const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
 
-    resolveRedirectTarget(accessor, db, owner, ["repo"], model, map, "crud");
+    resolveRedirectTarget(
+      accessor,
+      db,
+      owner,
+      ["repo"],
+      model,
+      map,
+      "crud",
+      createPlannedRelations(),
+    );
 
     expect(warn).toHaveBeenCalledOnce();
     const msg = String(warn.mock.calls[0][0]);
@@ -308,7 +337,16 @@ describe("resolveRedirectTarget", () => {
     vi.spyOn(consola, "warn").mockImplementation(() => {});
 
     expect(
-      resolveRedirectTarget(accessor, db, repo, ["repo"], model, map, "test"),
+      resolveRedirectTarget(
+        accessor,
+        db,
+        repo,
+        ["repo"],
+        model,
+        map,
+        "test",
+        createPlannedRelations(),
+      ),
     ).toBeUndefined();
   });
 
@@ -338,6 +376,7 @@ describe("resolveRedirectTarget", () => {
         model,
         map,
         "test",
+        createPlannedRelations(),
       ),
     ).toBeUndefined();
   });
@@ -365,7 +404,16 @@ describe("resolveRedirectTarget", () => {
     vi.spyOn(consola, "warn").mockImplementation(() => {});
 
     expect(
-      resolveRedirectTarget(accessor, db, owner, ["repo"], model, map, "test"),
+      resolveRedirectTarget(
+        accessor,
+        db,
+        owner,
+        ["repo"],
+        model,
+        map,
+        "test",
+        createPlannedRelations(),
+      ),
     ).toBeUndefined();
   });
 });

@@ -4,6 +4,7 @@ import type { Element, SourceLocation } from "../model";
 import { allElements, getElement, isDatabaseElement, targetOf } from "../model";
 import {
   buildElementBoundaryMap,
+  createPlannedRelations,
   resolveRedirectTarget,
 } from "./lib/boundaryUtils";
 import {
@@ -168,6 +169,7 @@ Rel(orders_repo, orders_db, "SQL")`,
     const { model, violations, syntax, options } = ctx;
     const ownerTags = options?.ownerTags ?? DEFAULT_OWNER_TAGS;
     const elementBoundaryMap = buildElementBoundaryMap(model);
+    const planned = ctx.plannedRelations ?? createPlannedRelations();
     const results: FixResult[] = [];
 
     for (const violation of violations) {
@@ -203,6 +205,7 @@ Rel(orders_repo, orders_db, "SQL")`,
             model,
             elementBoundaryMap,
             "dbPerService",
+            planned,
           );
           if (!redirectTarget) return [];
           targets.add(redirectTarget.name);

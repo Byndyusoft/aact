@@ -1,5 +1,6 @@
 import type { FormatSyntax } from "../formats/types";
 import type { Model, SourceLocation } from "../model";
+import type { PlannedRelations } from "./lib/boundaryUtils";
 
 /**
  * Secondary source anchor on a `Violation`. Lets rules surface
@@ -104,6 +105,12 @@ export interface FixContext<O = unknown> {
   readonly violations: readonly Violation[];
   readonly syntax: FormatSyntax;
   readonly options: O | undefined;
+  /**
+   * Relations other fixes in the same run have already decided to add,
+   * shared across rules so their redirects don't close a cycle together.
+   * The CLI passes one per `--fix` run; when absent, a rule keeps its own.
+   */
+  readonly plannedRelations?: PlannedRelations;
 }
 
 /**

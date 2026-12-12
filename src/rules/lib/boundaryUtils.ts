@@ -62,17 +62,28 @@ export const findPublicApiCandidate = (
 };
 
 /**
- * Resolves redirect target для accessor → DB. Same boundary → owner (repo).
- * Cross-boundary → public API of target boundary. Returns undefined если
- * no valid target — consola.warn для manual review.
+ * Relations that fixes earlier in the same `--fix` run have already
+ * decided to add, keyed by source element. Every redirect is checked
+ * against the original model, so without this two redirects that are each
+ * safe on their own can close a cycle together (Byndyusoft/aact#22).
  */
+export type PlannedRelations = Map<string, Set<string>>;
+
+export const createPlannedRelations = (): PlannedRelations => new Map();
+
 /**
- * Whether `from` can already reach `to` by following relations. Used to
- * refuse a redirect that would close a dependency cycle: rewiring
- * `accessor → db` to `accessor → target` adds the edge accessor → target,
- * which is a cycle exactly when target already reaches accessor.
+ * Whether `from` can already reach `to` by following relations, planned
+ * ones included. Used to refuse a redirect that would close a dependency
+ * cycle: rewiring `accessor → db` to `accessor → target` adds the edge
+ * accessor → target, which is a cycle exactly when target already reaches
+ * accessor.
  */
-const reaches = (model: Model, from: string, to: string): boolean => {
+const reaches = (
+  model: Model,
+  from: string,
+  to: string,
+  planned: PlannedRelations,
+): boolean => {
   const seen = new Set<string>();
   const queue = [from];
   while (queue.length > 0) {
@@ -83,6 +94,7 @@ const reaches = (model: Model, from: string, to: string): boolean => {
     for (const rel of getElement(model, name)?.relations ?? []) {
       queue.push(rel.to);
     }
+    queue.push(...(planned.get(name) ?? []));
   }
   return false;
 };
@@ -90,6 +102,9 @@ const reaches = (model: Model, from: string, to: string): boolean => {
 /**
  * Picks where to send `accessor` instead of `db`, or `undefined` when no
  * safe target exists (the caller then leaves the violation for a human).
+ * Same boundary → the owner (repo); cross-boundary → the public API of the
+ * DB's boundary. A returned target is recorded in `planned`, so later
+ * redirects in the same run see the new edge.
  */
 export const resolveRedirectTarget = (
   accessor: Element,
@@ -99,6 +114,7 @@ export const resolveRedirectTarget = (
   model: Model,
   elementBoundaryMap: Map<string, Boundary>,
   ruleName: string,
+  planned: PlannedRelations,
 ): Element | undefined => {
   const accessorBoundary = elementBoundaryMap.get(accessor.name);
   const dbBoundary = elementBoundaryMap.get(db.name);
@@ -109,9 +125,17 @@ export const resolveRedirectTarget = (
     accessorBoundary !== dbBoundary;
 
   const unlessCycle = (target: Element): Element | undefined => {
-    if (!reaches(model, target.name, accessor.name)) return target;
+    if (!reaches(model, target.name, accessor.name, planned)) {
+      const targets = planned.get(accessor.name) ?? new Set<string>();
+      targets.add(target.name);
+      planned.set(accessor.name, targets);
+      return target;
+    }
+    const why = reaches(model, target.name, accessor.name, new Map())
+      ? `"${target.name}" already reaches "${accessor.name}"`
+      : `another fix in this run already routes "${target.name}" towards "${accessor.name}"`;
     consola.warn(
-      `fix ${ruleName}: routing "${accessor.name}" through "${target.name}" would create a dependency cycle ("${target.name}" already reaches "${accessor.name}") — fix manually`,
+      `fix ${ruleName}: routing "${accessor.name}" through "${target.name}" would create a dependency cycle (${why}) — fix manually`,
     );
     return undefined;
   };
