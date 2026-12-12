@@ -122,7 +122,14 @@ Scanning](./ci-github-code-scanning.md).
 npx aact skill install --claude   # ~/.claude/skills/aact-architect
 npx aact skill install --codex    # ~/.agents/skills/aact-architect (Codex/Cursor/Copilot)
 npx aact skill install --all
+npx aact skill install --claude --ref <tag>    # закрепить версию скилла
 ```
+
+Скилл не входит в npm-пакет aact: `skill install` клонирует его через `git` из
+[ChS23/aact-architect-skill](https://github.com/ChS23/aact-architect-skill)
+(по умолчанию ветка `main`), так что нужны `git` и доступ к GitHub. `--ref`
+закрепляет ветку или тег, `--repo` подменяет репозиторий (например, на внутреннее
+зеркало или форк). Повторный `skill install` обновляет установленную копию.
 
 Скилл держит **всё рассуждение о паттернах в markdown** и **делегирует проверку
 детерминированному CLI** — ровно разделение из этого гайда: агент переводит

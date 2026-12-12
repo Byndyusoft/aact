@@ -25,9 +25,20 @@ npx aact skill install --dry-run    # show paths, write nothing
 npx aact skill install --force      # overwrite unmanaged directory
 ```
 
+The skill is not bundled in the npm package. `skill install` clones it
+with `git` from <https://github.com/ChS23/aact-architect-skill.git>
+(branch `main`) at install time, so it needs `git` and network access.
+Pin a branch or tag with `--ref`, or point at another repository (a fork,
+an internal mirror) with `--repo`:
+
+```bash
+npx aact skill install --claude --ref <tag>
+npx aact skill install --claude --repo https://git.example.com/aact-architect-skill.git
+```
+
 Re-running `npx aact skill install` updates an existing managed install
 in place. A `.aact-skill.json` marker file tracks managed state — never
-delete it by hand. Override the source with `--repo` and `--ref`.
+delete it by hand.
 
 To scaffold a project that aact can lint:
 

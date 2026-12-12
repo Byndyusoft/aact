@@ -117,6 +117,7 @@ npx aact skill install --cursor     # Cursor (тот же общий путь)
 npx aact skill install --copilot    # GitHub Copilot (тот же общий путь)
 npx aact skill install --cline      # Cline
 npx aact skill install --all        # все клиенты сразу
+npx aact skill install --ref <tag>  # закрепить версию скилла (ветка или тег)
 
 # Machine-readable команды (все поддерживают --json)
 npx aact model --json    # распарсенная C4-модель + диагностики
@@ -124,6 +125,11 @@ npx aact check --json    # violations + suggestedFixes + каталог прав
 npx aact check --sarif   # SARIF v2.1.0 для GitHub Code Scanning
 npx aact analyze --json  # метрики связности и связанности
 ```
+
+Скилл не входит в npm-пакет: `skill install` клонирует его через `git` из
+[ChS23/aact-architect-skill](https://github.com/ChS23/aact-architect-skill)
+(ветка `main`), поэтому нужны `git` и сеть. `--ref` закрепляет ветку или тег,
+`--repo` подменяет репозиторий (например, на свой форк).
 
 Exit codes: `0` чисто, `1` нарушения, `2` tool error. Форма envelope стабильна с `schemaVersion: 1` — полный контракт для агентов см. в [AGENTS.md](AGENTS.md).
 

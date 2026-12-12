@@ -112,6 +112,7 @@ npx aact skill install --cursor     # Cursor (same shared path)
 npx aact skill install --copilot    # GitHub Copilot (same shared path)
 npx aact skill install --cline      # Cline
 npx aact skill install --all        # all clients at once
+npx aact skill install --ref <tag>  # pin the skill version (branch or tag)
 
 # Machine-readable commands (every command supports --json)
 npx aact model --json    # parsed C4 model + diagnostics
@@ -119,6 +120,11 @@ npx aact check --json    # violations + suggestedFixes + rule catalogue
 npx aact check --sarif   # SARIF v2.1.0 for GitHub Code Scanning
 npx aact analyze --json  # cohesion / coupling metrics
 ```
+
+The skill is not bundled in the npm package: `skill install` clones it with
+`git` from [ChS23/aact-architect-skill](https://github.com/ChS23/aact-architect-skill)
+(branch `main`), so it needs `git` and network access. `--ref` pins a branch or
+tag, and `--repo` points at another repository, such as your fork.
 
 Exit codes: `0` clean, `1` violations, `2` tool error. The envelope shape is stable from `schemaVersion: 1` — see [AGENTS.md](AGENTS.md) for the full agent-facing contract.
 
