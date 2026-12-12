@@ -1,9 +1,10 @@
 import { promises as fs } from "node:fs";
 
 import path from "pathe";
-import { parse as parseYaml } from "yaml";
+import { parseDocument } from "yaml";
 
 import type { ModelIssue } from "../../model";
+import { assertYamlParsed, YAML_PARSE_OPTIONS } from "../_shared/yamlSourceMap";
 
 /**
  * Минимальный kustomize parser — читает только `resources` поле
@@ -74,7 +75,9 @@ export const resolveKustomization = async (
   const issues: ModelIssue[] = [];
   const baseDir = path.dirname(kustomizationPath);
   const content = await fs.readFile(kustomizationPath, "utf8");
-  const parsed: unknown = parseYaml(content);
+  const document = parseDocument(content, YAML_PARSE_OPTIONS);
+  assertYamlParsed(document, kustomizationPath, "Kustomization");
+  const parsed: unknown = document.toJSON();
 
   if (!parsed || typeof parsed !== "object") {
     return Object.freeze({

@@ -1,9 +1,15 @@
+import { promises as fsPromises } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
 import { join } from "pathe";
 
-import { walkManifests } from "../../../src/formats/kubernetes/walkManifests";
+import { YamlParseError } from "../../../src/formats/_shared/yamlSourceMap";
+import {
+  looksLikeHelmTemplate,
+  pathKey,
+  walkManifests,
+} from "../../../src/formats/kubernetes/walkManifests";
 
 const make = async (prefix = "aact-k8s-walk-"): Promise<string> =>
   mkdtemp(join(tmpdir(), prefix));
@@ -259,5 +265,227 @@ describe("walkManifests — source locations", () => {
     const { manifests } = await walkManifests(file);
     expect(manifests[0].metadata.name).toBe("orders");
     expect(manifests[0].sourceLocation?.start.line).toBe(1);
+  });
+});
+
+describe("walkManifests — Helm detection", () => {
+  const deployment = [
+    "apiVersion: apps/v1",
+    "kind: Deployment",
+    "metadata:",
+    "  name: app",
+  ];
+
+  it("loads rendered manifests with {{ inside quoted and block scalars", async () => {
+    const dir = await make();
+    const file = join(dir, "rules.yaml");
+    await writeFile(
+      file,
+      [
+        "apiVersion: monitoring.coreos.com/v1",
+        "kind: PrometheusRule",
+        "metadata:",
+        "  name: alerts",
+        "  annotations:",
+        '    summary: "{{ $labels.instance }} down"',
+        "    single: '{{ $value }}'",
+        "    # {{ just a comment }}",
+        "data:",
+        "  tpl: |",
+        "    {{ range .Items }}{{ . }}{{ end }}",
+        "  folded: >-",
+        "    {{ .Name }}",
+        "  argo: echo {{inputs.parameters.msg}}",
+      ].join("\n"),
+    );
+    const { manifests } = await walkManifests(file);
+    expect(manifests.map((m) => m.metadata.name)).toEqual(["alerts"]);
+    expect(manifests[0].metadata.annotations.summary).toBe(
+      "{{ $labels.instance }} down",
+    );
+  });
+
+  it("throws on a Helm action at line start", async () => {
+    const dir = await make();
+    const file = join(dir, "tpl.yaml");
+    await writeFile(
+      file,
+      ["{{- if .Values.enabled }}", ...deployment, "{{- end }}"].join("\n"),
+    );
+    await expect(walkManifests(file)).rejects.toThrow(/Helm template/);
+  });
+
+  it("throws when a {{ the lexer let through still breaks the parse", async () => {
+    const dir = await make();
+    const file = join(dir, "tpl.yaml");
+    await writeFile(
+      file,
+      [...deployment, "  labels: app-{{ .x }}", "spec: ["].join("\n"),
+    );
+    await expect(walkManifests(file)).rejects.toThrow(/Helm template/);
+  });
+
+  it("looksLikeHelmTemplate: only adjacent flow-map starts count", () => {
+    expect(looksLikeHelmTemplate("a: 1")).toBe(false);
+    expect(looksLikeHelmTemplate("a: { {b: 1}: 2 }")).toBe(false);
+    expect(looksLikeHelmTemplate('a: "{{ x }}"')).toBe(false);
+    expect(looksLikeHelmTemplate("a: {{ .x }}")).toBe(true);
+  });
+});
+
+describe("walkManifests — YAML syntax errors", () => {
+  it("throws YamlParseError naming file:line:col", async () => {
+    const dir = await make();
+    const file = join(dir, "bad.yaml");
+    await writeFile(
+      file,
+      [
+        "apiVersion: apps/v1",
+        "kind: Deployment",
+        "metadata:",
+        "  name: api",
+        "  labels: {app: api",
+        "spec: {}",
+      ].join("\n"),
+    );
+    const error = await walkManifests(file).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(YamlParseError);
+    expect((error as YamlParseError).file).toBe(file);
+    expect((error as YamlParseError).line).toBe(6);
+    expect((error as Error).message).toContain(`${file}:6:1`);
+    expect((error as Error).message).not.toMatch(/at line \d+, column/);
+  });
+
+  it("throws on a broken kustomization.yaml", async () => {
+    const dir = await make();
+    await writeFile(join(dir, "kustomization.yaml"), "resources: [./a.yaml");
+    await expect(walkManifests(dir)).rejects.toBeInstanceOf(YamlParseError);
+  });
+});
+
+describe("walkManifests — merge keys", () => {
+  it("resolves `<<: *anchor` in env entries", async () => {
+    const dir = await make();
+    const file = join(dir, "api.yaml");
+    await writeFile(
+      file,
+      [
+        "apiVersion: apps/v1",
+        "kind: Deployment",
+        "metadata:",
+        "  <<: &meta",
+        "    name: api",
+        "spec:",
+        "  template:",
+        "    spec:",
+        "      containers:",
+        "        - name: api",
+        "          env:",
+        "            - <<: &db",
+        "                name: DB_HOST",
+        "              value: db",
+      ].join("\n"),
+    );
+    const { manifests, issues } = await walkManifests(file);
+    expect(issues).toEqual([]);
+    expect(manifests[0].metadata.name).toBe("api");
+    // metadata.name reached through the merge — located at the anchor.
+    expect(manifests[0].sourceLocation?.start.line).toBe(5);
+    const spec = manifests[0].spec as {
+      template: { spec: { containers: Array<{ env: unknown[] }> } };
+    };
+    expect(spec.template.spec.containers[0].env).toEqual([
+      { name: "DB_HOST", value: "db" },
+    ]);
+  });
+});
+
+describe("walkManifests — List kinds", () => {
+  it("flattens `kind: List` items (kubectl get -o yaml)", async () => {
+    const dir = await make();
+    const file = join(dir, "list.yaml");
+    await writeFile(
+      file,
+      [
+        "apiVersion: v1",
+        "kind: List",
+        "items:",
+        "  - apiVersion: apps/v1",
+        "    kind: Deployment",
+        "    metadata:",
+        "      name: api",
+        "  - apiVersion: v1",
+        "    kind: Service",
+        "    metadata:",
+        "      name: api-svc",
+        "  - just-a-string",
+        "---",
+        "apiVersion: apps/v1",
+        "kind: DeploymentList",
+        "items:",
+        "  - apiVersion: apps/v1",
+        "    kind: Deployment",
+        "    metadata: {name: worker}",
+      ].join("\n"),
+    );
+    const { manifests, issues } = await walkManifests(file);
+    expect(manifests.map((m) => [m.kind, m.metadata.name])).toEqual([
+      ["Deployment", "api"],
+      ["Service", "api-svc"],
+      ["Deployment", "worker"],
+    ]);
+    expect(manifests.map((m) => m.sourceLocation?.start.line)).toEqual([
+      7, 11, 19,
+    ]);
+    expect(manifests[2].docIndex).toBe(1);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      code: "missing-kind-or-name",
+      message: expect.stringContaining("doc[0].items[2]") as unknown,
+    });
+  });
+
+  it("a List-kind without items stays a regular (invalid) manifest", async () => {
+    const dir = await make();
+    const file = join(dir, "list.yaml");
+    await writeFile(file, "apiVersion: v1\nkind: List\n");
+    const { manifests, issues } = await walkManifests(file);
+    expect(manifests).toEqual([]);
+    expect(issues[0]).toMatchObject({
+      message: expect.stringContaining("doc[0] missing") as unknown,
+    });
+  });
+});
+
+describe("walkManifests — deterministic order", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("walks directory entries sorted by name regardless of readdir order", async () => {
+    const dir = await make();
+    for (const name of ["a.yaml", "b.yaml", "c.yaml"]) {
+      await writeFile(
+        join(dir, name),
+        `apiVersion: v1\nkind: Service\nmetadata: {name: ${name.slice(0, 1)}}`,
+      );
+    }
+    const realReaddir = fsPromises.readdir.bind(fsPromises);
+    vi.spyOn(fsPromises, "readdir").mockImplementation((async (
+      ...args: Parameters<typeof fsPromises.readdir>
+    ) => {
+      const entries = (await realReaddir(...args)) as unknown[];
+      return entries.toReversed();
+    }) as typeof fsPromises.readdir);
+    const { manifests } = await walkManifests(dir);
+    expect(manifests.map((m) => m.metadata.name)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("pathKey", () => {
+  it("lower-cases on win32 only", () => {
+    expect(pathKey("C:/Repo/Base", "win32")).toBe("c:/repo/base");
+    expect(pathKey("/repo/Base", "linux")).toBe("/repo/Base");
+    expect(pathKey("/repo/Base", "darwin")).toBe("/repo/Base");
   });
 });

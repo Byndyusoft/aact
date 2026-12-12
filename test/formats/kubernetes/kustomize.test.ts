@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 
 import { join } from "pathe";
 
+import { YamlParseError } from "../../../src/formats/_shared/yamlSourceMap";
 import { resolveKustomization } from "../../../src/formats/kubernetes/kustomize";
 
 const make = (): Promise<string> => mkdtemp(join(tmpdir(), "aact-k8s-kustom-"));
@@ -123,5 +124,24 @@ describe("resolveKustomization — resources extraction", () => {
     const { resourcePaths, issues } = await resolveKustomization(file);
     expect(resourcePaths).toEqual([]);
     expect(issues).toEqual([]);
+  });
+});
+
+describe("resolveKustomization — YAML handling", () => {
+  it("throws YamlParseError on a syntax error", async () => {
+    const dir = await make();
+    const file = join(dir, "kustomization.yaml");
+    await writeFile(file, "resources:\n  - ./a.yaml\n bad: [");
+    await expect(resolveKustomization(file)).rejects.toBeInstanceOf(
+      YamlParseError,
+    );
+  });
+
+  it("resolves merge keys", async () => {
+    const dir = await make();
+    const file = join(dir, "kustomization.yaml");
+    await writeFile(file, "x: &x\n  resources: [./a.yaml]\n<<: *x\n");
+    const { resourcePaths } = await resolveKustomization(file);
+    expect(resourcePaths).toEqual([join(dir, "a.yaml")]);
   });
 });
