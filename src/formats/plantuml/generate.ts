@@ -1,7 +1,7 @@
 import type { Boundary, Element, Model } from "../../model";
 import { getBoundary, getElement } from "../../model";
 import { boundaryMacroName, c4MacroName } from "../_shared/c4Mapping";
-import type { FormatOutput } from "../types";
+import type { FormatOutput, GenerateIssue } from "../types";
 import { IDENTIFIER_PART_CHARS, IDENTIFIER_START_CHARS } from "./parser/tokens";
 import { quotePlantumlArg, quotePlantumlText } from "./strings";
 
@@ -103,14 +103,42 @@ const renderPropertyLines = (
   properties: Element["properties"] | undefined,
 ): readonly string[] =>
   properties
-    ? Object.entries(properties).map(
-        ([k, v]) =>
-          `AddProperty(${quotePlantumlText(k)}, ${quotePlantumlText(v)})`,
-      )
+    ? Object.entries(properties)
+        .filter(([k]) => !MACRO_ARG_PROPERTIES.has(k))
+        .map(
+          ([k, v]) =>
+            `AddProperty(${quotePlantumlText(k)}, ${quotePlantumlText(v)})`,
+        )
     : [];
 
+/**
+ * Properties the loader records for macro details the Model has no
+ * field for — the `SystemDb` / `SystemQueue` shape and a relation's
+ * `$descr`. They are written back as the macro / argument, not as an
+ * `AddProperty` row.
+ */
+const MACRO_PROPERTY = "plantuml.macro";
+const DESCR_PROPERTY = "plantuml.descr";
+const MACRO_ARG_PROPERTIES = new Set([MACRO_PROPERTY, DESCR_PROPERTY]);
+const SYSTEM_SHAPE_MACROS = new Set([
+  "SystemDb",
+  "SystemDb_Ext",
+  "SystemQueue",
+  "SystemQueue_Ext",
+]);
+
+const macroFor = (element: Element): string => {
+  const recorded = element.properties?.[MACRO_PROPERTY];
+  if (element.kind === "System" && recorded !== undefined) {
+    const base = recorded.replace(/_Ext$/u, "");
+    const macro = element.external ? `${base}_Ext` : base;
+    if (SYSTEM_SHAPE_MACROS.has(macro)) return macro;
+  }
+  return c4MacroName(element.kind, element.external);
+};
+
 const renderElement = (element: Element, aliasOf: AliasOf): string => {
-  const macro = c4MacroName(element.kind, element.external);
+  const macro = macroFor(element);
   const parts: string[] = [
     aliasOf(element.name),
     quotePlantumlText(element.label),
@@ -142,7 +170,10 @@ const renderBoundary = (
   aliasOf: AliasOf,
 ): string => {
   const inner = indent + "  ";
-  const macro = boundaryMacroName(boundary.kind);
+  // C4-PlantUML has no `Component_Boundary`; the generic `Boundary`
+  // with `$type="Component"` is what the loader reads back as one.
+  const generic = boundary.kind === "Component";
+  const macro = generic ? "Boundary" : boundaryMacroName(boundary.kind);
   const childBoundaries = boundary.boundaryNames
     .map((name) => getBoundary(model, name))
     .filter((b): b is Boundary => b !== undefined)
@@ -155,15 +186,18 @@ const renderBoundary = (
       `${inner}${renderElement(c, aliasOf)}`,
     ]);
 
-  // Boundary signature: Boundary(alias, label, ?type, ?tags, ?link)
+  // Boundary signature: Boundary(alias, label, ?type, ?tags, ?link, ?descr)
   const parts: string[] = [
     aliasOf(boundary.name),
     quotePlantumlText(boundary.label),
   ];
   const named: string[] = [];
+  if (generic) named.push(`$type="Component"`);
   if (boundary.tags.length > 0)
     named.push(`$tags=${quotePlantumlText(boundary.tags.join("+"))}`);
   if (boundary.link) named.push(`$link=${quotePlantumlArg(boundary.link)}`);
+  if (boundary.description)
+    named.push(`$descr=${quotePlantumlText(boundary.description)}`);
 
   return [
     `${indent}${macro}(${[...parts, ...named].join(", ")}) {`,
@@ -191,6 +225,8 @@ const renderRelation = (
   if (relation.technology) parts.push(quotePlantumlText(relation.technology));
 
   const named: string[] = [];
+  const descr = relation.properties?.[DESCR_PROPERTY];
+  if (descr) named.push(`$descr=${quotePlantumlText(descr)}`);
   if (relation.sprite)
     named.push(`$sprite=${quotePlantumlArg(relation.sprite)}`);
   if (relation.tags.length > 0)
@@ -269,7 +305,7 @@ export const generate = (
 
   const content = [
     `@startuml`,
-    `!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml`,
+    `!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/${stdlibFile(model)}.puml`,
     `LAYOUT_WITH_LEGEND()`,
     `AddRelTag("async", $lineStyle = DottedLine())`,
     "",
@@ -279,7 +315,52 @@ export const generate = (
     "@enduml",
   ].join("\n");
 
+  const issues = collectIssues(model);
   return {
     files: [{ path: "architecture.puml", content }],
+    ...(issues.length > 0 ? { issues } : {}),
   };
+};
+
+/**
+ * The narrowest C4-PlantUML file that defines every macro used:
+ * `C4_Context` has people, systems and the System / Enterprise
+ * boundaries, `C4_Container` adds containers and `Container_Boundary`,
+ * `C4_Component` adds components.
+ */
+const stdlibFile = (model: Model): string => {
+  const elements = Object.values(model.elements);
+  const boundaries = Object.values(model.boundaries);
+  if (
+    elements.some((e) => e.kind.startsWith("Component")) ||
+    boundaries.some((b) => b.kind === "Component")
+  ) {
+    return "C4_Component";
+  }
+  if (
+    elements.some((e) => e.kind.startsWith("Container")) ||
+    boundaries.some((b) => b.kind === "Container")
+  ) {
+    return "C4_Container";
+  }
+  return "C4_Context";
+};
+
+/** C4-PlantUML boundaries take no property table — `AddProperty` before
+ *  one is printed under the next element instead. */
+const collectIssues = (model: Model): readonly GenerateIssue[] => {
+  const withProperties = Object.values(model.boundaries)
+    .filter((b) => Object.keys(b.properties ?? {}).length > 0)
+    .map((b) => b.name)
+    .toSorted((a, b) => a.localeCompare(b));
+  return withProperties.length > 0
+    ? [
+        {
+          source: "plantuml",
+          code: "boundary-properties-dropped",
+          message: `C4-PlantUML boundaries have no property table; properties not emitted for: ${withProperties.join(", ")}`,
+          subjects: withProperties,
+        },
+      ]
+    : [];
 };
