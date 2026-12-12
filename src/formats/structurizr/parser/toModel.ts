@@ -21,7 +21,10 @@ import type {
   Relation,
 } from "../../../model";
 import { buildModel } from "../../../model";
-import { inferKindFromTechnology } from "../../_shared/kindHeuristics";
+import {
+  inferComponentKind,
+  inferKindFromTechnology,
+} from "../../_shared/kindHeuristics";
 import type { LoadResult } from "../../types";
 import { boundaryRelationMessage } from "../boundaryRelation";
 import { hasExternalTag } from "../types";
@@ -42,6 +45,10 @@ type IdentifierScope = "flat" | "hierarchical";
 interface IdentifierContext {
   readonly scope: IdentifierScope;
   readonly map: Map<string, string>;
+  /** Lower-cased identifiers of elements aact dropped (declared where
+   * neither Structurizr nor aact can place them) → the reason, so a
+   * relationship to them is reported accurately. */
+  readonly dropped: Map<string, string>;
 }
 
 /**
@@ -63,6 +70,7 @@ export const toModel = (workspace: WorkspaceNode): LoadResult => {
   const identifiers: IdentifierContext = {
     scope: identifierScope(workspace),
     map: new Map<string, string>(),
+    dropped: new Map<string, string>(),
   };
 
   // Parser-emitted issues. Collisions on identifier registration land
@@ -87,7 +95,7 @@ export const toModel = (workspace: WorkspaceNode): LoadResult => {
         identifiers,
         undefined,
         parserIssues,
-        { groupSeparator, currentGroupPath: undefined },
+        { groupSeparator, ...MODEL_SCOPE },
       );
     }
   }
@@ -245,15 +253,31 @@ const readGroupSeparator = (workspace: WorkspaceNode): string | undefined => {
 
 /**
  * Context that travels alongside collectModelChild / handleElement /
- * handleGroup: configuration that affects how children are tagged
- * (currently just the group-separator + the in-flight nested group
- * name). Threaded by value so deep nesting doesn't accidentally
- * mutate a shared parent.
+ * handleGroup: what the enclosing scope passes down to the elements
+ * declared in it. Threaded by value so deep nesting doesn't
+ * accidentally mutate a shared parent.
  */
-interface GroupContext {
+interface WalkContext {
   readonly groupSeparator: string | undefined;
+  /** Group the next element is a direct member of. Structurizr sets
+   * `group` only on direct members, so it resets when the walk enters
+   * an element body. */
   readonly currentGroupPath: string | undefined;
+  /** Element whose body is being walked — undefined at model scope,
+   * `"reopen"` inside a reopen body (the target kind is not tracked). */
+  readonly parent:
+    | { readonly kind: ElementNode["kind"] | "reopen"; readonly name: string }
+    | undefined;
+  /** True inside an external software system or container: its
+   * descendants are external too. */
+  readonly inheritedExternal: boolean;
 }
+
+const MODEL_SCOPE: Omit<WalkContext, "groupSeparator"> = {
+  currentGroupPath: undefined,
+  parent: undefined,
+  inheritedExternal: false,
+};
 
 /**
  * Walk every model block and look for an `!impliedRelationships true`
@@ -417,21 +441,14 @@ const collectModelChild = (
   identifiers: IdentifierContext,
   parentIdentifierPath: string | undefined,
   parserIssues: ModelIssue[],
-  groupCtx: GroupContext,
+  ctx: WalkContext,
 ): void => {
   if (child.kind === "relationship") {
     handleRelationship(child, containers, identifiers, parserIssues);
     return;
   }
   if (child.kind === "reopen") {
-    handleReopen(
-      child,
-      containers,
-      boundaries,
-      identifiers,
-      parserIssues,
-      groupCtx,
-    );
+    handleReopen(child, containers, boundaries, identifiers, parserIssues, ctx);
     return;
   }
   if (ELEMENT_KINDS.has(child.kind)) {
@@ -442,7 +459,7 @@ const collectModelChild = (
       identifiers,
       parentIdentifierPath,
       parserIssues,
-      groupCtx,
+      ctx,
     );
   }
   // Directives (include / const / var / identifiers /
@@ -486,7 +503,7 @@ const handleGroup = (
   identifiers: IdentifierContext,
   parentIdentifierPath: string | undefined,
   parserIssues: ModelIssue[],
-  groupCtx: GroupContext,
+  ctx: WalkContext,
 ): void => {
   // Compose the group path. With a `structurizr.groupSeparator`
   // property, nested groups join their names — `group "Outer" {
@@ -495,16 +512,14 @@ const handleGroup = (
   // does not join (it would error in deployment contexts but is
   // lenient here); we mirror by falling back to the innermost name.
   const composedGroupName =
-    groupCtx.currentGroupPath && groupCtx.groupSeparator
-      ? `${groupCtx.currentGroupPath}${groupCtx.groupSeparator}${group.name.value}`
+    ctx.currentGroupPath && ctx.groupSeparator
+      ? `${ctx.currentGroupPath}${ctx.groupSeparator}${group.name.value}`
       : group.name.value;
-  const nestedCtx: GroupContext = {
-    ...groupCtx,
+  const nestedCtx: WalkContext = {
+    ...ctx,
     currentGroupPath: composedGroupName,
   };
 
-  const containersBefore = containers.length;
-  const boundariesBefore = boundaries.length;
   for (const member of group.members) {
     if (member.kind === "relationship") {
       handleRelationship(
@@ -527,29 +542,24 @@ const handleGroup = (
       );
     }
   }
-  // Tag every newly-added element with the composed group name —
-  // but only if it doesn't already carry a `properties.group`. A
-  // nested group will have stamped its own (deeper / longer) name
-  // first; the outer group's pass must not overwrite it. The check
-  // makes outer's tagging behave like a "fill-in-the-blanks" for
-  // elements declared directly in the outer scope.
-  for (let i = containersBefore; i < containers.length; i++) {
-    if (containers[i].properties?.group !== undefined) continue;
-    containers[i] = withGroupProperty(containers[i], composedGroupName);
-  }
-  for (let i = boundariesBefore; i < boundaries.length; i++) {
-    if (boundaries[i].properties?.group !== undefined) continue;
-    boundaries[i] = withGroupProperty(boundaries[i], composedGroupName);
-  }
+  // Members pick the group up from `nestedCtx` (see `withGroup`):
+  // only direct members carry it, matching Structurizr, which does
+  // not stamp `group` on the containers of a grouped software system.
 };
 
-const withGroupProperty = <T extends Element | Boundary>(
-  el: T,
-  groupName: string,
-): T => ({
-  ...el,
-  properties: { ...el.properties, group: groupName },
-});
+/**
+ * Add the enclosing group to an element's properties. An explicit
+ * `group "<name>"` statement in the element body wins.
+ */
+const withGroup = (
+  properties: Record<string, string> | undefined,
+  groupPath: string | undefined,
+): Record<string, string> | undefined => {
+  if (groupPath === undefined || properties?.group !== undefined) {
+    return properties;
+  }
+  return { ...properties, group: groupPath };
+};
 
 /**
  * Walk an `ElementNode` (or anything in a children list) and return
@@ -561,7 +571,7 @@ const withGroupProperty = <T extends Element | Boundary>(
  */
 const flattenGroupTargets = (
   node: ElementNode | RelationshipNode,
-): readonly Extract<ElementNode, { name: { value: string } }>[] => {
+): readonly Exclude<ElementNode, { kind: "group" }>[] => {
   if (node.kind === "relationship") return [];
   if (node.kind !== "group") {
     return [node];
@@ -582,9 +592,16 @@ const handleBoundary = (
   selfIdentifierPath: string,
   name: string,
   parserIssues: ModelIssue[],
-  groupCtx: GroupContext,
+  ctx: WalkContext,
 ): void => {
   const displayName = element.name.value;
+  const agg = aggregateBody(element);
+  const childCtx: WalkContext = {
+    groupSeparator: ctx.groupSeparator,
+    currentGroupPath: undefined,
+    parent: { kind: element.kind, name },
+    inheritedExternal: ctx.inheritedExternal || hasExternalTag(agg.tags),
+  };
   const childContainerNames: string[] = [];
   const childBoundaryNames: string[] = [];
   for (const child of children) {
@@ -596,7 +613,7 @@ const handleBoundary = (
       identifiers,
       selfIdentifierPath,
       parserIssues,
-      groupCtx,
+      childCtx,
     );
     // `group "Name" { … }` is a logical grouping, not a Model entity —
     // its members already landed in `containers` / `boundaries` via
@@ -637,7 +654,6 @@ const handleBoundary = (
   // promoted to a boundary as the same element with the same
   // description/tags/url/properties — body statements should not
   // disappear just because the element gained nested children.
-  const agg = aggregateBody(element);
   boundaries.push({
     name,
     label: displayName,
@@ -647,7 +663,7 @@ const handleBoundary = (
     elementNames: childContainerNames,
     boundaryNames: childBoundaryNames,
     link: agg.link,
-    properties: agg.properties,
+    properties: withGroup(agg.properties, ctx.currentGroupPath),
     sourceLocation: element.range,
   });
 };
@@ -768,12 +784,13 @@ const handleLeaf = (
   name: string,
   parentIdentifierPath: string | undefined,
   parserIssues: ModelIssue[],
+  ctx: WalkContext,
 ): void => {
   const displayName = element.name.value;
   const agg = aggregateBody(element);
   const kind = kindFromLeaf(element, agg.technology, agg.tags);
-  const external =
-    element.kind === "softwareSystem" && hasExternalTag(agg.tags);
+  const external = ctx.inheritedExternal || hasExternalTag(agg.tags);
+  dropNestedElements(element, name, children, identifiers, parserIssues);
   containers.push({
     name,
     label: displayName,
@@ -784,7 +801,7 @@ const handleLeaf = (
     technology: agg.technology,
     relations: [],
     link: agg.link,
-    properties: agg.properties,
+    properties: withGroup(agg.properties, ctx.currentGroupPath),
     sourceLocation: element.range,
   });
   for (const child of children) {
@@ -808,7 +825,7 @@ const handleElement = (
   identifiers: IdentifierContext,
   parentIdentifierPath: string | undefined,
   parserIssues: ModelIssue[],
-  groupCtx: GroupContext,
+  ctx: WalkContext,
 ): void => {
   if (element.kind === "group") {
     handleGroup(
@@ -818,7 +835,7 @@ const handleElement = (
       identifiers,
       parentIdentifierPath,
       parserIssues,
-      groupCtx,
+      ctx,
     );
     return;
   }
@@ -830,6 +847,7 @@ const handleElement = (
   // contract: "PlantUML alias / Structurizr structurizr.dsl.identifier".
   // When the user omits the `id =` prefix, the display name doubles
   // as the identifier.
+  reportStructurizrIncompatible(element, ctx, parserIssues);
   const lookupKey = element.assignedIdentifier?.name ?? displayName;
   const selfIdentifierPath = parentIdentifierPath
     ? `${parentIdentifierPath}.${lookupKey}`
@@ -884,7 +902,7 @@ const handleElement = (
       selfIdentifierPath,
       modelName,
       parserIssues,
-      groupCtx,
+      ctx,
     );
     return;
   }
@@ -896,6 +914,7 @@ const handleElement = (
     modelName,
     parentIdentifierPath,
     parserIssues,
+    ctx,
   );
 };
 
@@ -907,7 +926,110 @@ const kindFromLeaf = (
   if (element.kind === "container") {
     return inferKindFromTechnology(technology, element.name.value, tags);
   }
+  if (element.kind === "component") {
+    return inferComponentKind(technology, element.name.value, tags);
+  }
   return kindFromAstKind(element.kind);
+};
+
+/** Child kinds Structurizr accepts directly under each scope. */
+const ALLOWED_CHILD_KINDS: Partial<Record<string, ReadonlySet<string>>> = {
+  model: new Set(["person", "softwareSystem", "element"]),
+  softwareSystem: new Set(["container"]),
+  container: new Set(["component"]),
+};
+
+const structurizrIncompatible = (
+  message: string,
+  element: string,
+): ModelIssue => ({
+  kind: "loader-warning",
+  source: STRUCTURIZR_LOADER,
+  code: "structurizr-incompatible",
+  message,
+  element,
+});
+
+/**
+ * aact is lenient about where elements are declared — a software
+ * system inside a software system still loads as a nested boundary —
+ * but Structurizr rejects such a workspace, so say so: the file will
+ * not open in Structurizr tooling.
+ */
+const reportStructurizrIncompatible = (
+  element: Exclude<ElementNode, { kind: "group" }>,
+  ctx: WalkContext,
+  issues: ModelIssue[],
+): void => {
+  const name = element.assignedIdentifier?.name ?? element.name.value;
+  const scope = ctx.parent?.kind ?? "model";
+  const allowed = ALLOWED_CHILD_KINDS[scope];
+  if (allowed && !allowed.has(element.kind)) {
+    const where = ctx.parent
+      ? `inside ${ctx.parent.kind} "${ctx.parent.name}"`
+      : "at model level";
+    issues.push(
+      structurizrIncompatible(
+        `${element.kind} "${name}" is declared ${where}. aact loads it, but Structurizr rejects this nesting, so the workspace will not open in Structurizr tools.`,
+        name,
+      ),
+    );
+  }
+  if (element.kind === "component") return;
+  for (const item of element.body) {
+    if (item.kind === "group" && item.members.length === 0) {
+      issues.push(
+        structurizrIncompatible(
+          `The group "${item.name.value}" statement in ${element.kind} "${name}" sets its group, but Structurizr accepts that form only inside a component. Wrap the element in a \`group "${item.name.value}" { ... }\` block instead.`,
+          name,
+        ),
+      );
+    }
+  }
+};
+
+/**
+ * Elements nested in a component, person or custom element have no
+ * place in the C4 hierarchy (Structurizr rejects them). aact drops
+ * them — and anything declared inside them — with an issue, and
+ * remembers their identifiers so relationships to them are reported
+ * as such instead of as undeclared.
+ */
+const dropNestedElements = (
+  parent: Exclude<ElementNode, { kind: "group" }>,
+  parentName: string,
+  children: readonly (ElementNode | RelationshipNode)[],
+  identifiers: IdentifierContext,
+  issues: ModelIssue[],
+): void => {
+  for (const child of children) {
+    for (const nested of flattenGroupTargets(child)) {
+      const nestedName = nested.assignedIdentifier?.name ?? nested.name.value;
+      const reason = `it is nested inside ${parent.kind} "${parentName}", which cannot contain other elements`;
+      issues.push({
+        kind: "loader-warning",
+        source: STRUCTURIZR_LOADER,
+        code: "nested-element-dropped",
+        message: `${nested.kind} "${nestedName}" was dropped: ${reason}. Structurizr rejects this too — declare it at the right level (components go inside a container).`,
+        element: nestedName,
+      });
+      markDropped(nested, reason, identifiers);
+    }
+  }
+};
+
+const markDropped = (
+  node: Exclude<ElementNode, { kind: "group" }>,
+  reason: string,
+  identifiers: IdentifierContext,
+): void => {
+  const id = node.assignedIdentifier?.name ?? node.name.value;
+  identifiers.dropped.set(id.toLowerCase(), reason);
+  for (const child of elementChildren(node)) {
+    for (const nested of flattenGroupTargets(child)) {
+      markDropped(nested, reason, identifiers);
+    }
+  }
 };
 
 const kindFromAstKind = (k: ElementNode["kind"]): ElementKind => {
@@ -974,7 +1096,11 @@ const handleRelationship = (
       kind: "loader-warning",
       source: "structurizr",
       code: "relationship-source-not-resolved",
-      message: `Relationship to "${rel.destination.name}" has no resolvable source in this scope and was ignored.`,
+      message: withDroppedReason(
+        `Relationship to "${rel.destination.name}" has no resolvable source in this scope and was ignored.`,
+        rel.source?.name,
+        identifiers,
+      ),
       element: rel.destination.name,
     });
     return;
@@ -984,7 +1110,11 @@ const handleRelationship = (
       kind: "loader-warning",
       source: "structurizr",
       code: "relationship-destination-not-resolved",
-      message: `Relationship from "${sourceName}" references unknown destination "${rel.destination.name}" and was ignored.`,
+      message: withDroppedReason(
+        `Relationship from "${sourceName}" references unknown destination "${rel.destination.name}" and was ignored.`,
+        rel.destination.name,
+        identifiers,
+      ),
       element: sourceName,
     });
     return;
@@ -996,14 +1126,22 @@ const handleRelationship = (
       kind: "loader-warning",
       source: "structurizr",
       code: "relationship-source-not-represented",
-      message: [...identifiers.map.values()].includes(sourceName)
-        ? boundaryRelationMessage(
-            "source",
-            sourceName,
-            sourceName,
-            destinationName,
-          )
-        : `Relationship from "${sourceName}" to "${destinationName}" was ignored: no element "${sourceName}" is declared before it. Declare the element first, or fix the identifier.`,
+      message: sourceNotRepresentedMessage(
+        sourceName,
+        destinationName,
+        identifiers,
+      ),
+      element: sourceName,
+    });
+    return;
+  }
+  const droppedDestination = droppedReason(destinationName, identifiers);
+  if (droppedDestination !== undefined) {
+    parserIssues.push({
+      kind: "loader-warning",
+      source: "structurizr",
+      code: "relationship-destination-not-represented",
+      message: `Relationship from "${sourceName}" to "${destinationName}" was ignored: "${destinationName}" was dropped because ${droppedDestination}.`,
       element: sourceName,
     });
     return;
@@ -1032,6 +1170,55 @@ const handleRelationship = (
     ...sourceContainer,
     relations: [...sourceContainer.relations, relation],
   };
+};
+
+/**
+ * Why `ref` names no element, when it names one aact dropped. A
+ * hierarchical reference (`s.c.x`) is matched by its last segment; an
+ * identifier that also names a live element is never "dropped".
+ */
+const droppedReason = (
+  ref: string,
+  identifiers: IdentifierContext,
+): string | undefined => {
+  const key = ref.toLowerCase();
+  if (identifiers.map.has(key)) return undefined;
+  return (
+    identifiers.dropped.get(key) ??
+    identifiers.dropped.get(key.slice(key.lastIndexOf(".") + 1))
+  );
+};
+
+const withDroppedReason = (
+  message: string,
+  ref: string | undefined,
+  identifiers: IdentifierContext,
+): string => {
+  const reason =
+    ref === undefined ? undefined : droppedReason(ref, identifiers);
+  return reason === undefined
+    ? message
+    : `${message} "${ref}" was dropped because ${reason}.`;
+};
+
+const sourceNotRepresentedMessage = (
+  sourceName: string,
+  destinationName: string,
+  identifiers: IdentifierContext,
+): string => {
+  if ([...identifiers.map.values()].includes(sourceName)) {
+    return boundaryRelationMessage(
+      "source",
+      sourceName,
+      sourceName,
+      destinationName,
+    );
+  }
+  const dropped = droppedReason(sourceName, identifiers);
+  if (dropped !== undefined) {
+    return `Relationship from "${sourceName}" to "${destinationName}" was ignored: "${sourceName}" was dropped because ${dropped}.`;
+  }
+  return `Relationship from "${sourceName}" to "${destinationName}" was ignored: no element "${sourceName}" is declared before it. Declare the element first, or fix the identifier.`;
 };
 
 const aggregateRelationshipBody = (
@@ -1091,7 +1278,7 @@ const handleReopen = (
   boundaries: Boundary[],
   identifiers: IdentifierContext,
   parserIssues: ModelIssue[],
-  groupCtx: GroupContext,
+  ctx: WalkContext,
 ): void => {
   const targetDisplay =
     resolveIdentifierRef(reopen.target, identifiers) ?? reopen.target.name;
@@ -1111,6 +1298,12 @@ const handleReopen = (
   const newElements = reopen.body.filter((b): b is ElementNode =>
     isStructuralElementNode(b),
   );
+  const childCtx: WalkContext = {
+    groupSeparator: ctx.groupSeparator,
+    currentGroupPath: undefined,
+    parent: { kind: "reopen", name: targetDisplay },
+    inheritedExternal: false,
+  };
 
   const containerIdx = containers.findIndex((c) => c.name === targetDisplay);
   if (containerIdx !== -1) {
@@ -1140,7 +1333,7 @@ const handleReopen = (
         identifiers,
         targetDisplay,
         parserIssues,
-        groupCtx,
+        childCtx,
       );
     }
     return;
@@ -1175,7 +1368,7 @@ const handleReopen = (
         identifiers,
         targetDisplay,
         parserIssues,
-        groupCtx,
+        childCtx,
       );
     }
     if (
@@ -1221,7 +1414,7 @@ const mergeContainerBody = (
     ...c,
     description: delta.description ?? c.description,
     kind: inferKindForExistingContainer(c, technology, tags),
-    external: c.kind === "System" ? hasExternalTag(tags) : c.external,
+    external: c.external || hasExternalTag(tags),
     technology,
     tags,
     link: delta.link ?? c.link,
@@ -1239,7 +1432,14 @@ const inferKindForExistingContainer = (
     c.kind === "ContainerDb" ||
     c.kind === "ContainerQueue"
   ) {
-    return inferKindFromTechnology(technology, c.label ?? c.name, tags);
+    return inferKindFromTechnology(technology, c.label, tags);
+  }
+  if (
+    c.kind === "Component" ||
+    c.kind === "ComponentDb" ||
+    c.kind === "ComponentQueue"
+  ) {
+    return inferComponentKind(technology, c.label, tags);
   }
   return c.kind;
 };
@@ -1326,9 +1526,7 @@ const aggregateBodyStatements = (
         for (const entry of item.entries) {
           const key = `perspective.${entry.name.name}`;
           properties[key] = entry.description.value;
-          if (entry.value) {
-            properties[`${key}.value`] = entry.value.value;
-          }
+          properties[`${key}.value`] = entry.value?.value ?? "";
         }
         break;
       }

@@ -128,3 +128,20 @@ export const inferKindFromTechnology = (
 
   return "Container";
 };
+
+/**
+ * Component-level twin of `inferKindFromTechnology`: the same tag /
+ * technology / name heuristic, mapped onto `ComponentDb` /
+ * `ComponentQueue`. Both Structurizr loaders (DSL and JSON) use it, so
+ * a component tagged `Database` gets the same kind from either source.
+ */
+export const inferComponentKind = (
+  technology?: string,
+  name?: string,
+  tags?: readonly string[],
+): ElementKind => {
+  const inferred = inferKindFromTechnology(technology, name, tags);
+  if (inferred === "ContainerDb") return "ComponentDb";
+  if (inferred === "ContainerQueue") return "ComponentQueue";
+  return "Component";
+};
