@@ -183,6 +183,18 @@ describe("plantuml generate", () => {
     expect(result).toContain('Container(svc, "Service"');
   });
 
+  it("sanitises a relation target that names no element", () => {
+    const result = renderModel([
+      { name: "api", relations: [{ to: "ghost-svc" }] },
+    ]);
+    expect(result).toContain('Rel(api, ghost_svc, "")');
+  });
+
+  it("keeps an element alias `project` without boundaryLabel", () => {
+    const result = renderModel([{ name: "project" }]);
+    expect(result).toContain('Container(project, "project")');
+  });
+
   it("wraps in project boundary when boundaryLabel is set", () => {
     const model = makeModel({
       elements: [

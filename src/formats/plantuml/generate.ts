@@ -2,6 +2,7 @@ import type { Boundary, Element, Model } from "../../model";
 import { getBoundary, getElement } from "../../model";
 import { boundaryMacroName, c4MacroName } from "../_shared/c4Mapping";
 import type { FormatOutput } from "../types";
+import { IDENTIFIER_PART_CHARS, IDENTIFIER_START_CHARS } from "./parser/tokens";
 import { quotePlantumlArg, quotePlantumlText } from "./strings";
 
 export interface PlantumlGenerateOptions {
@@ -23,16 +24,70 @@ export interface PlantumlGenerateOptions {
 const isContextKind = (kind: Element["kind"]): boolean =>
   kind === "Person" || kind === "System";
 
+const IDENTIFIER_RE = new RegExp(
+  `^[${IDENTIFIER_START_CHARS}][${IDENTIFIER_PART_CHARS}]*$`,
+);
+const NON_PART_CHAR_RE = new RegExp(`[^${IDENTIFIER_PART_CHARS}]`, "g");
+const START_CHAR_RE = new RegExp(`^[${IDENTIFIER_START_CHARS}]`);
+
 /**
- * C4-PlantUML aliases are identifiers (`[A-Za-z0-9_]`) — no hyphens or
- * dots. Model names from other formats (Structurizr / kubernetes allow
- * `orders-repo`) would emit an alias the PlantUML parser rejects, so
- * normalise to a safe identifier. The human name stays in the label;
- * only the alias is sanitised, and every reference (element, boundary,
- * relation endpoint) runs through this same function so they stay
- * consistent within the diagram.
+ * C4-PlantUML aliases are identifiers — no hyphens or dots, though
+ * Unicode letters are fine. Model names from other formats
+ * (Structurizr / kubernetes allow `orders-repo`) would emit an alias
+ * the PlantUML parser rejects, so normalise to a safe identifier: the
+ * same character classes the lexer accepts, a leading `_` when the
+ * name starts with a digit.
  */
-const toAlias = (name: string): string => name.replaceAll(/\W/g, "_");
+const sanitizeAlias = (name: string): string => {
+  const replaced = name.replaceAll(NON_PART_CHAR_RE, "_");
+  return START_CHAR_RE.test(replaced) ? replaced : `_${replaced}`;
+};
+
+/**
+ * Alias for every element and boundary name. Elements and boundaries
+ * share PlantUML's alias namespace, so the map is built over both:
+ * names that already are identifiers keep themselves, the rest are
+ * sanitised and get a `_2`, `_3`, … suffix when that collides
+ * (`orders-api` next to `orders_api`). Names are visited in sorted
+ * order so the result does not depend on model iteration order.
+ */
+const buildAliases = (
+  model: Model,
+  reserved: readonly string[],
+): ReadonlyMap<string, string> => {
+  const names = [
+    ...new Set([
+      ...Object.keys(model.elements),
+      ...Object.keys(model.boundaries),
+    ]),
+  ].toSorted((a, b) => a.localeCompare(b));
+  const aliases = new Map<string, string>();
+  const taken = new Set<string>(reserved);
+  for (const name of names) {
+    if (IDENTIFIER_RE.test(name) && !taken.has(name)) {
+      aliases.set(name, name);
+      taken.add(name);
+    }
+  }
+  for (const name of names) {
+    if (aliases.has(name)) continue;
+    const base = sanitizeAlias(name);
+    let alias = base;
+    let suffix = 2;
+    while (taken.has(alias)) {
+      alias = `${base}_${suffix}`;
+      suffix++;
+    }
+    aliases.set(name, alias);
+    taken.add(alias);
+  }
+  return aliases;
+};
+
+/** Wrapper-boundary alias used by `boundaryLabel`. */
+const PROJECT_ALIAS = "project";
+
+type AliasOf = (name: string) => string;
 
 /**
  * `AddProperty` prefix lines that the C4-PlantUML stdlib attaches to
@@ -54,10 +109,10 @@ const renderPropertyLines = (
       )
     : [];
 
-const renderElement = (element: Element): string => {
+const renderElement = (element: Element, aliasOf: AliasOf): string => {
   const macro = c4MacroName(element.kind, element.external);
   const parts: string[] = [
-    toAlias(element.name),
+    aliasOf(element.name),
     quotePlantumlText(element.label),
   ];
 
@@ -84,24 +139,25 @@ const renderBoundary = (
   model: Model,
   boundary: Boundary,
   indent: string,
+  aliasOf: AliasOf,
 ): string => {
   const inner = indent + "  ";
   const macro = boundaryMacroName(boundary.kind);
   const childBoundaries = boundary.boundaryNames
     .map((name) => getBoundary(model, name))
     .filter((b): b is Boundary => b !== undefined)
-    .map((b) => renderBoundary(model, b, inner));
+    .map((b) => renderBoundary(model, b, inner, aliasOf));
   const childContainers = boundary.elementNames
     .map((name) => getElement(model, name))
     .filter((c): c is Element => c !== undefined)
     .flatMap((c) => [
       ...renderPropertyLines(c.properties).map((p) => `${inner}${p}`),
-      `${inner}${renderElement(c)}`,
+      `${inner}${renderElement(c, aliasOf)}`,
     ]);
 
   // Boundary signature: Boundary(alias, label, ?type, ?tags, ?link)
   const parts: string[] = [
-    toAlias(boundary.name),
+    aliasOf(boundary.name),
     quotePlantumlText(boundary.label),
   ];
   const named: string[] = [];
@@ -124,11 +180,12 @@ const renderBoundary = (
 const renderRelation = (
   from: string,
   relation: Element["relations"][number],
+  aliasOf: AliasOf,
 ): string => {
   const label = relation.description ?? "";
   const parts: string[] = [
-    toAlias(from),
-    toAlias(relation.to),
+    aliasOf(from),
+    aliasOf(relation.to),
     quotePlantumlText(label),
   ];
   if (relation.technology) parts.push(quotePlantumlText(relation.technology));
@@ -163,6 +220,7 @@ const renderBody = (
   model: Model,
   standaloneContainers: readonly Element[],
   boundaryLabel: string | undefined,
+  aliasOf: AliasOf,
 ): readonly string[] => {
   const rootBoundaries = model.rootBoundaryNames
     .map((n) => getBoundary(model, n))
@@ -170,20 +228,20 @@ const renderBody = (
 
   if (boundaryLabel) {
     return [
-      `Boundary(project, ${quotePlantumlText(boundaryLabel)}) {`,
-      ...rootBoundaries.map((b) => renderBoundary(model, b, "  ")),
+      `Boundary(${PROJECT_ALIAS}, ${quotePlantumlText(boundaryLabel)}) {`,
+      ...rootBoundaries.map((b) => renderBoundary(model, b, "  ", aliasOf)),
       ...standaloneContainers.flatMap((c) => [
         ...renderPropertyLines(c.properties).map((p) => `  ${p}`),
-        `  ${renderElement(c)}`,
+        `  ${renderElement(c, aliasOf)}`,
       ]),
       `}`,
     ];
   }
   return [
-    ...rootBoundaries.map((b) => renderBoundary(model, b, "")),
+    ...rootBoundaries.map((b) => renderBoundary(model, b, "", aliasOf)),
     ...standaloneContainers.flatMap((c) => [
       ...renderPropertyLines(c.properties),
-      renderElement(c),
+      renderElement(c, aliasOf),
     ]),
   ];
 };
@@ -192,6 +250,11 @@ export const generate = (
   model: Model,
   options?: PlantumlGenerateOptions,
 ): FormatOutput => {
+  const aliases = buildAliases(
+    model,
+    options?.boundaryLabel ? [PROJECT_ALIAS] : [],
+  );
+  const aliasOf: AliasOf = (name) => aliases.get(name) ?? sanitizeAlias(name);
   const boundedNames = collectBoundedContainerNames(model);
   const standalone = Object.values(model.elements).filter(
     (c) => !boundedNames.has(c.name),
@@ -200,7 +263,7 @@ export const generate = (
   const relations = Object.values(model.elements).flatMap((element) =>
     element.relations.flatMap((rel) => [
       ...renderPropertyLines(rel.properties),
-      renderRelation(element.name, rel),
+      renderRelation(element.name, rel, aliasOf),
     ]),
   );
 
@@ -210,7 +273,7 @@ export const generate = (
     `LAYOUT_WITH_LEGEND()`,
     `AddRelTag("async", $lineStyle = DottedLine())`,
     "",
-    ...renderBody(model, standalone, options?.boundaryLabel),
+    ...renderBody(model, standalone, options?.boundaryLabel, aliasOf),
     "",
     ...relations,
     "@enduml",
