@@ -283,3 +283,37 @@ describe("check --fix — Structurizr", () => {
     ).toEqual([]);
   });
 });
+
+describe("check --fix — multi-file writes are all-or-nothing", () => {
+  it("restores an included file when writing the entry file fails", async () => {
+    const { chmod, mkdir } = await import("node:fs/promises");
+    await mkdir(path.join(dir, "inc"));
+    const inc = path.join(dir, "inc", "db.puml");
+    const incText = 'ContainerDb(orders_db, "Orders DB")\n';
+    await writeFile(inc, incText);
+    const main = await source(
+      "main.puml",
+      [
+        "@startuml",
+        "!include inc/db.puml",
+        'Container(orders, "Orders")',
+        'Rel(orders, orders_db, "reads")',
+        "@enduml",
+        "",
+      ].join("\n"),
+    );
+    const mainText = await readFile(main, "utf8");
+    await chmod(main, 0o444);
+    try {
+      await expect(
+        executeCheck(pumlConfig(main, { rules: { crud: true } }), {
+          fix: true,
+        }),
+      ).rejects.toThrow();
+      expect(await readFile(inc, "utf8")).toBe(incText);
+      expect(await readFile(main, "utf8")).toBe(mainText);
+    } finally {
+      await chmod(main, 0o644);
+    }
+  });
+});

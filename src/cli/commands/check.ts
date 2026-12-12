@@ -577,24 +577,29 @@ const applyFixes = async (
     };
   });
 
-  for (const [file, content] of written) {
-    await writeFile(file, content, "utf8");
-  }
-
   // Re-check тот же файл после write — иначе false-green CI скрывает
   // non-fixable violations. v2 имел short-circuit для JSON→DSL flow,
   // но JSON-source теперь refused upstream — re-load всегда возможен.
   // Post-fix violations + summary become the envelope's authoritative
   // state so `data.violations` and `exitCode` always agree.
+  // A failed write (read-only file, full disk) or a fix that leaves the
+  // source unparseable must not leave a half-applied multi-file fix on
+  // disk: put every file already touched back the way it was.
+  const touched: string[] = [];
+  const restore = async (): Promise<void> => {
+    for (const file of touched) {
+      await writeFile(file, originals.get(file)!, "utf8").catch(() => {});
+    }
+  };
   let reModel: Model;
   try {
+    for (const [file, content] of written) {
+      touched.push(file);
+      await writeFile(file, content, "utf8");
+    }
     ({ model: reModel } = await loadModel(config));
   } catch (error) {
-    // A fix that leaves the source unparseable must not leave it on disk:
-    // put every file back the way it was and report the failure.
-    for (const [file, original] of originals) {
-      await writeFile(file, original, "utf8");
-    }
+    await restore();
     throw error;
   }
   const reResults = runRules(reModel, config.rules, effective);
