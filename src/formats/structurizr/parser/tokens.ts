@@ -48,6 +48,19 @@ export const BlockComment = createToken({
   group: Lexer.SKIPPED,
 });
 
+/**
+ * An opening `/*` that is never closed. Matches to the end of the
+ * input, so the lexer gives up once instead of re-scanning the rest of
+ * the file from every later `/*` (quadratic on a large file). The
+ * parser never expects it: `parseSource` turns it into an
+ * "unterminated block comment" error.
+ */
+export const UnterminatedBlockComment = createToken({
+  name: "UnterminatedBlockComment",
+  pattern: /\/\*[\s\S]*/,
+  line_breaks: true,
+});
+
 // ── Token categories ───────────────────────────────────────────────────
 
 /**
@@ -76,6 +89,14 @@ export const StringLiteral = createToken({
 export const TextBlock = createToken({
   name: "TextBlock",
   pattern: /"""[\s\S]*?"""/,
+});
+
+/** An opening `"""` that is never closed — see
+ * {@link UnterminatedBlockComment}. */
+export const UnterminatedTextBlock = createToken({
+  name: "UnterminatedTextBlock",
+  pattern: /"""[\s\S]*/,
+  line_breaks: true,
 });
 
 /** Bare URL token used by official DSL forms such as
@@ -296,9 +317,11 @@ export const allTokens = [
   Newline,
   LineComment,
   BlockComment,
+  UnterminatedBlockComment,
 
   // Literals
   TextBlock,
+  UnterminatedTextBlock,
   StringLiteral,
   UrlLiteral,
 

@@ -13,6 +13,7 @@
 import type { IToken } from "chevrotain";
 
 import type { ModelIssue } from "../../../model";
+import { buildModel } from "../../../model";
 import type { LoadResult } from "../../types";
 import { parseStructurizrDsl, physicalLineStarts } from "./parser";
 import type {
@@ -31,7 +32,13 @@ import {
 } from "./preParse";
 import type { Replacement, RewrittenSource } from "./rewriteMap";
 import { remapLexError, remapRange, remapTokens, rewrite } from "./rewriteMap";
-import { StructurizrLexer } from "./tokens";
+import {
+  LBrace,
+  RBrace,
+  StructurizrLexer,
+  UnterminatedBlockComment,
+  UnterminatedTextBlock,
+} from "./tokens";
 import { toModel } from "./toModel";
 import { buildAst } from "./visitor";
 
@@ -75,6 +82,59 @@ export const parseSource = (
   text: string,
   filePath: string,
 ): ChevrotainParseResult => {
+  try {
+    return parseChecked(text, filePath);
+  } catch (error) {
+    // The parser, the AST builder and toModel all recurse once per
+    // nesting level. `MAX_NESTING_DEPTH` keeps realistic input far from
+    // the stack limit; this is the backstop for anything that slips
+    // past it, so the user sees what went wrong instead of a bare
+    // "Maximum call stack size exceeded".
+    if (error instanceof RangeError && /call stack/iu.test(error.message)) {
+      return failedParse({
+        message: `The workspace is nested too deeply to load (stack overflow). Flatten nested groups or elements.`,
+      });
+    }
+    throw error;
+  }
+};
+
+/**
+ * Deepest `{ … }` nesting aact accepts. Real workspaces stay within a
+ * dozen levels (workspace → model → group → system → container →
+ * component); hundreds of nested groups are generated or broken input,
+ * and they would overflow the recursive parser.
+ */
+export const MAX_NESTING_DEPTH = 100;
+
+const failedParse = (error: ChevrotainParseError): ChevrotainParseResult => ({
+  model: buildModel({ elements: [], boundaries: [], rootBoundaryNames: [] })
+    .model,
+  issues: [],
+  parseErrors: [error],
+  opaqueBlocks: [],
+  infoBlocks: [],
+  archetypeAliases: new Map(),
+});
+
+/** The first `{` that opens a block deeper than `MAX_NESTING_DEPTH`. */
+const tooDeep = (tokens: readonly IToken[]): IToken | undefined => {
+  let depth = 0;
+  for (const token of tokens) {
+    if (token.tokenType === LBrace) {
+      depth += 1;
+      if (depth > MAX_NESTING_DEPTH) return token;
+    } else if (token.tokenType === RBrace) {
+      depth = Math.max(0, depth - 1);
+    }
+  }
+  return undefined;
+};
+
+const parseChecked = (
+  text: string,
+  filePath: string,
+): ChevrotainParseResult => {
   // Pre-lexer rewrite: join backslash-newline continuations into one
   // logical line (reference `StructurizrDslParser.preProcessLines`) and
   // expand `${NAME}` substitutions from `!const` / `!var`
@@ -82,7 +142,30 @@ export const parseSource = (
   // so every token and range is moved back onto the original text
   // before anything downstream turns it into a SourceLocation.
   const source = preLexRewrite(text);
-  const lex = StructurizrLexer.tokenize(source.text);
+  const lexed = StructurizrLexer.tokenize(source.text);
+  const unterminated = lexed.tokens.filter(isUnterminated);
+  const lex =
+    unterminated.length === 0
+      ? lexed
+      : { ...lexed, tokens: lexed.tokens.filter((t) => !isUnterminated(t)) };
+  const deep = tooDeep(lex.tokens);
+  if (deep) {
+    const at = remapLexError(
+      {
+        offset: deep.startOffset,
+        line: deep.startLine,
+        column: deep.startColumn,
+        length: 1,
+        message: "",
+      },
+      source,
+    );
+    return failedParse({
+      message: `Blocks are nested more than ${MAX_NESTING_DEPTH} levels deep here; aact stops at ${MAX_NESTING_DEPTH} to avoid overflowing the parser. Flatten the nested groups or elements.`,
+      line: at.line ?? undefined,
+      column: at.column ?? undefined,
+    });
+  }
 
   // Pre-parse passes in order:
   //   1. Normalise keyword case — rewrite lowercase keyword spellings
@@ -143,6 +226,23 @@ export const parseSource = (
       column: err.column ?? undefined,
     });
   }
+  for (const token of unterminated) {
+    const err = remapLexError(
+      {
+        offset: token.startOffset,
+        line: token.startLine,
+        column: token.startColumn,
+        length: token.image.length,
+        message: unterminatedMessage(token),
+      },
+      source,
+    );
+    parseErrors.push({
+      message: err.message,
+      line: err.line ?? undefined,
+      column: err.column ?? undefined,
+    });
+  }
   for (const e of hardRemoved.errors) {
     parseErrors.push(hardRemovedToParseError(e));
   }
@@ -150,6 +250,11 @@ export const parseSource = (
     message?: string;
     token?: { startLine?: number; startColumn?: number };
   }[]) {
+    // An unterminated comment / text block swallows the rest of the
+    // file, so "expected `}` at end of input" just repeats that error.
+    if (unterminated.length > 0 && !Number.isFinite(err.token?.startLine)) {
+      continue;
+    }
     parseErrors.push({
       message: err.message ?? "Parser error",
       line: err.token?.startLine,
@@ -170,6 +275,15 @@ export const parseSource = (
     archetypeAliases: archetyped.aliasMap,
   };
 };
+
+const isUnterminated = (token: IToken): boolean =>
+  token.tokenType === UnterminatedBlockComment ||
+  token.tokenType === UnterminatedTextBlock;
+
+const unterminatedMessage = (token: IToken): string =>
+  token.tokenType === UnterminatedBlockComment
+    ? "Unterminated block comment: `/*` is never closed with `*/`; everything after it was ignored."
+    : 'Unterminated text block: `"""` is never closed with `"""`; everything after it was ignored.';
 
 const unsupportedOpaqueIssues = (
   blocks: readonly OpaqueBlock[],

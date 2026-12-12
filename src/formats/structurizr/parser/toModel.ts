@@ -149,6 +149,35 @@ const dropBoundaryDestinations = (
   }
 };
 
+/**
+ * Name → index lookup over the builder's `containers` / `boundaries`
+ * arrays, which every relationship, reopen and implied edge consults —
+ * a linear `find` there made loading O(relations × elements). The
+ * arrays only grow by `push`, and in-place replacements keep the name,
+ * so the index catches up lazily with whatever was appended. First
+ * occurrence wins, matching `Array.find`.
+ */
+const nameIndexes = new WeakMap<
+  readonly { readonly name: string }[],
+  { readonly map: Map<string, number>; scanned: number }
+>();
+
+const indexByName = (
+  items: readonly { readonly name: string }[],
+  name: string,
+): number => {
+  let entry = nameIndexes.get(items);
+  if (!entry) {
+    entry = { map: new Map(), scanned: 0 };
+    nameIndexes.set(items, entry);
+  }
+  for (; entry.scanned < items.length; entry.scanned++) {
+    const key = items[entry.scanned].name;
+    if (!entry.map.has(key)) entry.map.set(key, entry.scanned);
+  }
+  return entry.map.get(name) ?? -1;
+};
+
 const identifierScope = (workspace: WorkspaceNode): IdentifierScope => {
   let scope: IdentifierScope = "flat";
   for (const node of workspace.body) {
@@ -344,8 +373,9 @@ const applyImpliedRelationships = (
     toName: string,
     description: string | undefined,
   ): boolean => {
-    const c = containers.find((x) => x.name === fromName);
-    if (!c) return false;
+    const i = indexByName(containers, fromName);
+    if (i === -1) return false;
+    const c = containers[i];
     return c.relations.some(
       (r) => r.to === toName && r.description === description,
     );
@@ -380,7 +410,7 @@ const applyImpliedRelationships = (
     for (const { from, to } of pairs) {
       if (from === to) continue;
       if (relationExists(from, to, rel.description)) continue;
-      const idx = containers.findIndex((x) => x.name === from);
+      const idx = indexByName(containers, from);
       if (idx === -1) continue;
       const impliedRel: Relation = {
         to,
@@ -630,10 +660,10 @@ const handleBoundary = (
         identifiers.map.get(childIdentifierPath.toLowerCase()) ??
         identifiers.map.get(childLookup.toLowerCase()) ??
         childLookup;
-      if (boundaries.some((b) => b.name === nestedName)) {
-        childBoundaryNames.push(nestedName);
-      } else {
+      if (indexByName(boundaries, nestedName) === -1) {
         childContainerNames.push(nestedName);
+      } else {
+        childBoundaryNames.push(nestedName);
       }
     }
   }
@@ -1120,8 +1150,8 @@ const handleRelationship = (
     return;
   }
 
-  const sourceContainer = containers.find((c) => c.name === sourceName);
-  if (!sourceContainer) {
+  const idx = indexByName(containers, sourceName);
+  if (idx === -1) {
     parserIssues.push({
       kind: "loader-warning",
       source: "structurizr",
@@ -1165,7 +1195,7 @@ const handleRelationship = (
   // collection arrays inside this builder are mutable. Replace the
   // entry in the containers list with a fresh object whose relations
   // include the new one. buildModel takes the final list once.
-  const idx = containers.indexOf(sourceContainer);
+  const sourceContainer = containers[idx];
   containers[idx] = {
     ...sourceContainer,
     relations: [...sourceContainer.relations, relation],
@@ -1305,7 +1335,7 @@ const handleReopen = (
     inheritedExternal: false,
   };
 
-  const containerIdx = containers.findIndex((c) => c.name === targetDisplay);
+  const containerIdx = indexByName(containers, targetDisplay);
   if (containerIdx !== -1) {
     containers[containerIdx] = mergeContainerBody(
       containers[containerIdx],
@@ -1339,7 +1369,7 @@ const handleReopen = (
     return;
   }
 
-  const boundaryIdx = boundaries.findIndex((b) => b.name === targetDisplay);
+  const boundaryIdx = indexByName(boundaries, targetDisplay);
   if (boundaryIdx !== -1) {
     boundaries[boundaryIdx] = mergeBoundaryBody(
       boundaries[boundaryIdx],
