@@ -53,12 +53,13 @@ export const StringLiteral = createToken({
 
 /** `(`, `,` or `=` — the tokens after which a macro argument starts. */
 const ARG_START_TOKENS = new Set(["LParen", "Comma", "Equals"]);
-const SINGLE_STRING_RE = /'(?:[^'\\\r\n]|\\.)*'/y;
+const SINGLE_STRING_RE = /'(?:[^'\\\r\n]|\\.)*'(?=\s*[,)])/y;
 
 /**
  * `'...'` — accepted by PlantUML/C4 examples for labels, but only in
- * argument position (right after `(`, `,` or `=`). Anywhere else a
- * `'` starts a line comment: `Rel(a, b, "x") ' it's async` must not
+ * argument position (right after `(`, `,` or `=`, and followed by `,`
+ * or `)`). Anywhere else a `'` starts a line comment: `Rel(a, b, "x")
+ * ' it's async` and `Container(b, "B", ' it's the runtime` must not
  * lex `' it'` as a string.
  */
 export const SingleStringLiteral = createToken({
@@ -135,6 +136,29 @@ export const Identifier = createToken({
 export const NamedArgKey = createToken({
   name: "NamedArgKey",
   pattern: /\$[a-zA-Z_]\w*/,
+});
+
+/** PlantUML builtin function name — `%version()`, `%date("yyyy")`. */
+export const PercentIdentifier = createToken({
+  name: "PercentIdentifier",
+  pattern: /%[A-Za-z_]\w*/,
+});
+
+/**
+ * Any other run of non-delimiter characters — the `.js` of an
+ * unquoted `Node.js` argument (`!unquoted procedure` lets macro
+ * arguments go unquoted). Tried last, so every specific token wins.
+ * Control and zero-width characters stay out, so a stray U+200B in an
+ * alias is a lex error rather than part of a name.
+ */
+// Keeping control characters out is the point of this class.
+/* eslint-disable no-control-regex */
+const BARE_TEXT_RE =
+  /[^\s(),{}="'\u0000-\u0008\u000E-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064]+/;
+/* eslint-enable no-control-regex */
+export const BareText = createToken({
+  name: "BareText",
+  pattern: BARE_TEXT_RE,
 });
 
 // ── Macro keywords ─────────────────────────────────────────────────────
@@ -214,6 +238,9 @@ const relKeyword = keyword;
 
 // Base Rel
 export const Rel = relKeyword("Rel", "Rel");
+/** Generic `Rel_(from, to, label, [techn,] direction)` — the arrow is
+ *  spelled out as the last argument (`"-UP->>"`). */
+export const RelGeneric = relKeyword("RelGeneric", "Rel_");
 // Directional shorthand
 export const RelDown = relKeyword("RelDown", "Rel_D");
 export const RelUp = relKeyword("RelUp", "Rel_U");
@@ -434,6 +461,7 @@ export const allTokens = [
   RelIndexRight,
   RelIndex,
 
+  RelGeneric,
   Rel,
 
   // Layout macros
@@ -454,6 +482,8 @@ export const allTokens = [
 
   // Identifier last among text tokens
   Identifier,
+  PercentIdentifier,
+  BareText,
 ];
 
 /** The chevrotain Lexer instance. Re-used across parse calls. */
