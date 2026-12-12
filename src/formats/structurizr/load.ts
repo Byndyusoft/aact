@@ -244,6 +244,21 @@ const parseLocalIncludeTarget = (line: string): string | undefined => {
   return target;
 };
 
+/**
+ * Read `file` as UTF-8. A UTF-16 file decodes to garbage that fails
+ * with a confusing lexer or JSON error, so name the real problem.
+ */
+const readUtf8 = async (file: string): Promise<string> => {
+  const bytes = await fs.readFile(file);
+  if (
+    (bytes[0] === 0xFF && bytes[1] === 0xFE) ||
+    (bytes[0] === 0xFE && bytes[1] === 0xFF)
+  ) {
+    throw new Error(`${file}: file is UTF-16 encoded; save it as UTF-8`);
+  }
+  return bytes.toString("utf8");
+};
+
 const expandDslIncludePath = async (
   includePath: string,
   stack: Set<string>,
@@ -277,7 +292,9 @@ const expandDslIncludes = async (
 
   stack.add(absPath);
   try {
-    const text = await fs.readFile(absPath, "utf8");
+    // A UTF-8 BOM stays in the text — the lexer skips it as whitespace,
+    // so offsets keep matching the file on disk.
+    const text = await readUtf8(absPath);
     const out: IncludePiece[] = [];
     let lineNumber = 0;
     let lineOffset = 0;
@@ -593,7 +610,7 @@ export const load = async (filePath: string): Promise<LoadResult> => {
   if (filepath.toLowerCase().endsWith(".dsl")) {
     return loadFromDsl(filepath);
   }
-  const data = await fs.readFile(filepath, "utf8");
+  const data = (await readUtf8(filepath)).replace(/^\uFEFF/u, "");
   const workspace = JSON.parse(data) as StructurizrWorkspace;
 
   const state = createStructurizrLoadState();

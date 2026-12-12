@@ -14,11 +14,12 @@ import { createToken, Lexer } from "chevrotain";
 
 // ── Whitespace and comments ────────────────────────────────────────────
 
-/** Skipped. Newlines are NOT skipped — they're significant for the
- * line-based reference dispatch and we preserve that semantics. */
+/** Skipped. Also swallows a UTF-8 byte-order mark (`U+FEFF`), which
+ * the loader leaves in the text so offsets stay aligned with the file
+ * on disk — at the start of the entry file or of any `!include`d one. */
 export const WhiteSpace = createToken({
   name: "WhiteSpace",
-  pattern: /[ \t]+/,
+  pattern: /[ \t\uFEFF]+/,
   group: Lexer.SKIPPED,
 });
 
