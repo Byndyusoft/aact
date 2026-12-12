@@ -70,9 +70,23 @@ const loadDiffBaseline = async (
   options: RunWorkbenchOptions,
 ): Promise<CachedBaseline | undefined> => {
   if (!options.diffBaseline) return undefined;
+  // Same as `aact diff`: a baseline in the configured format is read
+  // with the configured source options (e.g. compose `naming`), so an
+  // unchanged file does not diff against itself.
+  const source = options.config.source;
+  const configured =
+    typeof source === "string" || source.type === undefined
+      ? {}
+      : {
+          fallbackFormat: source.type,
+          ...(source.options === undefined
+            ? {}
+            : { optionsByFormat: { [source.type]: source.options } }),
+        };
   const result = await loadBaseline({
     arg: options.diffBaseline,
     sideLabel: "baseline",
+    ...configured,
     ...(options.diffBaselineFormat
       ? { formatOverride: options.diffBaselineFormat }
       : {}),
