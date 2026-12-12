@@ -4,8 +4,12 @@ import path from "pathe";
 
 import type { ModelIssue } from "../../model";
 import { toIncludeError } from "../_shared/includeError";
-import type { IncludePiece } from "../_shared/includeMap";
-import { joinPieces, remapIncludedLocations } from "../_shared/includeMap";
+import type { ExpandedSource, IncludePiece } from "../_shared/includeMap";
+import {
+  describeParseErrorAt,
+  joinPieces,
+  remapIncludedLocations,
+} from "../_shared/includeMap";
 import type { LoadResult } from "../types";
 import type { PreParseIssue } from "./parser";
 import type { ChevrotainParseError } from "./parser";
@@ -38,10 +42,11 @@ interface IncludeDirective {
 const formatPlantumlParseErrors = (
   filepath: string,
   errors: readonly ChevrotainParseError[],
+  source: ExpandedSource,
 ): string => {
   const summary = errors
     .slice(0, 5)
-    .map((e) => `  ${e.line ?? "?"}:${e.column ?? "?"} ${e.message}`)
+    .map((e) => `  ${describeParseErrorAt(filepath, source, e)} ${e.message}`)
     .join("\n");
   const more = errors.length > 5 ? `\n  ...and ${errors.length - 5} more.` : "";
   return `Failed to parse PlantUML ${filepath}:\n${summary}${more}`;
@@ -182,7 +187,9 @@ export const load = async (filePath: string): Promise<LoadResult> => {
   const expanded = joinPieces(filepath, await expandPlantumlIncludes(filepath));
   const result = parseSource(expanded.text, filepath);
   if (result.parseErrors.length > 0) {
-    throw new Error(formatPlantumlParseErrors(filepath, result.parseErrors));
+    throw new Error(
+      formatPlantumlParseErrors(filepath, result.parseErrors, expanded),
+    );
   }
   return remapIncludedLocations(
     {

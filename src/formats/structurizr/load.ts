@@ -12,7 +12,11 @@ import type {
 import { buildModel, meaningfulTags } from "../../model";
 import { toIncludeError } from "../_shared/includeError";
 import type { IncludePiece } from "../_shared/includeMap";
-import { joinPieces, remapIncludedLocations } from "../_shared/includeMap";
+import {
+  describeParseErrorAt,
+  joinPieces,
+  remapIncludedLocations,
+} from "../_shared/includeMap";
 import { inferKindFromTechnology } from "../_shared/kindHeuristics";
 import { parseCsvTags } from "../_shared/tags";
 import type { LoadResult } from "../types";
@@ -659,7 +663,9 @@ const loadFromDsl = async (filepath: string): Promise<LoadResult> => {
   if (result.parseErrors.length > 0) {
     const summary = result.parseErrors
       .slice(0, 5)
-      .map((e) => `  ${e.line ?? "?"}:${e.column ?? "?"} ${e.message}`)
+      .map(
+        (e) => `  ${describeParseErrorAt(filepath, expanded, e)} ${e.message}`,
+      )
       .join("\n");
     const more =
       result.parseErrors.length > 5

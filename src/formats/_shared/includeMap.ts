@@ -149,3 +149,60 @@ export const remapIncludedLocations = <T>(
   };
   return walk(value) as T;
 };
+
+export interface FilePosition {
+  readonly file: string;
+  readonly line: number;
+  readonly column: number;
+}
+
+/**
+ * The file and 1-based line / column a parse error at `line:column` of
+ * the expanded text points at. Parse errors carry no `SourceLocation`,
+ * so `remapIncludedLocations` misses them; without this, an error inside
+ * an included file was reported against the entry file.
+ */
+export const locateExpandedPosition = (
+  entryFile: string,
+  source: ExpandedSource,
+  line: number,
+  column: number,
+): FilePosition => {
+  if (!source.hasIncludes) return { file: entryFile, line, column };
+  let offset = 0;
+  for (let n = 1; n < line; n++) {
+    const next = source.text.indexOf("\n", offset);
+    if (next === -1) break;
+    offset = next + 1;
+  }
+  const piece = pieceAt(source.pieces, offset + column - 1);
+  if (piece?.file === undefined || piece.line === undefined) {
+    return { file: entryFile, line, column };
+  }
+  return { file: piece.file, line: piece.line, column };
+};
+
+/**
+ * `line:column` of a parse error for the loader's message, prefixed with
+ * the included file's path when the error is not in the entry file.
+ */
+export const describeParseErrorAt = (
+  entryFile: string,
+  source: ExpandedSource,
+  error: { readonly line?: number; readonly column?: number },
+): string => {
+  // Chevrotain reports NaN for the end-of-input token.
+  const known = (n: number | undefined): n is number =>
+    n !== undefined && Number.isFinite(n);
+  if (!known(error.line) || !known(error.column)) {
+    return `${known(error.line) ? error.line : "?"}:${known(error.column) ? error.column : "?"}`;
+  }
+  const at = locateExpandedPosition(
+    entryFile,
+    source,
+    error.line,
+    error.column,
+  );
+  const where = `${at.line}:${at.column}`;
+  return at.file === entryFile ? where : `${at.file}:${where}`;
+};
