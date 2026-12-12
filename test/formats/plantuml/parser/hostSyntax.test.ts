@@ -318,3 +318,39 @@ describe("PlantUML loader — Unicode aliases", () => {
     expect(result.model.elements["заказы"]?.relations[0]?.to).toBe("café_api");
   });
 });
+
+describe("host syntax in CRLF files", () => {
+  // Line regexes ran on `split("\n")` lines that still end in `\r`, so a
+  // CRLF `skinparam` / `title` block reached the lexer and failed.
+  const body = [
+    "skinparam linetype ortho",
+    "hide stereotype",
+    "title",
+    "  Orders",
+    "end title",
+    "note right of a",
+    "  body",
+    "end note",
+    "!procedure $svc($alias)",
+    '  Container($alias, "x")',
+    "!endprocedure",
+    "together {",
+    '  Container(c, "C", "Go")',
+    "}",
+  ];
+
+  it("parses the same model as the LF file, at the same offsets", () => {
+    const lf = puml(...body);
+    const crlf = lf.replaceAll("\n", "\r\n");
+    const a = parseSource(lf, FILE);
+    const b = parseSource(crlf, FILE);
+    expect(b.parseErrors).toEqual([]);
+    expect(Object.keys(b.model.elements).toSorted()).toEqual(
+      Object.keys(a.model.elements).toSorted(),
+    );
+    const c = b.model.elements.c.sourceLocation!;
+    expect(crlf.slice(c.start.offset, c.end.offset)).toBe(
+      'Container(c, "C", "Go")',
+    );
+  });
+});

@@ -123,6 +123,12 @@ export interface PreParseResult {
 /** Replace every char of `s` with a space, preserving `\n` and `\r`. */
 const blank = (s: string): string => s.replaceAll(/[^\r\n]/g, " ");
 
+/** A line from `split("\n")` without the `\r` a CRLF file leaves on it.
+ *  Line regexes test this; blanking still works on the raw line so
+ *  offsets keep matching the file. */
+const bare = (line: string): string =>
+  line.endsWith("\r") ? line.slice(0, -1) : line;
+
 /**
  * Compute 1-based `{line, col, offset}` for a 0-based offset inside
  * the source. Used to build `SourceLocation` ranges for `PreParseIssue`s.
@@ -229,13 +235,13 @@ export const stripPreprocessorBlocks = (
 
   let i = -1;
   while (++i < lines.length) {
-    const line = lines[i];
+    const line = bare(lines[i]);
     const definition = DEFINITION_OPEN_RE.exec(line);
     if (definition && !/!return\b/.test(line)) {
       const kind = definition[1] ?? definition[2];
       const closer = definitionCloseRe(kind);
       let end = i + 1;
-      while (end < lines.length && !closer.test(lines[end])) end++;
+      while (end < lines.length && !closer.test(bare(lines[end]))) end++;
       if (end === lines.length) end = i;
       for (let j = i + 1; j < end; j++) lines[j] = blank(lines[j]);
       issueAt(
@@ -266,7 +272,7 @@ export const stripPreprocessorBlocks = (
       ifStack.pop();
       continue;
     }
-    if (ifStack.some((f) => f.skipping)) lines[i] = blank(line);
+    if (ifStack.some((f) => f.skipping)) lines[i] = blank(lines[i]);
   }
   return { text: lines.join("\n"), issues };
 };
@@ -524,7 +530,7 @@ const findCloser = (
   closer: RegExp,
 ): number => {
   for (let j = from; j < lines.length; j++) {
-    if (closer.test(lines[j])) return j;
+    if (closer.test(bare(lines[j]))) return j;
     if (/^[ \t]*@enduml\b/.test(lines[j])) return -1;
   }
   return -1;
@@ -584,7 +590,8 @@ export const stripPlantumlNative = (text: string): string => {
     i = end + 1;
   };
   while (i < lines.length) {
-    const line = lines[i];
+    const raw = lines[i];
+    const line = bare(raw);
 
     if (NOTE_OPEN_RE.test(line) && !isInlineNote(line)) {
       blankThrough(Math.max(i, findCloser(lines, i + 1, NOTE_CLOSE_RE)));
@@ -606,16 +613,16 @@ export const stripPlantumlNative = (text: string): string => {
     }
     if (GROUPING_OPEN_RE.test(line)) {
       braces.push(true);
-      out.push(blank(line));
+      out.push(blank(raw));
       i++;
       continue;
     }
     if (PLANTUML_NATIVE_RE.test(line)) {
-      out.push(blank(line));
+      out.push(blank(raw));
       i++;
       continue;
     }
-    out.push(blankGroupingClosers(line, braces));
+    out.push(blankGroupingClosers(raw, braces));
     i++;
   }
   // Inline `note … end note` spans that are not line-leading.
