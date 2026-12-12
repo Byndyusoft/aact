@@ -8,7 +8,7 @@
 
 ## Why
 
-Robert Martin's Common Reuse Principle: 'classes that are reused together belong in the same package.' Applied at the C4 boundary level, this means a context's public API is either consumed as a coherent whole or not at all — picking-and-choosing parts forces the boundary to maintain unstable shapes for every consumer's slice. If most consumers only need a fraction, that fraction wants to move to its own boundary; if everyone uses everything, the current boundary is correctly sized.
+Robert Martin's Common Reuse Principle: 'classes that are reused together belong in the same package.' Applied at the C4 boundary level, this means a context's public API is either consumed as a coherent whole or not at all — picking-and-choosing parts forces the boundary to maintain unstable shapes for every consumer's slice. If most consumers only need a fraction, that fraction wants to move to its own boundary; if everyone uses everything, the current boundary is correctly sized. Only our own services count: people and external systems are neither consumers nor make an element part of the public surface.
 
 ## Examples
 

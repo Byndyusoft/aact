@@ -1,5 +1,6 @@
 import type { Boundary, Model, SourceLocation } from "../model";
 import { allElements } from "../model";
+import { isOwnSoftware } from "./lib/elementRoles";
 import type { RuleDefinition, Violation } from "./types";
 
 /** Reserved options shape — `Record<string, never>` rejects unknown
@@ -14,7 +15,11 @@ export type CommonReuseOptions = Record<string, never>;
  *
  * Consumers are boundaries; an element declared outside every boundary
  * is its own consumer. Public surface = elements of a boundary called
- * from outside it by anyone.
+ * from outside it by our own software (per the ADR: incoming calls from
+ * microservices of other contexts). Persons and external systems are
+ * neither consumers nor make an element public — a customer using the
+ * web app or a partner's webhook says nothing about how our contexts
+ * reuse each other.
  */
 
 const buildBoundaryLookup = (model: Model): Map<string, Boundary> => {
@@ -55,6 +60,7 @@ const collectPublicAndUsage = (
   const usageByKey = new Map<string, Usage>();
 
   for (const source of allElements(model)) {
+    if (!isOwnSoftware(source)) continue;
     const srcBoundary = boundaryOf.get(source.name);
     const consumer: Consumer = srcBoundary
       ? { name: srcBoundary.name, kind: "boundary" }
@@ -92,7 +98,7 @@ export const commonReuseRule: RuleDefinition<CommonReuseOptions> = {
   description:
     "Consumers using part of a boundary's public surface should use all of it",
   rationale:
-    "Robert Martin's Common Reuse Principle: 'classes that are reused together belong in the same package.' Applied at the C4 boundary level, this means a context's public API is either consumed as a coherent whole or not at all — picking-and-choosing parts forces the boundary to maintain unstable shapes for every consumer's slice. If most consumers only need a fraction, that fraction wants to move to its own boundary; if everyone uses everything, the current boundary is correctly sized.",
+    "Robert Martin's Common Reuse Principle: 'classes that are reused together belong in the same package.' Applied at the C4 boundary level, this means a context's public API is either consumed as a coherent whole or not at all — picking-and-choosing parts forces the boundary to maintain unstable shapes for every consumer's slice. If most consumers only need a fraction, that fraction wants to move to its own boundary; if everyone uses everything, the current boundary is correctly sized. Only our own services count: people and external systems are neither consumers nor make an element part of the public surface.",
   examples: [
     {
       label: "bad",

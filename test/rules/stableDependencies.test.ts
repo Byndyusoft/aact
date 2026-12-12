@@ -141,3 +141,35 @@ describe("stableDependenciesRule.check", () => {
     expect(stableDependenciesRule.description.length).toBeGreaterThan(0);
   });
 });
+
+describe("stableDependenciesRule — people don't add coupling", () => {
+  it("a user of the web app doesn't make it stable", () => {
+    // user → web → api → {db, cache}: without the user, web is I=1, api
+    // I=0.67 — web depends on something more stable, no violation.
+    const model = makeModel({
+      elements: [
+        { name: "user", kind: "Person", relations: [{ to: "web" }] },
+        { name: "web", relations: [{ to: "api" }] },
+        { name: "api", relations: [{ to: "db" }, { to: "cache" }] },
+        { name: "db", kind: "ContainerDb" },
+        { name: "cache", kind: "ContainerDb" },
+      ],
+    });
+    expect(stableDependenciesRule.check(model)).toEqual([]);
+  });
+
+  it("the same graph with an internal caller is reported", () => {
+    const model = makeModel({
+      elements: [
+        { name: "bff", relations: [{ to: "web" }] },
+        { name: "web", relations: [{ to: "api" }] },
+        { name: "api", relations: [{ to: "db" }, { to: "cache" }] },
+        { name: "db", kind: "ContainerDb" },
+        { name: "cache", kind: "ContainerDb" },
+      ],
+    });
+    expect(stableDependenciesRule.check(model).map((v) => v.target)).toEqual([
+      "web",
+    ]);
+  });
+});

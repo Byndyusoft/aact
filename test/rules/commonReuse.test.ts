@@ -237,3 +237,51 @@ describe("commonReuseRule.check", () => {
     expect(commonReuseRule.check(model)).toHaveLength(0);
   });
 });
+
+describe("commonReuseRule — people and external systems are not consumers", () => {
+  const model = makeModel({
+    elements: [
+      { name: "customer", kind: "Person", relations: [{ to: "web" }] },
+      {
+        name: "partner",
+        kind: "System",
+        external: true,
+        relations: [{ to: "api" }],
+      },
+      { name: "web", relations: [{ to: "api" }] },
+      { name: "api" },
+      { name: "crm_svc", relations: [{ to: "api" }] },
+    ],
+    boundaries: [
+      { name: "shop", elementNames: ["web", "api"] },
+      { name: "crm", elementNames: ["crm_svc"] },
+    ],
+  });
+
+  it("only our services make an element public and count as consumers", () => {
+    // `web` is called only by the customer → not public; crm uses all of
+    // shop's public surface (`api`); customer / partner aren't consumers.
+    expect(commonReuseRule.check(model)).toEqual([]);
+  });
+
+  it("a partial use by another context is still reported", () => {
+    const withWebCaller = makeModel({
+      elements: [
+        { name: "web" },
+        { name: "api" },
+        { name: "crm_svc", relations: [{ to: "api" }] },
+        { name: "bff", relations: [{ to: "web" }] },
+      ],
+      boundaries: [
+        { name: "shop", elementNames: ["web", "api"] },
+        { name: "crm", elementNames: ["crm_svc"] },
+      ],
+    });
+    expect(
+      commonReuseRule
+        .check(withWebCaller)
+        .map((v) => v.target)
+        .toSorted(),
+    ).toEqual(["bff", "crm"]);
+  });
+});
