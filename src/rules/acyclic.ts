@@ -1,5 +1,6 @@
-import type { Relation } from "../model";
+import type { Model, Relation } from "../model";
 import { allElements, getElement } from "../model";
+import { isAsyncRelation, isOwnSoftware } from "./lib/elementRoles";
 import type { RelatedLocation, RuleDefinition, Violation } from "./types";
 
 /**
@@ -13,9 +14,12 @@ export type AcyclicOptions = Record<string, never>;
 
 /**
  * Acyclic Dependencies Principle: dependency graph не должен иметь циклов.
- * Per-container DFS, visited set предотвращает infinite loop. Dangling refs
- * (rel.to не в model.elements) — early return false; validateModel
- * surface'ит их отдельно.
+ * The graph is our own software only: Persons and external elements are
+ * left out (a user who receives an e-mail from an external system doesn't
+ * close a loop between our services), and so are relations tagged `async`
+ * — an asynchronous hop is how a cycle is meant to be broken. Dangling
+ * refs (rel.to не в model.elements) are skipped; validateModel surface'ит
+ * их отдельно.
  *
  * Violation anchoring: emit the first outgoing relation's
  * `sourceLocation`. On the C4 scale (V ≤ 300) it is the cycle edge
@@ -23,12 +27,21 @@ export type AcyclicOptions = Record<string, never>;
  * range so "click violation → jump to `Rel(...)` line" works without
  * any extra graph analysis.
  */
+/** Outgoing synchronous relations of `name` to our own software. */
+const dependencyEdges = (model: Model, name: string): readonly Relation[] => {
+  const element = getElement(model, name);
+  if (!isOwnSoftware(element)) return [];
+  return element.relations.filter(
+    (rel) => !isAsyncRelation(rel) && isOwnSoftware(getElement(model, rel.to)),
+  );
+};
+
 export const acyclicRule: RuleDefinition<AcyclicOptions> = {
   name: "acyclic",
   description:
-    "Dependency graph between containers must be acyclic (no cycles)",
+    "Dependency graph between our containers must be acyclic (no cycles); async relations and people / external systems don't count",
   rationale:
-    "Cycles in the dependency graph are the load-bearing signal of a distributed monolith. Every node in a cycle now has to release together, can't be reasoned about in isolation, and reverses the direction of any layering attempt (Stable Dependencies, Hexagonal, Onion — all assume a DAG). Robert Martin's Acyclic Dependencies Principle: 'the dependency graph of packages or components must have no cycles.' Two services that need to know about each other should either be one container, or communicate asynchronously through an event store that breaks the cycle at compile time.",
+    "Cycles in the dependency graph are the load-bearing signal of a distributed monolith. Every node in a cycle now has to release together, can't be reasoned about in isolation, and reverses the direction of any layering attempt (Stable Dependencies, Hexagonal, Onion — all assume a DAG). Robert Martin's Acyclic Dependencies Principle: 'the dependency graph of packages or components must have no cycles.' Two services that need to know about each other should either be one container, or communicate asynchronously through an event store that breaks the cycle at compile time. Accordingly, relations tagged `async` (the same tag `aact analyze` reads) are not dependencies for this rule, and only our own software is in the graph: Persons and external systems are left out, so `customer → spa → api → email system → customer` is not a cycle.",
   examples: [
     {
       label: "bad",
@@ -62,7 +75,7 @@ Rel(a, events, "subscribes", $tags="async")`,
       const queue: string[] = [start];
       for (let i = 0; i < queue.length; i++) {
         const node = queue[i];
-        for (const rel of getElement(model, node)?.relations ?? []) {
+        for (const rel of dependencyEdges(model, node)) {
           if (rel.to === start) {
             const path = [rel];
             for (let at = node; at !== start; ) {
@@ -81,6 +94,7 @@ Rel(a, events, "subscribes", $tags="async")`,
       return undefined;
     };
     for (const element of allElements(model)) {
+      if (!isOwnSoftware(element)) continue;
       const cycle = shortestCycle(element.name);
       if (!cycle) continue;
       const names = [element.name, ...cycle.map((r) => r.to)];

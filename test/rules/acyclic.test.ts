@@ -76,3 +76,60 @@ describe("acyclicRule.check", () => {
     expect(acyclicRule.check(model)).toHaveLength(0);
   });
 });
+
+describe("acyclicRule — only our own software, async breaks cycles", () => {
+  it("a loop through a Person and an external system is not a cycle", () => {
+    // customer → spa → api → email (ext) → customer: the e-mail reaching
+    // the customer doesn't make our services depend on each other.
+    const model = makeModel({
+      elements: [
+        { name: "customer", kind: "Person", relations: [{ to: "spa" }] },
+        { name: "spa", relations: [{ to: "api" }] },
+        { name: "api", relations: [{ to: "email" }] },
+        {
+          name: "email",
+          kind: "System",
+          external: true,
+          relations: [{ to: "customer" }],
+        },
+      ],
+    });
+    expect(acyclicRule.check(model)).toEqual([]);
+  });
+
+  it("a loop through an external system alone is not a cycle either", () => {
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "ext" }] },
+        { name: "ext", external: true, relations: [{ to: "a" }] },
+      ],
+    });
+    expect(acyclicRule.check(model)).toEqual([]);
+  });
+
+  it("a relation tagged async (any case) breaks the cycle", () => {
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "b" }] },
+        { name: "b", relations: [{ to: "a", tags: ["Async"] }] },
+      ],
+    });
+    expect(acyclicRule.check(model)).toEqual([]);
+  });
+
+  it("a sync cycle between our containers is still reported", () => {
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "b", tags: ["sync"] }] },
+        { name: "b", relations: [{ to: "a" }] },
+        { name: "p", kind: "Person", relations: [{ to: "a" }] },
+      ],
+    });
+    expect(acyclicRule.check(model).map((v) => v.target)).toEqual(["a", "b"]);
+  });
+
+  it("documents the exclusions in its metadata", () => {
+    expect(acyclicRule.description).toContain("async");
+    expect(acyclicRule.rationale).toContain("tagged `async`");
+  });
+});
