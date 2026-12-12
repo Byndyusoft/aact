@@ -430,3 +430,19 @@ describe("loadBaseline — formatFlag", () => {
     });
   });
 });
+
+describe("loadBaseline — empty path after the ref", () => {
+  it.each(["HEAD:", "HEAD: "])(
+    "rejects %j instead of loading the root tree",
+    async (arg) => {
+      write("arch.puml", ARCH);
+      commitAll();
+      await expect(
+        loadBaseline({ arg, sideLabel: "baseline", cwd: repo }),
+      ).rejects.toMatchObject({
+        kind: "model.sourceNotFound",
+        message: expect.stringContaining("has no path") as string,
+      });
+    },
+  );
+});

@@ -137,6 +137,15 @@ export const endOfOptions = (version?: string): readonly string[] => {
 };
 
 const assertSafeRef = (ref: string, gitPath: string): void => {
+  // `HEAD:` names the root tree; loading it would silently read the
+  // whole repository as an (empty) kubernetes directory.
+  if (gitPath.trim() === "") {
+    throw new DiffInputError(
+      "model.sourceNotFound",
+      `git ref "${ref}:" has no path — name the model file, e.g. ${ref || "HEAD"}:architecture.puml`,
+      { ref, path: gitPath },
+    );
+  }
   if (ref.startsWith("-")) {
     throw new DiffInputError(
       "model.sourceNotFound",
