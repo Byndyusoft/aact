@@ -45,7 +45,7 @@ Fan-in hotspots:
   orders_db                1
 
 Cycles: 1
-  shortest: orders_svc → billing_svc
+  shortest: orders_svc → billing_svc → orders_svc
 ```
 
 ## Что значат метрики

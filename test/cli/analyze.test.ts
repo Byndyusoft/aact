@@ -251,7 +251,7 @@ describe("renderAnalyzeText", () => {
     );
     const text = output();
     expect(text).toContain("Cycles: 1");
-    expect(text).toContain("shortest: a → b");
+    expect(text).toContain("shortest: a → b → a");
   });
 
   it("renders just `Cycles: 0` when no cycles exist", () => {
