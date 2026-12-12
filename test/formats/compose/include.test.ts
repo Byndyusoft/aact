@@ -264,3 +264,26 @@ describe("pathKey", () => {
     }
   });
 });
+
+describe("resolveIncludes — unreadable root", () => {
+  it("a root file that cannot be read is a tool error, not an empty model", async () => {
+    const dir = await makeDir();
+    await expect(resolveIncludes(join(dir, "missing.yml"))).rejects.toThrow(
+      /ENOENT/,
+    );
+  });
+
+  it("a YAML alias bomb in the root file fails instead of loading nothing", async () => {
+    const dir = await makeDir();
+    const file = join(dir, "compose.yml");
+    const lines = ["a: &a [x, x, x, x, x, x, x, x, x, x]"];
+    for (let i = 1; i < 12; i++) {
+      const prev = String.fromCodePoint(96 + i);
+      const cur = String.fromCodePoint(97 + i);
+      const refs = Array.from({ length: 10 }, () => "*" + prev).join(", ");
+      lines.push(`${cur}: &${cur} [${refs}]`);
+    }
+    await writeFile(file, `${lines.join("\n")}\n`, "utf8");
+    await expect(resolveIncludes(file)).rejects.toThrow();
+  });
+});

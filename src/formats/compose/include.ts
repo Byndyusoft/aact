@@ -119,6 +119,10 @@ const visit = async (absPath: string, state: VisitorState): Promise<void> => {
     // A file that exists but does not parse is a tool error (exit 2),
     // like a PlantUML / Structurizr syntax error — not a skippable include.
     if (error instanceof YamlParseError) throw error;
+    // The root file is the source itself: failing to read it is not a
+    // skippable include but a tool error, or `aact check` passes on an
+    // empty model.
+    if (state.stack.length === 0) throw error;
     state.issues.push({
       kind: "loader-warning",
       source: "compose",
