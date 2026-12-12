@@ -634,7 +634,7 @@ describe("Structurizr generator — DSL → model → DSL → model", () => {
     expect(new Set(declared.map((d) => d.toLowerCase())).size).toBe(5);
     const back = parseSource(out, "out.dsl");
     expect(back.parseErrors).toEqual([]);
-    expect(back.issues.filter((i) => i.kind === "danglingRelation")).toEqual(
+    expect(back.issues.filter((i) => i.kind === "dangling-relation")).toEqual(
       [],
     );
     expect(Object.keys(back.model.elements)).toHaveLength(5);
