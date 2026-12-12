@@ -10,7 +10,9 @@ import type { FixCapability, FormatSyntax } from "../../formats/types";
 import { canFix } from "../../formats/types";
 import type { Model, SourceLocation } from "../../model";
 import { formatLocation } from "../../model";
+import type { EditConflict } from "../../rules/lib/applyEdits";
 import { applyEdits, editLocation } from "../../rules/lib/applyEdits";
+import { createPlannedRelations } from "../../rules/lib/boundaryUtils";
 import type {
   FixResult,
   RelatedLocation,
@@ -103,6 +105,11 @@ export interface CheckFixesApplied {
   readonly introduced: number;
   /** Absolute path that received the fixes — always `config.source.path`. */
   readonly writePath: string;
+  /**
+   * Every file the fixes rewrote, absolute. Usually just `writePath`; with
+   * `!include`, edits land in the file that declares the element.
+   */
+  readonly writtenPaths?: readonly string[];
   /**
    * Pre-fix snapshot for audit. In `--fix` mode `data.violations` and
    * `data.summary` reflect the **post-fix** state (so exitCode and
@@ -256,6 +263,9 @@ const generateFixes = (
 ): GeneratedFixes => {
   const ruleByName = new Map(effective.map((r) => [r.name, r]));
   const fixes: FixResult[] = [];
+  // One per run, shared by every rule: redirects planned by one fix are
+  // visible to the next, so together they can't close a cycle.
+  const plannedRelations = createPlannedRelations();
   for (const result of results) {
     if (result.violations.length === 0) continue;
     const ruleDef = ruleByName.get(result.name);
@@ -268,6 +278,7 @@ const generateFixes = (
         violations: result.violations,
         syntax,
         options,
+        plannedRelations,
       }) ?? []),
     );
   }
@@ -391,6 +402,7 @@ interface ApplyFixesResult {
   readonly remainingViolations: readonly CheckViolation[];
   readonly remainingSummary: CheckSummary;
   readonly writePath: string;
+  readonly writtenPaths: readonly string[];
   readonly conflictDiagnostics: readonly Diagnostic[];
 }
 
@@ -403,14 +415,30 @@ const applyFixes = async (
   // dropped: JSON-source случай отрезан upstream guard'ом, остальные
   // форматы (DSL / PUML / etc.) являются и source и target.
   const writePath = path.resolve(config.source.path);
-  const source = await readFile(writePath, "utf8");
 
-  // Pool every edit from every fix into one batch — the range-based
-  // applier resolves offset conflicts globally (reverse-order splice)
-  // instead of running each fix sequentially on the already-mutated
-  // string, which would invalidate the source ranges of later fixes.
-  const allEdits = fixes.flatMap((f) => f.edits);
-  const { content, conflicts } = applyEdits(source, allEdits);
+  // Pool every edit from every fix into one batch per file — the
+  // range-based applier resolves offset conflicts globally (reverse-order
+  // splice) instead of running each fix sequentially on the
+  // already-mutated string, which would invalidate the source ranges of
+  // later fixes. Edits name their own file: with `!include`, an element
+  // can live in an included file rather than in `source.path`.
+  const editsByFile = new Map<string, SourceEdit[]>();
+  for (const edit of fixes.flatMap((f) => f.edits)) {
+    const file = path.resolve(editLocation(edit).file);
+    const list = editsByFile.get(file) ?? [];
+    list.push(edit);
+    editsByFile.set(file, list);
+  }
+  const conflicts: EditConflict[] = [];
+  const written: [string, string][] = [];
+  const originals = new Map<string, string>();
+  for (const [file, edits] of editsByFile) {
+    const original = await readFile(file, "utf8");
+    originals.set(file, original);
+    const result = applyEdits(original, edits);
+    conflicts.push(...result.conflicts);
+    written.push([file, result.content]);
+  }
 
   // Conflicts mean two fix edits wanted overlapping source ranges. The
   // applier kept the first one (deterministic), but the user needs
@@ -439,14 +467,26 @@ const applyFixes = async (
     };
   });
 
-  await writeFile(writePath, content, "utf8");
+  for (const [file, content] of written) {
+    await writeFile(file, content, "utf8");
+  }
 
   // Re-check тот же файл после write — иначе false-green CI скрывает
   // non-fixable violations. v2 имел short-circuit для JSON→DSL flow,
   // но JSON-source теперь refused upstream — re-load всегда возможен.
   // Post-fix violations + summary become the envelope's authoritative
   // state so `data.violations` and `exitCode` always agree.
-  const { model: reModel } = await loadModel(config);
+  let reModel: Model;
+  try {
+    ({ model: reModel } = await loadModel(config));
+  } catch (error) {
+    // A fix that leaves the source unparseable must not leave it on disk:
+    // put every file back the way it was and report the failure.
+    for (const [file, original] of originals) {
+      await writeFile(file, original, "utf8");
+    }
+    throw error;
+  }
   const reResults = runRules(reModel, config.rules, effective);
   const remainingViolations = flattenViolations(reResults, reModel);
   const remainingSummary = buildSummary(reResults);
@@ -455,6 +495,7 @@ const applyFixes = async (
     remainingViolations,
     remainingSummary,
     writePath,
+    writtenPaths: written.map(([file]) => file),
     conflictDiagnostics,
   };
 };
@@ -591,6 +632,7 @@ export const executeCheck = async (
       resolved,
       introduced,
       writePath: result.writePath,
+      writtenPaths: result.writtenPaths,
       before: { violations, summary },
     };
     finalViolations = result.remainingViolations;
@@ -1060,7 +1102,12 @@ const renderFixOutcomeBox = (
     const label = applied.remaining === 1 ? "violation" : "violations";
     parts.push(colors.yellow(`${applied.remaining} ${label} remaining`));
   }
-  const wrote = colors.dim(`wrote ${formatDisplayPath(applied.writePath)}`);
+  const written = applied.writtenPaths?.length
+    ? applied.writtenPaths
+    : [applied.writePath];
+  const wrote = colors.dim(
+    `wrote ${written.map((p) => formatDisplayPath(p)).join(", ")}`,
+  );
   const headline = parts.join(colors.dim(" · ")) + "\n" + wrote;
 
   const warn = applied.remaining > 0;

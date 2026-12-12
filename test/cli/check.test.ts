@@ -368,6 +368,63 @@ describe("executeCheck — diagnostics", () => {
     );
   });
 
+  it("does not let two redirects in one --fix close a cycle together (#22)", async () => {
+    // Each redirect is safe against the original model; applied together,
+    // orders_api → stock_api and stock_api → orders_api form a cycle.
+    const crossModel = () =>
+      makeModel({
+        elements: [
+          {
+            name: "orders_api",
+            relations: [{ to: "orders_repo" }, { to: "stock_db" }],
+          },
+          { name: "orders_repo", relations: [{ to: "orders_db" }] },
+          { name: "orders_db", kind: "ContainerDb" },
+          {
+            name: "stock_api",
+            relations: [{ to: "stock_repo" }, { to: "orders_db" }],
+          },
+          { name: "stock_repo", relations: [{ to: "stock_db" }] },
+          { name: "stock_db", kind: "ContainerDb" },
+        ],
+        boundaries: [
+          {
+            name: "orders_ctx",
+            elementNames: ["orders_api", "orders_repo", "orders_db"],
+          },
+          {
+            name: "stock_ctx",
+            elementNames: ["stock_api", "stock_repo", "stock_db"],
+          },
+        ],
+      });
+    mockLoadFormat.mockResolvedValue(fakeFormat("plantuml"));
+    mockLoadModel.mockResolvedValue({ model: crossModel(), issues: [] });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    const preview = await executeCheck(
+      {
+        source: { type: "plantuml", path: "test.puml" },
+        rules: { acyclic: true, crud: true, dbPerService: true },
+      },
+      { "dry-run": true },
+    );
+
+    const redirects = (preview.data.suggestedFixes ?? [])
+      .flatMap((f) => f.edits)
+      .map((e) => ("content" in e ? e.content : ""))
+      .filter((c) =>
+        /Rel\((orders_api, stock_api|stock_api, orders_api)/.test(c),
+      );
+    expect(new Set(redirects).size).toBe(1);
+    expect(preview.diagnostics).toContainEqual(
+      expect.objectContaining({
+        kind: "fix.skipped",
+        message: expect.stringContaining("another fix in this run"),
+      }),
+    );
+  });
+
   it("stays quiet about --fix support on a plain check", async () => {
     // Regression: `aact check` on a model-json / Structurizr JSON source
     // warned "doesn't support --fix" although nobody passed --fix.

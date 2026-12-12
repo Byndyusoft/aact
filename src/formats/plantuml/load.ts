@@ -4,6 +4,8 @@ import path from "pathe";
 
 import type { ModelIssue } from "../../model";
 import { toIncludeError } from "../_shared/includeError";
+import type { IncludePiece } from "../_shared/includeMap";
+import { joinPieces, remapIncludedLocations } from "../_shared/includeMap";
 import type { LoadResult } from "../types";
 import type { PreParseIssue } from "./parser";
 import type { ChevrotainParseError } from "./parser";
@@ -80,7 +82,7 @@ const expandPlantumlIncludes = async (
   filepath: string,
   stack = new Set<string>(),
   includedOnce = new Set<string>(),
-): Promise<string> => {
+): Promise<IncludePiece[]> => {
   const absPath = path.resolve(filepath);
   if (stack.has(absPath)) {
     throw new Error(`PlantUML include cycle detected: ${absPath}`);
@@ -89,10 +91,18 @@ const expandPlantumlIncludes = async (
   stack.add(absPath);
   try {
     const raw = await fs.readFile(absPath, "utf8");
-    const out: string[] = [];
+    const out: IncludePiece[] = [];
     let lineNumber = 0;
+    let lineOffset = 0;
     for (const line of raw.split(/(?<=\n)/u)) {
       lineNumber += 1;
+      const piece: IncludePiece = {
+        text: line,
+        file: absPath,
+        offset: lineOffset,
+        line: lineNumber,
+      };
+      lineOffset += line.length;
       let newline = "";
       if (line.endsWith("\r\n")) newline = "\r\n";
       else if (line.endsWith("\n")) newline = "\n";
@@ -100,18 +110,18 @@ const expandPlantumlIncludes = async (
       const content = newline ? line.slice(0, -newline.length) : line;
       const include = localIncludeDirective(content);
       if (include === undefined) {
-        out.push(line);
+        out.push(piece);
         continue;
       }
 
       const includePath = path.resolve(path.dirname(absPath), include.target);
       if (include.kind === "include_once" && includedOnce.has(includePath)) {
-        if (newline) out.push(newline);
+        if (newline) out.push({ text: newline });
         continue;
       }
       if (include.kind === "include_once") includedOnce.add(includePath);
 
-      let expanded: string;
+      let expanded: IncludePiece[];
       try {
         expanded = await expandPlantumlIncludes(
           includePath,
@@ -133,10 +143,12 @@ const expandPlantumlIncludes = async (
           "PlantUML",
         );
       }
-      out.push(expanded);
-      if (newline && !expanded.endsWith("\n")) out.push(newline);
+      out.push(...expanded);
+      if (newline && !(expanded.at(-1)?.text.endsWith("\n") ?? false)) {
+        out.push({ text: newline });
+      }
     }
-    return out.join("");
+    return out;
   } finally {
     stack.delete(absPath);
   }
@@ -156,16 +168,19 @@ const expandPlantumlIncludes = async (
  */
 export const load = async (filePath: string): Promise<LoadResult> => {
   const filepath = path.resolve(filePath);
-  const raw = await expandPlantumlIncludes(filepath);
-  const result = parseSource(raw, filepath);
+  const expanded = joinPieces(filepath, await expandPlantumlIncludes(filepath));
+  const result = parseSource(expanded.text, filepath);
   if (result.parseErrors.length > 0) {
     throw new Error(formatPlantumlParseErrors(filepath, result.parseErrors));
   }
-  return {
-    model: result.model,
-    issues: [
-      ...result.issues,
-      ...result.preParseIssues.map(preParseIssueToModelIssue),
-    ],
-  };
+  return remapIncludedLocations(
+    {
+      model: result.model,
+      issues: [
+        ...result.issues,
+        ...result.preParseIssues.map(preParseIssueToModelIssue),
+      ],
+    },
+    expanded,
+  );
 };

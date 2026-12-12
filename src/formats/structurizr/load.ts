@@ -11,6 +11,8 @@ import type {
 } from "../../model";
 import { buildModel, meaningfulTags } from "../../model";
 import { toIncludeError } from "../_shared/includeError";
+import type { IncludePiece } from "../_shared/includeMap";
+import { joinPieces, remapIncludedLocations } from "../_shared/includeMap";
 import { inferKindFromTechnology } from "../_shared/kindHeuristics";
 import { parseCsvTags } from "../_shared/tags";
 import type { LoadResult } from "../types";
@@ -245,19 +247,21 @@ const parseLocalIncludeTarget = (line: string): string | undefined => {
 const expandDslIncludePath = async (
   includePath: string,
   stack: Set<string>,
-): Promise<string> => {
+): Promise<IncludePiece[]> => {
   const stat = await fs.stat(includePath);
   if (stat.isDirectory()) {
     const entries = await fs.readdir(includePath, { withFileTypes: true });
-    const parts: string[] = [];
-    for (const entry of entries
+    const parts: IncludePiece[] = [];
+    for (const [i, entry] of entries
       .filter((e) => e.isFile() && !e.name.startsWith("."))
-      .sort((a, b) => a.name.localeCompare(b.name))) {
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .entries()) {
+      if (i > 0) parts.push({ text: "\n" });
       parts.push(
-        await expandDslIncludes(path.join(includePath, entry.name), stack),
+        ...(await expandDslIncludes(path.join(includePath, entry.name), stack)),
       );
     }
-    return parts.join("\n");
+    return parts;
   }
   return expandDslIncludes(includePath, stack);
 };
@@ -265,7 +269,7 @@ const expandDslIncludePath = async (
 const expandDslIncludes = async (
   filepath: string,
   stack = new Set<string>(),
-): Promise<string> => {
+): Promise<IncludePiece[]> => {
   const absPath = path.resolve(filepath);
   if (stack.has(absPath)) {
     throw new Error(`Structurizr DSL include cycle detected: ${absPath}`);
@@ -274,10 +278,18 @@ const expandDslIncludes = async (
   stack.add(absPath);
   try {
     const text = await fs.readFile(absPath, "utf8");
-    const out: string[] = [];
+    const out: IncludePiece[] = [];
     let lineNumber = 0;
+    let lineOffset = 0;
     for (const line of text.split(/(?<=\n)/u)) {
       lineNumber += 1;
+      const piece: IncludePiece = {
+        text: line,
+        file: absPath,
+        offset: lineOffset,
+        line: lineNumber,
+      };
+      lineOffset += line.length;
       let newline = "";
       if (line.endsWith("\r\n")) {
         newline = "\r\n";
@@ -287,12 +299,12 @@ const expandDslIncludes = async (
       const content = newline ? line.slice(0, -newline.length) : line;
       const target = parseLocalIncludeTarget(content);
       if (target === undefined) {
-        out.push(line);
+        out.push(piece);
         continue;
       }
 
       const includePath = path.resolve(path.dirname(absPath), target);
-      let expanded: string;
+      let expanded: IncludePiece[];
       try {
         expanded = await expandDslIncludePath(includePath, stack);
       } catch (error) {
@@ -310,10 +322,12 @@ const expandDslIncludes = async (
           "Structurizr DSL",
         );
       }
-      out.push(expanded);
-      if (newline && !expanded.endsWith("\n")) out.push(newline);
+      out.push(...expanded);
+      if (newline && !(expanded.at(-1)?.text.endsWith("\n") ?? false)) {
+        out.push({ text: newline });
+      }
     }
-    return out.join("");
+    return out;
   } finally {
     stack.delete(absPath);
   }
@@ -610,8 +624,8 @@ export const load = async (filePath: string): Promise<LoadResult> => {
  * `LoadResult.issues` for the linter to render.
  */
 const loadFromDsl = async (filepath: string): Promise<LoadResult> => {
-  const text = await expandDslIncludes(filepath);
-  const result = parseSource(text, filepath);
+  const expanded = joinPieces(filepath, await expandDslIncludes(filepath));
+  const result = parseSource(expanded.text, filepath);
   if (result.parseErrors.length > 0) {
     const summary = result.parseErrors
       .slice(0, 5)
@@ -625,5 +639,8 @@ const loadFromDsl = async (filepath: string): Promise<LoadResult> => {
       `Failed to parse Structurizr DSL ${filepath}:\n${summary}${more}`,
     );
   }
-  return { model: result.model, issues: result.issues };
+  return remapIncludedLocations(
+    { model: result.model, issues: result.issues },
+    expanded,
+  );
 };
