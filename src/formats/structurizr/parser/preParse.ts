@@ -28,6 +28,7 @@ import type { TokenType } from "chevrotain";
 import { tokenMatcher } from "chevrotain";
 
 import type { SourceLocation } from "../../../model";
+import { unwrapStringLiteral } from "./strings";
 import {
   Archetypes,
   BangAdrs,
@@ -727,14 +728,14 @@ const stepArchetypeBody = (
   if (tokenMatcher(t, Description) && i + 1 < end) {
     const v = tokens[i + 1];
     if (tokenMatcher(v, StringLiteral)) {
-      cb.onDescription(unwrapStringImage(v.image));
+      cb.onDescription(unwrapStringLiteral(v.image));
       return i + 2;
     }
   }
   if (tokenMatcher(t, Technology) && i + 1 < end) {
     const v = tokens[i + 1];
     if (tokenMatcher(v, StringLiteral)) {
-      cb.onTechnology(unwrapStringImage(v.image));
+      cb.onTechnology(unwrapStringLiteral(v.image));
       return i + 2;
     }
   }
@@ -785,7 +786,7 @@ const consumeTagsArgs = (
   let j = start;
   const collected: string[] = [];
   while (j < end && tokenMatcher(tokens[j], StringLiteral)) {
-    const raw = unwrapStringImage(tokens[j].image);
+    const raw = unwrapStringLiteral(tokens[j].image);
     for (const piece of raw.split(",")) {
       const trimmed = piece.trim();
       if (trimmed) collected.push(trimmed);
@@ -849,10 +850,10 @@ const parsePerspectivesIntoMap = (
       continue;
     }
     const name = unwrapMaybeString(nameTok);
-    out[`perspective.${name}`] = unwrapStringImage(descTok.image);
+    out[`perspective.${name}`] = unwrapStringLiteral(descTok.image);
     const valTok = i + 2 < end ? tokens[i + 2] : undefined;
     if (valTok && tokenMatcher(valTok, StringLiteral)) {
-      out[`perspective.${name}.value`] = unwrapStringImage(valTok.image);
+      out[`perspective.${name}.value`] = unwrapStringLiteral(valTok.image);
       i += 3;
     } else {
       i += 2;
@@ -865,7 +866,7 @@ const isStringOrIdent = (token: IToken): boolean =>
 
 const unwrapMaybeString = (token: IToken): string =>
   tokenMatcher(token, StringLiteral)
-    ? unwrapStringImage(token.image)
+    ? unwrapStringLiteral(token.image)
     : token.image;
 
 const mergeArchetypeDefaults = (
@@ -884,8 +885,6 @@ const EMPTY_DEFAULTS: ArchetypeDefaults = {
   properties: {},
   perspectives: {},
 };
-
-const unwrapStringImage = (image: string): string => image.slice(1, -1);
 
 /**
  * Re-tag an alias `Identifier` token as the alias's base keyword token

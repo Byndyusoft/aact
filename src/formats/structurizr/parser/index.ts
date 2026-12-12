@@ -10,9 +10,11 @@
  * Remaining grammar.md surface area lands incrementally.
  */
 
+import type { IToken } from "chevrotain";
+
 import type { ModelIssue } from "../../../model";
 import type { LoadResult } from "../../types";
-import { parseStructurizrDsl } from "./parser";
+import { parseStructurizrDsl, physicalLineStarts } from "./parser";
 import type {
   ArchetypeAlias,
   HardRemovedError,
@@ -107,6 +109,13 @@ export const parseSource = (
   const deployment = stripDeploymentBlocks(stripped.tokens, filePath);
   const inlineStripped = stripInlineDirectives(deployment.tokens);
   const remapped = remapTokens(inlineStripped, source);
+  // Logical-line starts, decided on rewritten positions (where a
+  // continued line is one line) and carried over to the remapped
+  // tokens, which keep their order.
+  const logicalStarts = physicalLineStarts(inlineStripped);
+  const lineStarts = new Set<IToken>(
+    remapped.filter((_, i) => logicalStarts.has(inlineStripped[i])),
+  );
   const hardRemoved = findHardRemovedTokens(remapped, filePath);
   const opaqueBlocks = stripped.blocks.map((b) => ({
     ...b,
@@ -117,7 +126,10 @@ export const parseSource = (
     range: remapRange(b.range, source),
   }));
 
-  const { cst, errors: parserErrors } = parseStructurizrDsl(hardRemoved.tokens);
+  const { cst, errors: parserErrors } = parseStructurizrDsl(
+    hardRemoved.tokens,
+    lineStarts,
+  );
 
   const parseErrors: ChevrotainParseError[] = [];
   for (const err of lex.errors.map((e) => remapLexError(e, source))) {
@@ -181,6 +193,17 @@ const SUBSTITUTION = /\$\{([a-zA-Z0-9_.-]+)\}/g;
 const CONTINUATION = /\\\r?\n[ \t]*/g;
 const CONST_OR_VAR =
   /!(?:const|var)\s+([a-zA-Z0-9_.-]+)\s+(?:"""([\s\S]*?)"""|"((?:[^"\\]|\\.)*)")/g;
+/** `!const NAME value` with an unquoted value. */
+const CONST_OR_VAR_BARE = /!(?:const|var)[ \t]+([\w.-]+)[ \t]+([^\s"{}]+)/g;
+/** A `//` or `#` comment line — the reference never continues one. */
+const COMMENT_LINE = /^[ \t]*(?:\/\/|#)/;
+
+/** `\`-newline continuations outside comment lines. */
+const continuations = (text: string): RegExpExecArray[] =>
+  [...text.matchAll(CONTINUATION)].filter((m) => {
+    const lineStart = text.lastIndexOf("\n", m.index) + 1;
+    return !COMMENT_LINE.test(text.slice(lineStart, m.index));
+  });
 
 /**
  * Collect the rewrites the lexer needs, as replacements on the
@@ -198,10 +221,29 @@ const CONST_OR_VAR =
  * joined text, so a declaration split across lines still counts).
  */
 const preLexRewrite = (text: string): RewrittenSource => {
+  const continued = continuations(text);
+  const joined = rewrite(
+    text,
+    continued.map((m) => ({
+      start: m.index,
+      end: m.index + m[0].length,
+      text: " ",
+    })),
+  ).text;
   const table = new Map<string, string>();
-  for (const m of text.replaceAll(CONTINUATION, " ").matchAll(CONST_OR_VAR)) {
-    table.set(m[1], m[2] ?? m[3] ?? "");
-  }
+  const declarations = [
+    ...[...joined.matchAll(CONST_OR_VAR)].map((m) => ({
+      at: m.index,
+      name: m[1],
+      value: m[2] ?? m[3],
+    })),
+    ...[...joined.matchAll(CONST_OR_VAR_BARE)].map((m) => ({
+      at: m.index,
+      name: m[1],
+      value: m[2],
+    })),
+  ].sort((x, y) => x.at - y.at);
+  for (const d of declarations) table.set(d.name, d.value);
   const resolve = (value: string, seen: ReadonlySet<string>): string =>
     value.replaceAll(SUBSTITUTION, (raw, name: string) => {
       const next = table.get(name);
@@ -210,7 +252,7 @@ const preLexRewrite = (text: string): RewrittenSource => {
     });
 
   const replacements: Replacement[] = [];
-  for (const m of text.matchAll(CONTINUATION)) {
+  for (const m of continued) {
     replacements.push({
       start: m.index,
       end: m.index + m[0].length,

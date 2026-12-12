@@ -48,12 +48,26 @@ export const BlockComment = createToken({
   group: Lexer.SKIPPED,
 });
 
+// ── Token categories ───────────────────────────────────────────────────
+
+/**
+ * Any unquoted word. The reference `Tokenizer` splits a line on
+ * whitespace, so a bare word is as valid a positional argument as a
+ * quoted string: `container "C" "d" Java`, `a -> b "uses" HTTPS`,
+ * `!var name abc`. Identifiers, URLs and every keyword belong here.
+ */
+export const BareWord = createToken({ name: "BareWord", pattern: Lexer.NA });
+
+/** A positional value — a quoted string or a {@link BareWord}. */
+export const Value = createToken({ name: "Value", pattern: Lexer.NA });
+
 // ── Literals ───────────────────────────────────────────────────────────
 
 /** `"..."` — double-quoted string with backslash escapes. */
 export const StringLiteral = createToken({
   name: "StringLiteral",
   pattern: /"(?:[^"\\]|\\.)*"/,
+  categories: [Value],
 });
 
 /** `"""..."""` — Structurizr DSL text block. Greedily multi-line. The
@@ -70,6 +84,7 @@ export const TextBlock = createToken({
 export const UrlLiteral = createToken({
   name: "UrlLiteral",
   pattern: /[a-zA-Z][a-zA-Z0-9+.-]{0,32}:\/\/[^\s{}"]+/,
+  categories: [BareWord, Value],
 });
 
 // ── Operators and punctuation ──────────────────────────────────────────
@@ -113,6 +128,7 @@ export const Slash = createToken({ name: "Slash", pattern: /\// });
 export const Identifier = createToken({
   name: "Identifier",
   pattern: /\w[a-zA-Z0-9_./-]*/,
+  categories: [BareWord, Value],
 });
 
 // ── Directives (start with `!`) ────────────────────────────────────────
@@ -183,6 +199,7 @@ const keyword = (name: string, lexeme: string) =>
     name,
     pattern: new RegExp(String.raw`${lexeme}\b`),
     longer_alt: Identifier,
+    categories: [BareWord, Value],
   });
 
 // Workspace / model structure
@@ -270,6 +287,10 @@ export const ImpliedRelationships = keyword(
  *  - Identifier last among text-like tokens
  */
 export const allTokens = [
+  // Categories (match nothing themselves)
+  BareWord,
+  Value,
+
   // Whitespace / comments (skipped)
   WhiteSpace,
   Newline,
