@@ -47,10 +47,108 @@ const AUTO_ELEMENT_TAGS = new Set([
 
 const AUTO_RELATION_TAGS = new Set(["Relationship"]);
 
-const ESCAPED_QUOTE = String.raw`\"`;
+/**
+ * Quote a string value. Backslash goes first so the escapes added for
+ * `"` and line breaks are not doubled; aact's loader unescapes `\x`.
+ * (The reference parser only unescapes `\"` and `\n`, so a literal
+ * backslash reads back doubled there — there is no spelling of a lone
+ * `\` before `n` or `"` that both parsers agree on.)
+ */
 const quote = (s: string): string => {
-  const escaped = s.replaceAll('"', ESCAPED_QUOTE);
+  const escaped = s
+    .replaceAll("\\", "\\\\")
+    .replaceAll('"', String.raw`\"`)
+    .replaceAll("\n", String.raw`\n`)
+    .replaceAll("\r", String.raw`\r`);
   return `"${escaped}"`;
+};
+
+/** `IdentifiersRegister.IDENTIFIER_PATTERN`, plus its no-leading-`-`
+ *  check. */
+const IDENTIFIER = /^\w[a-zA-Z0-9_-]*$/u;
+const isIdentifier = (s: string): boolean => IDENTIFIER.test(s);
+
+/**
+ * How each Model name is written in the DSL.
+ *
+ * Real Structurizr only accepts `\w[a-zA-Z0-9_-]*` as an identifier,
+ * so a hierarchical name like `ss.api` cannot be declared as
+ * `ss.api = container …`. When every nested name is its parent's name
+ * plus `.local`, the workspace is emitted with `!identifiers
+ * hierarchical` and each declaration uses only its local segment —
+ * loading it back yields the same `ss.api` names. Otherwise names are
+ * flat: a name that is not a valid identifier is rewritten (invalid
+ * characters → `_`) and de-duplicated case-insensitively, as the
+ * reference register is case-insensitive.
+ */
+interface Identifiers {
+  readonly hierarchical: boolean;
+  /** Name used at the declaration site. */
+  readonly declare: (name: string) => string;
+  /** Name used to reference an element from a relationship. */
+  readonly ref: (name: string) => string;
+}
+
+const parentsOf = (model: Model): ReadonlyMap<string, string> => {
+  const parents = new Map<string, string>();
+  for (const b of Object.values(model.boundaries)) {
+    for (const child of [...b.boundaryNames, ...b.elementNames]) {
+      parents.set(child, b.name);
+    }
+  }
+  return parents;
+};
+
+const planIdentifiers = (model: Model): Identifiers => {
+  const parents = parentsOf(model);
+  const names = [
+    ...Object.keys(model.boundaries),
+    ...Object.keys(model.elements),
+  ];
+  const localOf = (name: string): string | undefined => {
+    const parent = parents.get(name);
+    if (parent === undefined) return name;
+    return name.startsWith(`${parent}.`)
+      ? name.slice(parent.length + 1)
+      : undefined;
+  };
+  const hierarchical =
+    names.some((n) => n.includes(".")) &&
+    names.every((n) => {
+      const local = localOf(n);
+      return local !== undefined && isIdentifier(local);
+    });
+  if (hierarchical) {
+    return {
+      hierarchical,
+      declare: (name) => localOf(name) ?? name,
+      ref: (name) => name,
+    };
+  }
+
+  const flat = new Map<string, string>();
+  const taken = new Set<string>();
+  const valid = names.filter((n) => isIdentifier(n));
+  for (const n of valid) {
+    if (taken.has(n.toLowerCase())) continue;
+    flat.set(n, n);
+    taken.add(n.toLowerCase());
+  }
+  for (const n of names) {
+    if (flat.has(n)) continue;
+    let base = n.replaceAll(/[^a-zA-Z0-9_-]/gu, "_");
+    if (!isIdentifier(base)) base = `_${base}`;
+    let candidate = base;
+    let suffix = 2;
+    while (taken.has(candidate.toLowerCase())) {
+      candidate = `${base}_${suffix}`;
+      suffix += 1;
+    }
+    flat.set(n, candidate);
+    taken.add(candidate.toLowerCase());
+  }
+  const lookup = (name: string): string => flat.get(name) ?? name;
+  return { hierarchical, declare: lookup, ref: lookup };
 };
 
 /**
@@ -240,8 +338,13 @@ const COMPONENT_KINDS: ReadonlySet<Element["kind"]> = new Set([
   "ComponentQueue",
 ]);
 
-const emitElement = (element: Element, depth: number): readonly string[] => {
+const emitElement = (
+  element: Element,
+  depth: number,
+  ids: Identifiers,
+): readonly string[] => {
   const pad = INDENT.repeat(depth);
+  const id = ids.declare(element.name);
   const keyword = dslKindForElement(element.kind);
   const tags = userTagsForElement(element);
   const props = extractProperties(element.properties);
@@ -261,7 +364,7 @@ const emitElement = (element: Element, depth: number): readonly string[] => {
     props.perspectives.length > 0 ||
     props.group !== undefined;
   if (!needsBody) {
-    return [`${pad}${element.name} = ${keyword} ${quote(element.label)}`];
+    return [`${pad}${id} = ${keyword} ${quote(element.label)}`];
   }
   const bodyLines = emitBodyLines(
     {
@@ -278,7 +381,7 @@ const emitElement = (element: Element, depth: number): readonly string[] => {
       ? []
       : [`${INDENT.repeat(depth + 1)}group ${quote(props.group)}`];
   return [
-    `${pad}${element.name} = ${keyword} ${quote(element.label)} {`,
+    `${pad}${id} = ${keyword} ${quote(element.label)} {`,
     ...bodyLines,
     ...groupLine,
     `${pad}}`,
@@ -289,6 +392,7 @@ const emitBoundary = (
   model: Model,
   boundary: Boundary,
   depth: number,
+  ids: Identifiers,
 ): readonly string[] => {
   const pad = INDENT.repeat(depth);
   const keyword = dslKindForBoundary(boundary.kind);
@@ -307,14 +411,14 @@ const emitBoundary = (
   // fixtures (the parent declares structure top-to-bottom).
   const nestedBoundaryLines = boundary.boundaryNames.flatMap((sub) => {
     const child = model.boundaries[sub];
-    return child ? emitBoundary(model, child, depth + 1) : [];
+    return child ? emitBoundary(model, child, depth + 1, ids) : [];
   });
   const nestedElementLines = boundary.elementNames.flatMap((en) => {
     const child = getElement(model, en);
-    return child ? emitElement(child, depth + 1) : [];
+    return child ? emitElement(child, depth + 1, ids) : [];
   });
   return [
-    `${pad}${boundary.name} = ${keyword} ${quote(boundary.label)} {`,
+    `${pad}${ids.declare(boundary.name)} = ${keyword} ${quote(boundary.label)} {`,
     ...bodyLines,
     ...nestedBoundaryLines,
     ...nestedElementLines,
@@ -326,7 +430,8 @@ const emitRelation = (
   fromName: string,
   relation: Relation,
   depth: number,
-): string => {
+  ids: Identifiers,
+): readonly string[] => {
   const pad = INDENT.repeat(depth);
   const tags = userTagsForRelation(relation);
   const hasDescription = relation.description !== undefined;
@@ -339,14 +444,25 @@ const emitRelation = (
   const description = hasDescription || hasTechnology || hasTags;
   const technology = hasTechnology || hasTags;
   const parts = [
-    fromName,
+    ids.ref(fromName),
     "->",
-    relation.to,
+    ids.ref(relation.to),
     ...(description ? [quote(relation.description ?? "")] : []),
     ...(technology ? [quote(relation.technology ?? "")] : []),
     ...(hasTags ? [quote(tags.join(","))] : []),
   ];
-  return `${pad}${parts.join(" ")}`;
+  const head = `${pad}${parts.join(" ")}`;
+  // `url`, `properties` and `perspectives` only exist as body
+  // statements on a relationship.
+  const body = emitBodyLines(
+    {
+      link: relation.link,
+      tags: [],
+      props: extractProperties(relation.properties),
+    },
+    depth + 1,
+  );
+  return body.length === 0 ? [head] : [`${head} {`, ...body, `${pad}}`];
 };
 
 const collectContainedElementNames = (model: Model): ReadonlySet<string> => {
@@ -382,27 +498,29 @@ export const generate = (
     ...(ws?.extendsTarget ? ["extends", quote(ws.extendsTarget)] : []),
   ].join(" ");
 
+  const ids = planIdentifiers(model);
   const containedElements = collectContainedElementNames(model);
   const containedBoundaries = collectContainedBoundaryNames(model);
 
   const boundaryLines = model.rootBoundaryNames.flatMap((root) => {
     if (containedBoundaries.has(root)) return []; // safety: skip nested
     const b = model.boundaries[root];
-    return b ? emitBoundary(model, b, 2) : [];
+    return b ? emitBoundary(model, b, 2, ids) : [];
   });
   const standaloneElementLines = Object.values(model.elements).flatMap((e) =>
-    containedElements.has(e.name) ? [] : emitElement(e, 2),
+    containedElements.has(e.name) ? [] : emitElement(e, 2, ids),
   );
   // Relationships at model scope. Reference accepts cross-scope
   // relations as long as both endpoints are declared, which is
   // guaranteed because every element appears above.
   const relationLines = Object.values(model.elements).flatMap((element) =>
-    element.relations.map((r) => emitRelation(element.name, r, 2)),
+    element.relations.flatMap((r) => emitRelation(element.name, r, 2, ids)),
   );
 
   const content = [
     `${wsHeader} {`,
     "",
+    ...(ids.hierarchical ? [`${INDENT}!identifiers hierarchical`, ""] : []),
     `${INDENT}model {`,
     ...boundaryLines,
     ...standaloneElementLines,

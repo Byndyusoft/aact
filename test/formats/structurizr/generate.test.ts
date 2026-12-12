@@ -498,3 +498,185 @@ describe("Structurizr generator — body lines", () => {
     expect(out).toContain('"region" "eu"');
   });
 });
+
+const withoutLocations = (model: unknown): unknown =>
+  JSON.parse(
+    JSON.stringify(model, (key, value: unknown) =>
+      key === "sourceLocation" ? undefined : value,
+    ),
+  );
+
+const DECLARATION_KEYWORDS = /^(?:person|softwareSystem|container|component) /u;
+/** The left-hand side of every `<id> = <kind> …` declaration. */
+const declaredIdentifiers = (dsl: string): string[] =>
+  dsl
+    .split("\n")
+    .map((line) => line.trim().split(" = "))
+    .filter((parts) => parts.length > 1 && DECLARATION_KEYWORDS.test(parts[1]))
+    .map((parts) => parts[0]);
+
+describe("Structurizr generator — DSL → model → DSL → model", () => {
+  it("round-trips a hierarchical model with escapes and relation bodies", () => {
+    const dsl = String.raw`workspace {
+      !identifiers hierarchical
+      model {
+        u = person "User" "path C:\\temp \"quoted\" line\nbreak"
+        ss = softwareSystem "SS" {
+          api = container "API" "d" {
+            ctl = component "Ctl"
+          }
+          db = container "DB"
+        }
+        u -> ss.api "uses" "HTTPS" "t1" {
+          url "https://example.com/rel"
+          properties {
+            "owner" "team-a"
+          }
+          perspectives {
+            security "TLS" "high"
+          }
+        }
+        ss.api.ctl -> ss.db "reads"
+      }
+    }`;
+    const { first, emitted, second } = roundTrip(dsl);
+    expect(first.model.elements["u"].description).toBe(
+      'path C:\\temp "quoted" line\nbreak',
+    );
+    expect(withoutLocations(second.model)).toEqual(
+      withoutLocations(first.model),
+    );
+    // Every declared identifier is one the reference parser accepts.
+    expect(emitted).toContain("!identifiers hierarchical");
+    const declared = declaredIdentifiers(emitted);
+    expect(declared).toEqual(
+      expect.arrayContaining(["ss", "api", "ctl", "db", "u"]),
+    );
+    for (const id of declared) expect(id).toMatch(/^\w[a-zA-Z0-9_-]*$/u);
+    // A third pass is a fixed point.
+    expect(emit(second.model)).toBe(emitted);
+  });
+
+  it("round-trips a flat model with relation url and properties", () => {
+    const dsl = `workspace {
+      model {
+        a = softwareSystem "A"
+        b = softwareSystem "B"
+        a -> b "calls" {
+          url "https://example.com"
+          properties {
+            "sla" "99.9"
+          }
+        }
+      }
+    }`;
+    const { first, emitted, second } = roundTrip(dsl);
+    expect(emitted).not.toContain("!identifiers");
+    expect(second.model.elements["a"].relations[0]).toMatchObject({
+      link: "https://example.com",
+      properties: { sla: "99.9" },
+    });
+    expect(withoutLocations(second.model)).toEqual(
+      withoutLocations(first.model),
+    );
+  });
+
+  it("escapes a trailing backslash so the string still terminates", () => {
+    const { model } = buildModel({
+      elements: [
+        {
+          name: "a",
+          label: String.raw`dir\ `.trim(),
+          kind: "System",
+          external: false,
+          description: "",
+          tags: [],
+          relations: [],
+        },
+      ],
+      boundaries: [],
+      rootBoundaryNames: [],
+    });
+    const out = emit(model);
+    expect(out).toContain(String.raw`a = softwareSystem "dir\\"`);
+    const back = parseSource(out, "out.dsl");
+    expect(back.parseErrors).toEqual([]);
+    expect(back.model.elements["a"].label).toBe("dir\\");
+  });
+
+  it("rewrites names that are not identifiers and keeps relations pointing at them", () => {
+    const el = (name: string, to?: string) => ({
+      name,
+      label: name,
+      kind: "Container" as const,
+      external: false,
+      description: "",
+      tags: [],
+      relations: to ? [{ to, tags: [] }] : [],
+    });
+    // `a.b` has no parent boundary, so the model is not hierarchical;
+    // `a_b` already exists, `A_B` collides case-insensitively too.
+    const { model } = buildModel({
+      elements: [
+        el("a.b", "x y"),
+        el("a_b"),
+        el("x y", "-z"),
+        el("-z"),
+        el("A_B_2"),
+      ],
+      boundaries: [],
+      rootBoundaryNames: [],
+    });
+    const out = emit(model);
+    expect(out).not.toContain("!identifiers");
+    const declared = declaredIdentifiers(out);
+    for (const id of declared) expect(id).toMatch(/^\w[a-zA-Z0-9_-]*$/u);
+    expect(new Set(declared.map((d) => d.toLowerCase())).size).toBe(5);
+    const back = parseSource(out, "out.dsl");
+    expect(back.parseErrors).toEqual([]);
+    expect(back.issues.filter((i) => i.kind === "danglingRelation")).toEqual(
+      [],
+    );
+    expect(Object.keys(back.model.elements)).toHaveLength(5);
+  });
+
+  it("stays flat when a nested name does not extend its parent's", () => {
+    const { model } = buildModel({
+      elements: [
+        {
+          name: "api",
+          label: "API",
+          kind: "Container",
+          external: false,
+          description: "",
+          tags: [],
+          relations: [{ to: "ss.db", tags: [] }],
+        },
+        {
+          name: "ss.db",
+          label: "DB",
+          kind: "Container",
+          external: false,
+          description: "",
+          tags: [],
+          relations: [],
+        },
+      ],
+      boundaries: [
+        {
+          name: "ss",
+          label: "SS",
+          kind: "System",
+          tags: [],
+          elementNames: ["api", "ss.db"],
+          boundaryNames: [],
+        },
+      ],
+      rootBoundaryNames: ["ss"],
+    });
+    const out = emit(model);
+    expect(out).not.toContain("!identifiers");
+    expect(out).toContain('ss_db = container "DB"');
+    expect(out).toContain("api -> ss_db");
+  });
+});
