@@ -9,6 +9,7 @@ import {
 } from "../../../diff";
 import { knownFormatNames } from "../../../formats/registry";
 import { loadAndValidateConfig } from "../../loadConfig";
+import { issueToDiagnostic } from "../../loadModel";
 import type { Reporter } from "../../output";
 import {
   buildEnvelope,
@@ -256,12 +257,25 @@ export const diff = defineCommand({
         command: "diff",
         exitCode,
         data,
-        diagnostics: (data.notes ?? []).map((note) => ({
-          kind: "diff.renameDetectionLimited" as const,
-          message: note.message,
-          severity: "info" as const,
-          ...(note.context ? { context: note.context } : {}),
-        })),
+        diagnostics: [
+          // Loader warnings from either side (a missing include at the
+          // ref, an obsolete compose key) would otherwise be dropped.
+          ...[baseline, current].flatMap(({ issues, side }) =>
+            issues.map((issue) => {
+              const diagnostic = issueToDiagnostic(issue);
+              return {
+                ...diagnostic,
+                context: { ...diagnostic.context, side: side.source },
+              };
+            }),
+          ),
+          ...(data.notes ?? []).map((note) => ({
+            kind: "diff.renameDetectionLimited" as const,
+            message: note.message,
+            severity: "info" as const,
+            ...(note.context ? { context: note.context } : {}),
+          })),
+        ],
         meta: {
           durationMs: Date.now() - startedAt,
           configPath: resolvedConfigPath,

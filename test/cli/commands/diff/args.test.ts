@@ -146,3 +146,27 @@ describe("aact diff — bounded rename detection", () => {
     ]);
   });
 });
+
+describe("aact diff — loader warnings", () => {
+  it("reports each side's loader warnings as diagnostics", async () => {
+    const base = path.join(workDir, "compose.yml");
+    const curr = path.join(workDir, "curr", "compose.yml");
+    await fs.mkdir(path.dirname(curr));
+    await fs.writeFile(
+      base,
+      "include:\n  - missing.yml\nservices:\n  api:\n    image: nginx\n",
+    );
+    await fs.writeFile(curr, "services:\n  api:\n    image: nginx\n");
+    await runCommand(diff, { rawArgs: [base, curr, "--json"] });
+    const out = stdoutSpy.mock.calls
+      .map((c: unknown[]) => String(c[0]))
+      .join("");
+    const env = JSON.parse(out) as {
+      diagnostics: { kind: string; context?: Record<string, string> }[];
+    };
+    const warning = env.diagnostics.find(
+      (d) => d.kind === "model.loaderWarning",
+    );
+    expect(warning?.context?.side).toBe(base);
+  });
+});
