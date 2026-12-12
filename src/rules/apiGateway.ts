@@ -1,5 +1,6 @@
 import type { Element } from "../model";
 import { allElements, getElement, targetOf } from "../model";
+import { hasTag } from "./lib/elementRoles";
 import {
   DEFAULT_ACL_NAME_PATTERNS,
   matchesAnyName,
@@ -28,7 +29,7 @@ const isAcl = (
   options: ApiGatewayOptions | undefined,
 ): boolean => {
   const tag = options?.aclTag ?? "acl";
-  if (element.tags.includes(tag)) return true;
+  if (hasTag(element.tags, tag)) return true;
   return matchesAnyName(
     element.name,
     options?.aclNamePatterns ?? DEFAULT_ACL_NAME_PATTERNS,

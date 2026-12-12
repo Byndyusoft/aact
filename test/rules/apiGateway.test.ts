@@ -34,6 +34,20 @@ describe("apiGatewayRule.check", () => {
     expect(v[0].message).toMatch(/gateway/i);
   });
 
+  it("matches the ACL tag in any case", () => {
+    const model = makeModel({
+      elements: [
+        {
+          name: "payments",
+          tags: ["ACL"],
+          relations: [{ to: "ext", technology: "raw HTTP" }],
+        },
+        { name: "ext", kind: "System", external: true },
+      ],
+    });
+    expect(apiGatewayRule.check(model)).toHaveLength(1);
+  });
+
   it("non-ACL containers are not checked", () => {
     const model = makeModel({
       elements: [
