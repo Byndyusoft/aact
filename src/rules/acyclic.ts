@@ -1,3 +1,4 @@
+import type { Relation } from "../model";
 import { allElements, getElement } from "../model";
 import type { RelatedLocation, RuleDefinition, Violation } from "./types";
 
@@ -52,49 +53,59 @@ Rel(a, events, "subscribes", $tags="async")`,
   check(model) {
     const violations: Violation[] = [];
 
-    const findCycle = (
-      fromName: string,
-      target: string,
-      visited: Set<string>,
-    ): boolean => {
-      const source = getElement(model, fromName);
-      if (!source) return false;
-
-      for (const rel of source.relations) {
-        if (rel.to === target) return true;
-        if (visited.has(rel.to)) continue;
-        visited.add(rel.to);
-        if (findCycle(rel.to, target, visited)) return true;
-      }
-      return false;
-    };
-
-    for (const element of allElements(model)) {
-      if (findCycle(element.name, element.name, new Set())) {
-        const firstRel = element.relations[0];
-        // Each outgoing relation of a cycle participant is potentially
-        // part of (one of) the back-edges. Surface every outgoing edge
-        // as a related location so the user / agent sees the full
-        // pattern, not just one anchor.
-        const related: RelatedLocation[] = [];
-        for (const r of element.relations) {
-          if (r.sourceLocation) {
-            related.push({
-              sourceLocation: r.sourceLocation,
-              message: `relation: ${element.name} → ${r.to}`,
-            });
+    // Shortest cycle through `start`, as the relations along it: a BFS
+    // from `start` back to itself, so the reported path is the tightest
+    // loop, not whichever one a depth-first walk found first.
+    const fromOf = new Map<Relation, string>();
+    const shortestCycle = (start: string): Relation[] | undefined => {
+      const via = new Map<string, Relation>();
+      const queue: string[] = [start];
+      for (let i = 0; i < queue.length; i++) {
+        const node = queue[i];
+        for (const rel of getElement(model, node)?.relations ?? []) {
+          if (rel.to === start) {
+            const path = [rel];
+            for (let at = node; at !== start; ) {
+              const step = via.get(at)!;
+              path.unshift(step);
+              at = fromOf.get(step)!;
+            }
+            return path;
           }
+          if (via.has(rel.to)) continue;
+          via.set(rel.to, rel);
+          fromOf.set(rel, node);
+          queue.push(rel.to);
         }
-        violations.push({
-          target: element.name,
-          targetKind: "element" as const,
-          message: "participates in a dependency cycle",
-          ...(firstRel?.sourceLocation
-            ? { sourceLocation: firstRel.sourceLocation }
-            : {}),
-          ...(related.length > 0 ? { relatedLocations: related } : {}),
-        });
       }
+      return undefined;
+    };
+    for (const element of allElements(model)) {
+      const cycle = shortestCycle(element.name);
+      if (!cycle) continue;
+      const names = [element.name, ...cycle.map((r) => r.to)];
+      // The edges of the cycle itself, so the user / agent can jump along
+      // the loop rather than guess which outgoing relation closes it.
+      const related: RelatedLocation[] = [];
+      let from = element.name;
+      for (const r of cycle) {
+        if (r.sourceLocation) {
+          related.push({
+            sourceLocation: r.sourceLocation,
+            message: `relation: ${from} → ${r.to}`,
+          });
+        }
+        from = r.to;
+      }
+      violations.push({
+        target: element.name,
+        targetKind: "element" as const,
+        message: `participates in a dependency cycle: ${names.join(" → ")}`,
+        ...(cycle[0].sourceLocation
+          ? { sourceLocation: cycle[0].sourceLocation }
+          : {}),
+        ...(related.length > 0 ? { relatedLocations: related } : {}),
+      });
     }
 
     return violations;

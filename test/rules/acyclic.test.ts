@@ -2,6 +2,32 @@ import { acyclicRule } from "../../src/rules";
 import { makeModel } from "../helpers/makeModel";
 
 describe("acyclicRule.check", () => {
+  it("names the shortest cycle through each element, in edge direction", () => {
+    // a → b → a is shorter than a → c → d → a; both start at a.
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "c" }, { to: "b" }] },
+        { name: "b", relations: [{ to: "a" }] },
+        { name: "c", relations: [{ to: "d" }] },
+        { name: "d", relations: [{ to: "a" }] },
+      ],
+    });
+    const byTarget = new Map(
+      acyclicRule.check(model).map((v) => [v.target, v]),
+    );
+    expect(byTarget.get("a")?.message).toBe(
+      "participates in a dependency cycle: a → b → a",
+    );
+    expect(byTarget.get("c")?.message).toBe(
+      "participates in a dependency cycle: c → d → a → c",
+    );
+    // Related locations walk the loop itself, not every outgoing edge.
+    expect(byTarget.get("a")?.relatedLocations?.map((r) => r.message)).toEqual([
+      "relation: a → b",
+      "relation: b → a",
+    ]);
+  });
+
   it("returns no violations for acyclic graph", () => {
     const model = makeModel({
       elements: [
