@@ -235,6 +235,21 @@ export const executeGenerate = async (
     };
   }
 
+  // What the target format cannot carry (compose has no place for external
+  // systems or boundaries, …): warnings, so the drop is never silent.
+  const notRepresented: Diagnostic[] = (output.issues ?? []).map((issue) => ({
+    kind: "format.notRepresented",
+    message: issue.message,
+    severity: "warning",
+    context: {
+      format: issue.source,
+      code: issue.code,
+      subjects: issue.subjects.join(", "),
+    },
+  }));
+  const withIssues =
+    notRepresented.length > 0 ? { diagnostics: notRepresented } : {};
+
   const sink = await resolveSink(args, config, output.files.length);
 
   // Any machine-readable mode owns stdout for the envelope — JSON or SARIF,
@@ -268,6 +283,7 @@ export const executeGenerate = async (
       },
       exitCode: 0,
       stdoutClaimed: true,
+      ...withIssues,
     };
   }
 
@@ -288,6 +304,7 @@ export const executeGenerate = async (
         ],
       },
       exitCode: 0,
+      ...withIssues,
     };
   }
 
@@ -314,6 +331,7 @@ export const executeGenerate = async (
       })),
     },
     exitCode: 0,
+    ...withIssues,
   };
 };
 

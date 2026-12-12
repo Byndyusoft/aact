@@ -45,6 +45,7 @@ export type DiagnosticKind =
   | "format.invalidGeneratedName"
   | "format.unsafeOutputPath"
   | "format.outputPathCollision"
+  | "format.notRepresented"
   // Fix engine
   | "fix.editConflict"
   | "fix.skipped"

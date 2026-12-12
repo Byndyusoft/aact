@@ -503,3 +503,53 @@ describe("renderGenerateText", () => {
     expect(output()).toContain("no files");
   });
 });
+
+describe("executeGenerate — what the format cannot represent", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("turns compose's dropped externals into format.notRepresented warnings", async () => {
+    setupModel(
+      makeModel({
+        elements: [
+          { name: "api", relations: [{ to: "pay" }] },
+          { name: "pay", kind: "System", external: true },
+        ],
+      }),
+    );
+    mockWriteFile.mockResolvedValue();
+
+    const result = await executeGenerate(baseConfig, {
+      format: "compose",
+      output: "compose.yml",
+    });
+
+    expect(result.exitCode).toBe(0);
+    const kinds = (result.diagnostics ?? []).map((d) => [
+      d.kind,
+      d.severity,
+      d.context?.code,
+    ]);
+    expect(kinds).toContainEqual([
+      "format.notRepresented",
+      "warning",
+      "external-elements-dropped",
+    ]);
+    expect(kinds).toContainEqual([
+      "format.notRepresented",
+      "warning",
+      "relations-dropped",
+    ]);
+  });
+
+  it("adds no diagnostics when nothing was dropped", async () => {
+    setupModel(makeModel({ elements: [{ name: "api" }] }));
+    mockWriteFile.mockResolvedValue();
+    const result = await executeGenerate(baseConfig, {
+      format: "compose",
+      output: "compose.yml",
+    });
+    expect(result.diagnostics).toBeUndefined();
+  });
+});
