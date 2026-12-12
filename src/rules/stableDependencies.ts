@@ -53,10 +53,14 @@ export const stableDependenciesRule: RuleDefinition<StableDependenciesOptions> =
 Container(feature_x, "Feature X")
 Container(consumer_a, "A")
 Container(consumer_b, "B")
+Container(payments, "Payments")
+Container(search, "Search")
 Rel(consumer_a, user_lib, "")
 Rel(consumer_b, user_lib, "")
-Rel(user_lib, feature_x, "")`,
-        note: "`user_lib` is stable (Ca=2, Ce=1 → I≈0.33) but depends on `feature_x` (Ce-only, I=1) — volatile leaf is now in the foundation.",
+Rel(user_lib, feature_x, "")
+Rel(feature_x, payments, "")
+Rel(feature_x, search, "")`,
+        note: "`user_lib` is stable (Ca=2, Ce=1 → I≈0.33) but depends on `feature_x` (Ca=1, Ce=2 → I≈0.67) — a volatile feature is now in the foundation.",
       },
       {
         label: "good",
