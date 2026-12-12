@@ -257,6 +257,7 @@ const writeMarker = async (
   repo: string,
   ref: string,
   runtime: InstallRuntime,
+  dir: string = plan.skillDir,
 ): Promise<void> => {
   const marker: SkillMarker = {
     managedBy: "aact",
@@ -268,22 +269,30 @@ const writeMarker = async (
     installedAt: runtime.now().toISOString(),
   };
   await fs.writeFile(
-    path.join(plan.skillDir, markerFileName),
+    path.join(dir, markerFileName),
     JSON.stringify(marker, undefined, 2) + "\n",
   );
 };
 
-const ensureSkillFile = async (skillDir: string): Promise<void> => {
-  const skillFile = path.join(skillDir, "SKILL.md");
-  if (!(await pathExists(skillFile))) {
+const ensureSkillFile = async (
+  checkoutDir: string,
+  skillDir: string = checkoutDir,
+): Promise<void> => {
+  if (!(await pathExists(path.join(checkoutDir, "SKILL.md")))) {
     throw new ToolError(
       "skill.unmanagedDir",
-      `Installed repository does not contain ${skillName}/SKILL.md at ${skillFile}.`,
+      `Installed repository does not contain ${skillName}/SKILL.md at ${path.join(skillDir, "SKILL.md")}.`,
       { skillDir },
     );
   }
 };
 
+/**
+ * Clone into a temporary sibling of the skill directory, verify it, and
+ * only then swap it into place. A failed clone (network, bad ref, repo
+ * without SKILL.md) leaves an existing install untouched — `--force`
+ * used to delete it first and lose it on any such failure.
+ */
 const cloneSkill = async (
   plan: InstallPlan,
   repo: string,
@@ -291,23 +300,47 @@ const cloneSkill = async (
   runtime: InstallRuntime,
 ): Promise<void> => {
   await fs.mkdir(plan.rootDir, { recursive: true });
-  await runtime.git([
-    "clone",
-    "--depth",
-    "1",
-    "--branch",
-    ref,
-    repo,
-    plan.skillDir,
-  ]);
-  await ensureSkillFile(plan.skillDir);
+  const suffix = `${process.pid}-${runtime.now().getTime()}`;
+  const staging = path.join(plan.rootDir, `.${skillName}.staging-${suffix}`);
+  const backup = path.join(plan.rootDir, `.${skillName}.previous-${suffix}`);
+  try {
+    await runtime.git([
+      "clone",
+      "--depth",
+      "1",
+      "--branch",
+      ref,
+      repo,
+      staging,
+    ]);
+    await ensureSkillFile(staging, plan.skillDir);
+    await writeMarker(plan, repo, ref, runtime, staging);
+  } catch (error) {
+    await fs.rm(staging, { recursive: true, force: true });
+    throw error;
+  }
+
+  const hadPrevious = await pathExists(plan.skillDir);
+  if (hadPrevious) await fs.rename(plan.skillDir, backup);
+  try {
+    await fs.rename(staging, plan.skillDir);
+  } catch (error) {
+    if (hadPrevious) await fs.rename(backup, plan.skillDir);
+    await fs.rm(staging, { recursive: true, force: true });
+    throw error;
+  }
+  if (hadPrevious) await fs.rm(backup, { recursive: true, force: true });
 };
 
-const updateSkill = async (
+/**
+ * Preconditions for updating an existing install in place. Shared by the
+ * real run and `--dry-run`, so a dry run reports the same refusal
+ * (`skill.unmanagedDir`, `skill.repoMismatch`) the real run would hit
+ * instead of a cheerful `updated`.
+ */
+const assertUpdatable = async (
   plan: InstallPlan,
   repo: string,
-  ref: string,
-  runtime: InstallRuntime,
 ): Promise<void> => {
   const marker = await readMarker(plan.skillDir);
   if (!marker) {
@@ -335,7 +368,15 @@ const updateSkill = async (
       { skillDir: plan.skillDir },
     );
   }
+};
 
+const updateSkill = async (
+  plan: InstallPlan,
+  repo: string,
+  ref: string,
+  runtime: InstallRuntime,
+): Promise<void> => {
+  await assertUpdatable(plan, repo);
   await runtime.git(["fetch", "--depth", "1", "origin", ref], {
     cwd: plan.skillDir,
   });
@@ -371,22 +412,19 @@ const installOnePlan = async (
   else action = "updated";
 
   if (dryRun) {
+    if (action === "updated") await assertUpdatable(plan, repo);
     return { action };
   }
 
-  if (exists && force) {
-    await fs.rm(plan.skillDir, { recursive: true, force: true });
-  }
-
-  if (exists && !force) {
+  if (action === "updated") {
     await updateSkill(plan, repo, ref, runtime);
     await writeMarker(plan, repo, ref, runtime);
-    return { action: "updated" };
+    return { action };
   }
 
+  // installed / reinstalled: clone beside the target, swap on success.
   await cloneSkill(plan, repo, ref, runtime);
-  await writeMarker(plan, repo, ref, runtime);
-  return { action: exists && force ? "reinstalled" : "installed" };
+  return { action };
 };
 
 // -----------------------------------------------------------------------------

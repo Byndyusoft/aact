@@ -153,15 +153,18 @@ describe("skill install command", () => {
 
     const skillDir = path.join(root, "aact-architect");
     expect(calls.map((c) => c.args[0])).toEqual(["clone"]);
-    expect(calls[0].args).toEqual([
+    // Cloned into a staging sibling, then swapped into place.
+    expect(calls[0].args.slice(0, -1)).toEqual([
       "clone",
       "--depth",
       "1",
       "--branch",
       "main",
       defaultRepo,
-      skillDir,
     ]);
+    expect(path.dirname(calls[0].args.at(-1) ?? "")).toBe(root);
+    expect(calls[0].args.at(-1)).not.toBe(skillDir);
+    expect(await fs.readdir(root)).toEqual(["aact-architect"]);
 
     const marker = JSON.parse(
       await fs.readFile(path.join(skillDir, ".aact-skill.json"), "utf8"),
@@ -310,7 +313,102 @@ describe("skill install — error paths", () => {
       installAgentSkill({ target: root }, runtime),
     ).rejects.toMatchObject({
       kind: "skill.unmanagedDir",
+      context: { skillDir: path.join(root, "aact-architect") },
     });
+    // The half-cloned staging directory is cleaned up.
+    expect(await fs.readdir(root)).toEqual([]);
+  });
+
+  it("--force keeps the existing install when the clone fails", async () => {
+    const { runtime } = createRuntime();
+    await installAgentSkill({ target: root }, runtime);
+    const skillDir = path.join(root, "aact-architect");
+    await fs.writeFile(path.join(skillDir, "SKILL.md"), "# previous\n");
+
+    const failing = {
+      now: () => fixedDate,
+      git: async (args: readonly string[]) => {
+        if (args[0] === "clone") {
+          // A partial checkout, then the network drops.
+          await fs.mkdir(args.at(-1) ?? "", { recursive: true });
+          throw new Error("git clone failed: network unreachable");
+        }
+      },
+    };
+    await expect(
+      installAgentSkill({ target: root, force: true }, failing),
+    ).rejects.toThrow(/network unreachable/);
+
+    expect(await fs.readFile(path.join(skillDir, "SKILL.md"), "utf8")).toBe(
+      "# previous\n",
+    );
+    expect(await fs.readdir(root)).toEqual(["aact-architect"]);
+  });
+
+  it("--dry-run reports the unmanaged-directory refusal the real run hits", async () => {
+    const { calls, runtime } = createRuntime();
+    await fs.mkdir(path.join(root, "aact-architect"), { recursive: true });
+
+    await expect(
+      executeSkill({ target: root, "dry-run": true }, runtime),
+    ).rejects.toMatchObject({ kind: "skill.unmanagedDir" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("--dry-run reports the repo mismatch the real run hits", async () => {
+    const { runtime } = createRuntime();
+    await installAgentSkill({ target: root }, runtime);
+
+    await expect(
+      executeSkill(
+        {
+          target: root,
+          "dry-run": true,
+          repo: "https://example.com/other.git",
+        },
+        runtime,
+      ),
+    ).rejects.toMatchObject({ kind: "skill.repoMismatch" });
+  });
+
+  it("--dry-run still reports `updated` for a managed install", async () => {
+    const { runtime } = createRuntime();
+    await installAgentSkill({ target: root }, runtime);
+
+    const result = await executeSkill(
+      { target: root, "dry-run": true },
+      runtime,
+    );
+    expect(result.data.plans[0].action).toBe("updated");
+  });
+
+  it("restores the previous install when the final swap fails", async () => {
+    const { runtime } = createRuntime();
+    await installAgentSkill({ target: root }, runtime);
+    const skillDir = path.join(root, "aact-architect");
+
+    const realRename = fs.rename;
+    const renameSpy = vi
+      .spyOn(fs, "rename")
+      .mockImplementation(async (from, to) => {
+        // Let the backup move through, fail moving staging into place.
+        if (String(from).includes(".aact-architect.staging-")) {
+          throw new Error("EPERM: rename blocked");
+        }
+        return realRename(from, to);
+      });
+    try {
+      await expect(
+        installAgentSkill({ target: root, force: true }, runtime),
+      ).rejects.toThrow(/EPERM/);
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    await expect(
+      fs.access(path.join(skillDir, "SKILL.md")),
+    ).resolves.toBeUndefined();
+    expect(await fs.readdir(root)).toEqual(["aact-architect"]);
   });
 });
 
