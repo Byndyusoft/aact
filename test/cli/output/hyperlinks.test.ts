@@ -1,4 +1,5 @@
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { formatLocation } from "../../../src";
 import {
@@ -136,7 +137,7 @@ describe("linkSourceLocation — per-terminal URL schemes", () => {
     process.env.TERM_PROGRAM = "vscode";
     await withMockedSupport((mod) => {
       const rendered = mod.linkSourceLocation("text", loc);
-      expect(rendered).toContain("file:///abs/path/arch.puml:12:5");
+      expect(rendered).toContain(`${pathToFileURL(loc.file).href}:12:5`);
       expect(rendered).not.toContain("vscode://");
     });
   });
@@ -145,7 +146,7 @@ describe("linkSourceLocation — per-terminal URL schemes", () => {
     process.env.CURSOR_TRACE_ID = "abc-123";
     await withMockedSupport((mod) => {
       const rendered = mod.linkSourceLocation("text", loc);
-      expect(rendered).toContain("file:///abs/path/arch.puml:12:5");
+      expect(rendered).toContain(`${pathToFileURL(loc.file).href}:12:5`);
     });
   });
 
@@ -166,6 +167,31 @@ describe("linkSourceLocation — per-terminal URL schemes", () => {
     await withMockedSupport((mod) => {
       const rendered = mod.linkSourceLocation("text", loc);
       expect(rendered).toContain("vscode://file//abs/path/arch.puml:12:5");
+    });
+  });
+
+  it("percent-encodes spaces and reserved characters in the deeplink path", async () => {
+    const spaced: SourceLocation = {
+      ...loc,
+      file: String.raw`C:\Users\First Last\arch #1?.puml`,
+    };
+    await withMockedSupport((mod) => {
+      const rendered = mod.linkSourceLocation("text", spaced);
+      expect(rendered).toContain(
+        "vscode://file/C:/Users/First%20Last/arch%20%231%3F.puml:12:5",
+      );
+    });
+  });
+
+  it("builds the in-editor file: URL with pathToFileURL (spaces encoded)", async () => {
+    process.env.TERM_PROGRAM = "vscode";
+    const spaced: SourceLocation = { ...loc, file: "/abs/my docs/arch.puml" };
+    await withMockedSupport((mod) => {
+      const rendered = mod.linkSourceLocation("text", spaced);
+      expect(rendered).toContain(
+        `${pathToFileURL("/abs/my docs/arch.puml").href}:12:5`,
+      );
+      expect(rendered).toContain("my%20docs");
     });
   });
 
@@ -229,7 +255,7 @@ describe("linkSourceLocation — per-terminal URL schemes", () => {
     process.env.AACT_FILE_OPENER = "cursor";
     await withMockedSupport((mod) => {
       const rendered = mod.linkSourceLocation("text", loc);
-      expect(rendered).toContain("file:///abs/path/arch.puml:12:5");
+      expect(rendered).toContain(`${pathToFileURL(loc.file).href}:12:5`);
       expect(rendered).not.toContain("cursor://");
     });
   });
