@@ -382,3 +382,22 @@ describe("PUML toModel — simple constants substitution in argString", () => {
     expect(model.elements["api"].tags).toEqual(["critical"]);
   });
 });
+
+describe("PUML toModel — duplicate aliases", () => {
+  it("keeps the first declaration and reports duplicate-element-name", () => {
+    const src = [
+      "@startuml",
+      'Container(a, "A", "Go")',
+      'Container(a, "A2", "Rust")',
+      'Rel(a, a, "self")',
+      "@enduml",
+    ].join("\n");
+    const result = parseSource(src, FILE);
+    expect(result.model.elements.a?.label).toBe("A");
+    expect(result.model.elements.a?.relations).toHaveLength(1);
+    expect(result.issues).toContainEqual({
+      kind: "duplicate-element-name",
+      name: "a",
+    });
+  });
+});

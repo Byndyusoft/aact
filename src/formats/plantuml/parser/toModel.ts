@@ -429,6 +429,10 @@ const buildRelations = (
 
 interface WalkAcc {
   readonly elements: Map<string, Element>;
+  /** Re-declarations of an alias already in `elements`. Handed to
+   *  `buildModel` after the originals so it keeps the first
+   *  declaration and reports `duplicate-element-name`. */
+  readonly duplicateElements: Element[];
   readonly boundaries: Boundary[];
   readonly rootBoundaryNames: string[];
   readonly pendingRelations: RelationEmit[];
@@ -455,11 +459,15 @@ const walkStatements = (
       case "elementMacro": {
         const built = buildElement(stmt, acc.constants);
         if (built) {
-          // Collision detection happens in buildModel — we accept
-          // overwrite semantics here and let the build layer report
-          // duplicate-element-name issues.
-          acc.elements.set(built.element.name, built.element);
-          elementNames.push(built.element.name);
+          // Collision detection happens in buildModel: keep the first
+          // declaration here and pass re-declarations through so the
+          // build layer reports duplicate-element-name.
+          if (acc.elements.has(built.element.name)) {
+            acc.duplicateElements.push(built.element);
+          } else {
+            acc.elements.set(built.element.name, built.element);
+            elementNames.push(built.element.name);
+          }
         }
         break;
       }
@@ -586,6 +594,7 @@ export const toModel = (
 ): PumlToModelResult => {
   const acc: WalkAcc = {
     elements: new Map(),
+    duplicateElements: [],
     boundaries: [],
     rootBoundaryNames: [],
     pendingRelations: [],
@@ -620,7 +629,7 @@ export const toModel = (
   }
 
   const built = buildModel({
-    elements: [...acc.elements.values()],
+    elements: [...acc.elements.values(), ...acc.duplicateElements],
     boundaries: acc.boundaries,
     rootBoundaryNames: acc.rootBoundaryNames,
     preIssues: acc.issues,
