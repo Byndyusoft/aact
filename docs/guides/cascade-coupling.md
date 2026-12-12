@@ -57,18 +57,20 @@ npx aact analyze boundaries.puml
 
 ```text
 Boundaries: 3
-  Наш проект: cohesion=2  coupling=1 (1 unspecified)  ratio=0.67
-    service3 → ext
-  Контекст 1: cohesion=3  coupling=2 (2 unspecified)  ratio=0.60
+  Контекст 1: cohesion=3  coupling=3 (3 unspecified)  ratio=0.50
     service1 → service4
     service2 → service5
+    service3 → ext
   Контекст 2: cohesion=1  coupling=0  ratio=1.00
+  Наш проект: cohesion=6  coupling=1 (1 unspecified)  ratio=0.86
+    service3 → ext
 ```
 
-Для каждой границы `cohesion` — связи **внутри** неё, `coupling` — связи,
-**пересекающие** её, с перечислением конкретных рёбер наружу. Это и есть сырьё
-для CCR: видно, что `Контекст 1` тянет наружу две связи (в `Контекст 2`), а сам
-продукт — только одну (`service3 → ext`).
+Для каждой границы `cohesion` — связи, оба конца которых лежат **внутри** неё
+(с учётом вложенных границ), `coupling` — связи, **уходящие** из неё наружу, с
+перечислением конкретных рёбер. Это и есть сырьё для CCR: `Контекст 1` тянет
+наружу три связи (две в `Контекст 2` и одну во внешнюю систему), а весь продукт —
+только одну (`service3 → ext`): связи `A → X` и `B → Y` для продукта внутренние.
 
 ## 3. Проверить каскад машинно
 
@@ -76,12 +78,15 @@ Boundaries: 3
 (`analyzeArchitecture` + вложенность boundaries) оно проверяется в тесте:
 
 ```ts
-import { analyzeArchitecture } from "aact";
+import { analyzeArchitecture, plantumlFormat } from "aact";
 
+const { model } = await plantumlFormat.load!("boundaries.puml");
 const { report } = analyzeArchitecture(model);
+const byName = new Map(report.boundaries.map((b) => [b.name, b]));
+const edge = (r: { from: string; to: string }): string => `${r.from}→${r.to}`;
 
 for (const b of report.boundaries) {
-  const coupling = b.couplingRelations.length;
+  const coupling = b.couplingRelations ?? [];
 
   // Родитель этой границы — тот, в чьём boundaryNames она лежит.
   const parent = Object.values(model.boundaries).find((p) =>
@@ -89,29 +94,28 @@ for (const b of report.boundaries) {
   );
   if (!parent) continue;
 
-  // Сколько coupling'а этой границы «дотекает» до уровня родителя.
-  const childContainers = new Set(model.boundaries[b.name].elementNames);
-  const parentResult = report.boundaries.find((p) => p.name === parent.name);
-  const escapes = parentResult.couplingRelations.filter((r) =>
-    childContainers.has(r.from),
-  ).length;
+  // Сколько связей этой границы уходит и за пределы родителя.
+  const parentEdges = new Set(
+    (byName.get(parent.name)?.couplingRelations ?? []).map(edge),
+  );
+  const escapes = coupling.filter((r) => parentEdges.has(edge(r))).length;
 
   // CCR: связность ≥ собственная связанность ≥ связанность, ушедшая выше.
-  expect(b.cohesion).toBeGreaterThanOrEqual(coupling);
-  expect(coupling).toBeGreaterThanOrEqual(escapes);
+  expect(b.cohesion).toBeGreaterThanOrEqual(coupling.length);
+  expect(coupling.length).toBeGreaterThanOrEqual(escapes);
 }
 ```
 
 На примере выше тест печатает цепочку `cohesion ≥ coupling ≥ parent`:
 
 ```text
-Контекст 1: 3 ≥ 2 ≥ 1
+Контекст 1: 3 ≥ 3 ≥ 1
 Контекст 2: 1 ≥ 0 ≥ 0
 ```
 
-Читается так: у `Контекста 1` три внутренних связи и две внешних (в `Контекст 2`),
-но на уровне продукта наружу уходит лишь одна (`service3 → ext`) — связи `A → X` и
-`B → Y` стали **внутренними** для продукта. Связанность погасилась с 2 до 1 —
+Читается так: у `Контекста 1` три внутренних связи и три внешних, но на уровне
+продукта наружу уходит лишь одна (`service3 → ext`) — связи `A → X` и `B → Y`
+стали **внутренними** для продукта. Связанность погасилась с 3 до 1 —
 каскад соблюдён. Нарушение (например, контекст, тянущий наружу больше, чем держит
 внутри, или уровень, добавляющий связанность вместо снижения) уронит `expect`.
 
