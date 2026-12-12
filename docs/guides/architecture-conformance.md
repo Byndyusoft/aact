@@ -204,7 +204,7 @@ npx aact generate architecture.dsl --format kubernetes --output ./out/
 ```
 
 ```text
-✔ Generated 7 file(s) in ./out/
+✔ Generated 7 file(s) in out
 ```
 
 Источник можно передать позиционно, как в `check` и `diff`, — тогда конфиг не
