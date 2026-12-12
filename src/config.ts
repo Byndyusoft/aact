@@ -119,8 +119,9 @@ export const AactConfigSchema = v.strictObject({
           namePatterns: v.optional(v.array(v.string())),
         }),
       ),
-      /** Top-N hotspot list size. Default 5. */
-      topN: v.optional(v.number()),
+      /** Top-N hotspot list size. Default 5. Non-negative integer —
+       *  `slice(0, -1)` would silently drop the last hotspot. */
+      topN: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
     }),
   ),
   generate: v.optional(
