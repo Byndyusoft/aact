@@ -52,7 +52,7 @@
 </script>
 
 {#if data.expanded}
-  <div class="boundary" class:selected={data.selected} class:ring-mod={data.ring === "mod"} class:ring-add={data.ring === "add"}>
+  <div class="boundary" class:c4-removed={data.removed} class:selected={data.selected} class:ring-mod={data.ring === "mod"} class:ring-add={data.ring === "add"} class:ring-err={data.ring === "err"} class:ring-warn={data.ring === "warn"}>
     <Handle type="target" position={Position.Left} />
     <div
       class="label"
@@ -88,6 +88,7 @@
   <div
     class="collapsed c4-{identity} {ring ? `ring-${ring}` : ''}"
     class:c4-dim={data.dim}
+    class:c4-removed={data.removed}
     class:ringed={Boolean(ring)}
     class:ring-dashed={data.ringDashed}
     role="button"
@@ -131,6 +132,12 @@
   }
   .boundary.ring-mod {
     --b: var(--mod);
+  }
+  .boundary.ring-err {
+    --b: var(--err);
+  }
+  .boundary.ring-warn {
+    --b: var(--warn);
   }
   .boundary.selected {
     --b: var(--accent);
@@ -252,6 +259,12 @@
   }
   .tone-err {
     background: var(--err);
+  }
+  .tone-warn {
+    background: var(--warn);
+  }
+  .tone-neutral {
+    background: var(--muted);
   }
   .tone-add {
     background: var(--add);

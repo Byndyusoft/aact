@@ -37,6 +37,8 @@
         {:else if row.key.startsWith("ring-")}
           <rect class="inner" x="5" y="4" width="14" height="8" rx="2" />
           <rect class="ring tone-{row.key.slice(5)}" x="2" y="1" width="20" height="14" rx="4" />
+        {:else if row.key === "removed"}
+          <rect class="inner removed" x="2" y="2" width="20" height="12" rx="3" />
         {:else}
           <rect class="shape" x="2" y="2" width="20" height="12" rx="3" />
         {/if}
@@ -95,6 +97,12 @@
   .edge.tone-err {
     --c: var(--err);
   }
+  .edge.tone-removed {
+    opacity: 0.45;
+  }
+  .removed {
+    opacity: 0.45;
+  }
   .line {
     fill: none;
     stroke: var(--c);
@@ -121,5 +129,9 @@
   }
   .ring.tone-err {
     stroke: var(--err);
+  }
+  .ring.tone-warn {
+    stroke: var(--warn);
+    stroke-dasharray: 3 2;
   }
 </style>

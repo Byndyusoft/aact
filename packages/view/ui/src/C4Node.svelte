@@ -7,6 +7,13 @@
   import Icon from "./Icon.svelte";
   import type { NodeDecoration } from "./decorate.ts";
   import type { Identity, Shape } from "./layout.ts";
+  import {
+    RY,
+    cylinderPath,
+    personGeometry,
+    pipePath,
+    shouldersPath,
+  } from "./geometry.ts";
 
   interface C4NodeData extends NodeDecoration {
     name: string;
@@ -32,24 +39,8 @@
   const sw = $derived(ring ? SW_RING : SW);
 
   /** C4 Person: head circle drawn over a "shoulders" body. */
-  const person = $derived.by(() => {
-    const hd = Math.min(48, Math.round(h * 0.36));
-    const bodyTop = hd - Math.round((hd * 14) / 48);
-    const rt = Math.round(Math.min(0.4 * (h - bodyTop), w / 2 - hd / 2 - 8));
-    return { hd, bodyTop, rt, rb: 12 };
-  });
-
-  const shoulders = (
-    x0: number,
-    y0: number,
-    x1: number,
-    y1: number,
-    rt: number,
-    rb: number,
-  ): string =>
-    `M${x0 + rt} ${y0} H${x1 - rt} A${rt} ${rt} 0 0 1 ${x1} ${y0 + rt} ` +
-    `V${y1 - rb} A${rb} ${rb} 0 0 1 ${x1 - rb} ${y1} H${x0 + rb} ` +
-    `A${rb} ${rb} 0 0 1 ${x0} ${y1 - rb} V${y0 + rt} A${rt} ${rt} 0 0 1 ${x0 + rt} ${y0} Z`;
+  const person = $derived(personGeometry(w, h));
+  const shoulders = shouldersPath;
 
   const personRing = $derived.by(() => {
     const { hd, bodyTop, rt, rb } = person;
@@ -70,13 +61,8 @@
     );
   });
 
-  const RY = 12;
-  const cylinder = (o: number, s: number): string =>
-    `M${-o + s} ${RY} A${w / 2 + o - s} ${RY + o - s} 0 0 1 ${w + o - s} ${RY} ` +
-    `V${h - RY} A${w / 2 + o - s} ${RY + o - s} 0 0 1 ${-o + s} ${h - RY} Z`;
-  const pipe = (o: number, s: number): string =>
-    `M${RY} ${-o + s} H${w - RY} A${RY + o - s} ${h / 2 + o - s} 0 0 1 ${w - RY} ${h + o - s} ` +
-    `H${RY} A${RY + o - s} ${h / 2 + o - s} 0 0 1 ${RY} ${-o + s} Z`;
+  const cylinder = (o: number, s: number): string => cylinderPath(w, h, o, s);
+  const pipe = (o: number, s: number): string => pipePath(w, h, o, s);
 
   const padTop = $derived(
     data.shape === "db" ? 28 : data.shape === "person" ? person.hd + 2 : 8,
@@ -90,6 +76,7 @@
 <div
   class="node c4-{data.identity} {ring ? `ring-${ring}` : ''}"
   class:c4-dim={data.dim}
+  class:c4-removed={data.removed}
   class:framed={data.shape === "box"}
   class:ringed={Boolean(ring)}
   class:ring-dashed={data.ringDashed}
@@ -263,6 +250,12 @@
   }
   .tone-err {
     background: var(--err);
+  }
+  .tone-warn {
+    background: var(--warn);
+  }
+  .tone-neutral {
+    background: var(--muted);
   }
   .tone-add {
     background: var(--add);

@@ -3,12 +3,13 @@ import {
   decorateEdges,
   decorateNodes,
   edgeTone,
+  issueCountsByNode,
   legendRows,
   neighbourhood,
   viewCounts,
   viewTitle,
 } from "../../packages/view/ui/src/decorate";
-import type { Model } from "../../packages/view/ui/src/types";
+import type { ChangeAction, Model } from "../../packages/view/ui/src/types";
 
 type Node = Parameters<typeof decorateNodes>[0][number];
 type Edge = Parameters<typeof decorateEdges>[0][number];
@@ -41,6 +42,7 @@ const base: DecorationState = {
   focus: false,
   edgeFilter: "all",
   cycleMembers: new Set(),
+  issueCounts: new Map(),
   elementDiff: new Map(),
   boundaryDiff: new Map(),
   relationDiff: new Map(),
@@ -153,11 +155,10 @@ describe("aact view decoration — layers", () => {
   it("marks cycle members and the edges between them", () => {
     const s = { ...base, cycleMembers: new Set(["a", "b"]) };
     const out = decorateNodes(nodes, edges, s);
-    expect(deco(out, "e:a")).toMatchObject({
-      ring: "err",
-      badge: { icon: "cycle" },
-    });
-    expect(deco(out, "e:c").ring).toBeUndefined();
+    // A cycle is a badge and red edges; the ring belongs to issues.
+    expect(deco(out, "e:a")).toMatchObject({ badge: { icon: "cycle" } });
+    expect(deco(out, "e:a").ring).toBeUndefined();
+    expect(deco(out, "e:c").badge).toBeUndefined();
     expect(edgeTone(edges[0], s)).toBe("err");
     expect(edgeTone(edge("b:sys", "e:a"), s)).toBe("normal");
   });
@@ -219,6 +220,10 @@ describe("aact view decoration — view card", () => {
         ...base,
         elementDiff: new Map([["a", "added"]]),
         cycleMembers: new Set(["b", "c"]),
+        issueCounts: new Map([
+          ["e:b", { errors: 1, warnings: 0 }],
+          ["e:d", { errors: 0, warnings: 2 }],
+        ]),
       },
     );
     const toned = decorateEdges(edges, {
@@ -238,8 +243,101 @@ describe("aact view decoration — view card", () => {
       "ring-add",
       "rel-add",
       "ring-err",
+      "ring-warn",
       "rel-err",
     ]);
     expect(legendRows([], [])).toEqual([]);
+  });
+});
+
+describe("aact view decoration — issues and removed items", () => {
+  const model = {
+    elements: {},
+    boundaries: {
+      shop: {
+        name: "shop",
+        elementNames: ["api"],
+        boundaryNames: ["core"],
+      },
+      core: { name: "core", elementNames: ["db"], boundaryNames: [] },
+    },
+  } as unknown as Model;
+
+  it("pins each issue to the deepest node on the canvas that holds it", () => {
+    const collapsed = [node("b:shop", {}, "boundary"), node("e:lone")];
+    const counts = issueCountsByNode(collapsed, model, [
+      { kind: "element", name: "db", severity: "error" },
+      { kind: "element", name: "api", severity: "warning" },
+      { kind: "boundary", name: "core", severity: "error" },
+      { kind: "element", name: "lone", severity: "warning" },
+      { kind: "element", name: "elsewhere", severity: "error" },
+    ]);
+    expect(Object.fromEntries(counts)).toEqual({
+      "b:shop": { errors: 2, warnings: 1 },
+      "e:lone": { errors: 0, warnings: 1 },
+    });
+    const open = [
+      node("b:shop", { expanded: true }, "boundary"),
+      node("e:api"),
+      node("b:core", {}, "boundary"),
+    ];
+    expect(
+      Object.fromEntries(
+        issueCountsByNode(open, model, [
+          { kind: "element", name: "db", severity: "error" },
+          { kind: "element", name: "api", severity: "error" },
+        ]),
+      ),
+    ).toEqual({
+      "b:core": { errors: 1, warnings: 0 },
+      "e:api": { errors: 1, warnings: 0 },
+    });
+  });
+
+  it("rings errors solid and warnings dashed, with a count badge", () => {
+    const s = {
+      ...base,
+      cycleMembers: new Set(["a"]),
+      issueCounts: new Map([
+        ["e:a", { errors: 2, warnings: 1 }],
+        ["e:b", { errors: 0, warnings: 1 }],
+      ]),
+    };
+    const out = decorateNodes(nodes, edges, s);
+    expect(deco(out, "e:a")).toMatchObject({
+      ring: "err",
+      ringDashed: false,
+      badge: { tone: "err", text: "3", title: "2 errors, 1 warning" },
+    });
+    expect(deco(out, "e:b")).toMatchObject({
+      ring: "warn",
+      ringDashed: true,
+      badge: { tone: "warn", text: "1", title: "1 warning" },
+    });
+    // A diff ring wins over issues.
+    const withDiff = decorateNodes(nodes, edges, {
+      ...s,
+      elementDiff: new Map<string, ChangeAction>([["a", "added"]]),
+    });
+    expect(deco(withDiff, "e:a").ring).toBe("add");
+  });
+
+  it("ghosts removed items without a hue", () => {
+    const s = {
+      ...base,
+      elementDiff: new Map<string, ChangeAction>([["c", "removed"]]),
+      relationDiff: new Map<string, ChangeAction>([["b->c", "removed"]]),
+    };
+    const out = decorateNodes(nodes, edges, s);
+    expect(deco(out, "e:c")).toMatchObject({
+      removed: true,
+      ring: null,
+      badge: { tone: "neutral", icon: "minus" },
+    });
+    const toned = decorateEdges(edges, s);
+    expect(toned[1].data?.tone).toBe("removed");
+    expect(legendRows(out, toned).map((r) => r.key)).toEqual(
+      expect.arrayContaining(["removed", "rel-removed"]),
+    );
   });
 });

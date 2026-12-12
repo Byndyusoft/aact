@@ -6,6 +6,7 @@ import type { AnalysisReport, DiffData, Model } from "aact";
 import { H3, defineWebSocketHandler, toNodeHandler } from "h3";
 import { listen, type CrossWSOptions, type Listener } from "listhen";
 
+import type { ViewCheck } from "./check.js";
 import type { ModelLoadResult } from "./load-model.js";
 
 /**
@@ -61,6 +62,9 @@ export interface ModelEnvelope {
      *  hidden. Keeping it on the envelope avoids a second round-trip
      *  to compute it from the SPA's worker. */
     readonly analysis: AnalysisReport;
+    /** Violations of the rules enabled in the config, as `aact check`
+     *  would report them. Drives the Issues layer. */
+    readonly check: ViewCheck;
     /** Diff result against the baseline loaded at boot. Present
      *  only when `aact view --diff <baseline>` is in effect. The
      *  SPA colors current graph nodes/relations and keeps removed
@@ -85,6 +89,14 @@ export interface ViewError {
   readonly configPath: string | null;
   readonly durationMs: number;
   readonly at: string;
+  /** Where the parser stopped, when it says so. */
+  readonly location?: ErrorLocation;
+}
+
+export interface ErrorLocation {
+  readonly file: string;
+  readonly line: number;
+  readonly column: number;
 }
 
 export type ServerMessage =

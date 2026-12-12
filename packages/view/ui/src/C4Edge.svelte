@@ -118,6 +118,15 @@
     --edge: var(--add);
     --edge-text: var(--add);
   }
+  :global(.c4-edge.tone-removed),
+  :global(.c4-edge-label.tone-removed) {
+    --edge: var(--dim);
+    --edge-text: var(--muted);
+    opacity: 0.45;
+  }
+  :global(.c4-edge-label.tone-removed .chip) {
+    text-decoration: line-through;
+  }
   :global(.c4-edge.tone-mod),
   :global(.c4-edge-label.tone-mod) {
     --edge: var(--mod);

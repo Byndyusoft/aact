@@ -682,6 +682,7 @@ const flattenElkResult = (
   model: Model,
   expanded: ReadonlySet<string>,
   parentId: string | undefined,
+  canExpand = true,
 ): Node[] => {
   const out: Node[] = [];
   for (const r of results) {
@@ -696,7 +697,7 @@ const flattenElkResult = (
         id: r.id,
         type: "boundary",
         position,
-        data: boundaryNodeData(b, { expanded: isExpanded, canExpand: true }),
+        data: boundaryNodeData(b, { expanded: isExpanded, canExpand }),
         ...fixedSize(r.width ?? NODE_WIDTH, r.height ?? NODE_HEIGHT),
       };
       if (parentId) {
@@ -705,7 +706,9 @@ const flattenElkResult = (
       }
       out.push(node);
       if (isExpanded && r.children?.length) {
-        out.push(...flattenElkResult(r.children, model, expanded, r.id));
+        out.push(
+          ...flattenElkResult(r.children, model, expanded, r.id, canExpand),
+        );
       }
       continue;
     }
@@ -802,6 +805,136 @@ const layoutNestedIn = async (
     model,
     expanded,
     undefined,
+  );
+  return { nodes, edges: toFlowEdges(relations, collectEdgeResults(result)) };
+};
+
+/** ----------------------------------------------------------------
+ *  Drill into a boundary — the C4 container / component view.
+ *  ---------------------------------------------------------------- */
+
+/** The boundary chain from `name` up to the root, innermost first. */
+export const ancestorsOf = (model: Model, name: string): string[] => {
+  const parentMap = buildParentMap(model);
+  const chain: string[] = [];
+  for (let n: string | undefined = name; n !== undefined; ) {
+    if (model.boundaries[n]) chain.push(n);
+    n = parentMap.get(n);
+  }
+  return chain;
+};
+
+/**
+ * What a drilled-in view shows: the scope as a frame around its own
+ * children, plus every node outside it that one of those children
+ * talks to. An outside element is represented by its ancestor that
+ * sits next to one of the scope's ancestors — a container view of
+ * Orders shows the Payment *system*, a component view of Orders API
+ * shows its sibling Orders DB container. Only relationships with one
+ * end inside the scope are drawn.
+ */
+export const drillScope = (
+  model: Model,
+  scopeName: string,
+): {
+  readonly neighbourBoundaries: readonly Boundary[];
+  readonly neighbourElements: readonly Element[];
+  readonly relations: readonly ScopeRelation[];
+} => {
+  const parentMap = buildParentMap(model);
+  const scopeChain = new Set(ancestorsOf(model, scopeName));
+  const inside = (name: string): boolean => {
+    for (let n: string | undefined = name; n !== undefined; ) {
+      if (n === scopeName) return true;
+      n = parentMap.get(n);
+    }
+    return false;
+  };
+  const expanded = new Set([scopeName]);
+  const ownerOf = (name: string): Owner | undefined => {
+    if (!model.elements[name]) return undefined;
+    if (inside(name)) return visibleEndpoint(name, expanded, parentMap);
+    let current = name;
+    let kind: Owner["kind"] = "element";
+    for (;;) {
+      const parent = parentMap.get(current);
+      if (parent === undefined || scopeChain.has(parent)) {
+        return { kind, name: current };
+      }
+      current = parent;
+      kind = "boundary";
+    }
+  };
+  const isInside = (kind: Owner["kind"], name: string): boolean =>
+    kind === "element" ? inside(name) : name !== scopeName && inside(name);
+  const relations = resolveRelations(model, ownerOf).filter(
+    (r) => isInside(r.fromKind, r.from) || isInside(r.toKind, r.to),
+  );
+  const boundaryNames = new Set<string>();
+  const elementNames = new Set<string>();
+  for (const r of relations) {
+    for (const [kind, name] of [
+      [r.fromKind, r.from],
+      [r.toKind, r.to],
+    ] as const) {
+      if (isInside(kind, name)) continue;
+      (kind === "boundary" ? boundaryNames : elementNames).add(name);
+    }
+  }
+  return {
+    neighbourBoundaries: [...boundaryNames]
+      .map((n) => model.boundaries[n])
+      .filter((b): b is Boundary => Boolean(b)),
+    neighbourElements: [...elementNames]
+      .map((n) => model.elements[n])
+      .filter((e): e is Element => Boolean(e)),
+    relations,
+  };
+};
+
+/** Drill mode: the landscape at the top, a framed scope below it. */
+export const layoutDrill = async (
+  model: Model,
+  scopeName: string | null,
+  aspect?: number,
+): Promise<LayoutResult> => {
+  const scope = scopeName ? model.boundaries[scopeName] : undefined;
+  if (!scope) {
+    return layoutScope(sliceModel(model, [{ kind: "landscape" }]), aspect);
+  }
+  if (aspect === undefined) return layoutDrillIn(model, scope, "RIGHT");
+  const candidates = await Promise.all([
+    layoutDrillIn(model, scope, "RIGHT"),
+    layoutDrillIn(model, scope, "DOWN"),
+  ]);
+  return pickByAspect(candidates, aspect);
+};
+
+const layoutDrillIn = async (
+  model: Model,
+  scope: Boundary,
+  direction: "RIGHT" | "DOWN",
+): Promise<LayoutResult> => {
+  const { neighbourBoundaries, neighbourElements, relations } = drillScope(
+    model,
+    scope.name,
+  );
+  const expanded = new Set([scope.name]);
+  const tree = buildNestedTree(
+    model,
+    expanded,
+    [scope, ...neighbourBoundaries],
+    neighbourElements,
+    toElkEdges(relations),
+  );
+  tree.layoutOptions["elk.direction"] = direction;
+  const result = await runElkLayout<ElkResultNode>(tree);
+  const nodes = flattenElkResult(
+    result.children ?? [],
+    model,
+    expanded,
+    undefined,
+    false,
   );
   return { nodes, edges: toFlowEdges(relations, collectEdgeResults(result)) };
 };

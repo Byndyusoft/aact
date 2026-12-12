@@ -1,12 +1,15 @@
 import { roundedPath } from "../../packages/view/ui/src/geometry";
 import type { EdgeData } from "../../packages/view/ui/src/layout";
 import {
+  ancestorsOf,
   childCountLabel,
+  drillScope,
   edgeLines,
   elementIdentity,
   elementShape,
   elementTypeLine,
   labelSize,
+  layoutDrill,
   layoutFlat,
   layoutNested,
   layoutScope,
@@ -282,6 +285,57 @@ describe("aact view layout — relation cascade", () => {
     expect(
       pickByAspect([a, { nodes: [n(50, 50)], edges: [] }], 1).nodes[0].width,
     ).toBe(50);
+  });
+});
+
+describe("aact view layout — drilling into a boundary", () => {
+  it("walks a boundary's ancestors innermost first", () => {
+    const nested = {
+      ...model,
+      boundaries: {
+        ...model.boundaries,
+        orders: { ...model.boundaries.orders, boundaryNames: ["core"] },
+        core: boundary("core", []),
+      },
+    } as Model;
+    expect(ancestorsOf(nested, "core")).toEqual(["core", "orders"]);
+    expect(ancestorsOf(nested, "orders_api")).toEqual(["orders"]);
+    expect(ancestorsOf(nested, "customer")).toEqual([]);
+  });
+
+  it("shows the neighbours one relationship away, outside the frame", () => {
+    const scope = drillScope(model, "orders");
+    expect(scope.neighbourElements.map((e) => e.name)).toEqual(["customer"]);
+    expect(scope.neighbourBoundaries.map((b) => b.name)).toEqual(["inventory"]);
+    // payment has no relationship with Orders: not drawn.
+    const pairs = scope.relations.map((r) => `${r.from}->${r.to}`).sort();
+    expect(pairs).toEqual(
+      [
+        "customer->orders_api",
+        "inventory->orders_db",
+        "orders_api->inventory",
+        "orders_api->orders_db",
+      ].sort(),
+    );
+  });
+
+  it("frames the scope and keeps its children collapsed", async () => {
+    const result = await layoutDrill(model, "orders", 1.6);
+    const frame = result.nodes.find((n) => n.id === "b:orders")!;
+    expect(frame.data).toMatchObject({ expanded: true, canExpand: false });
+    expect(result.nodes.find((n) => n.id === "e:orders_db")!.parentId).toBe(
+      "b:orders",
+    );
+    const neighbour = result.nodes.find((n) => n.id === "b:inventory")!;
+    expect(neighbour.parentId).toBeUndefined();
+    expect(neighbour.data).toMatchObject({ expanded: false, canExpand: false });
+    expect(result.nodes.some((n) => n.id === "e:payment")).toBe(false);
+    // Without a scope (or with an unknown one) it is the landscape.
+    const top = await layoutDrill(model, null);
+    expect(top.nodes.map((n) => n.id).sort()).toEqual(
+      ["b:inventory", "b:orders", "e:customer", "e:payment"].sort(),
+    );
+    expect((await layoutDrill(model, "missing")).nodes).toHaveLength(4);
   });
 });
 

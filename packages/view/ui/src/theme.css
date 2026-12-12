@@ -138,6 +138,13 @@ button {
   --ink: var(--external-text);
   --fill: color-mix(in srgb, var(--external-stroke) var(--external-tint), var(--panel));
 }
+/* Removed in the Changes layer: the one place opacity is allowed. */
+.c4-removed {
+  opacity: 0.45;
+}
+.c4-removed .name {
+  text-decoration: line-through;
+}
 /* Out of focus: same shape, quiet colour (never opacity). */
 .c4-dim {
   --stroke: var(--strong);
@@ -146,6 +153,9 @@ button {
 }
 .ring-err {
   --ring: var(--err);
+}
+.ring-warn {
+  --ring: var(--warn);
 }
 .ring-add {
   --ring: var(--add);

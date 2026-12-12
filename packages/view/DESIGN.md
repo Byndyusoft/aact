@@ -67,7 +67,8 @@ edges/rings/UI graphics ≥ 3:1 (WCAG 1.4.3 / 1.4.11).
 ## Layout and chrome
 
 - Top bar, 48px: logo, workspace, live status | Drill / Expand / Flat (the
-  only segmented control) | layer, view settings, theme, help — icons.
+  only segmented control) | find, layer, view settings, export, theme,
+  help — icons.
 - Inspector docked right, 320px; opens on selection or with a layer;
   closes with Esc. Below 900px it becomes a bottom sheet.
 - Canvas overlays: breadcrumb top-left (no card), zoom bottom-right, title
@@ -94,14 +95,26 @@ inlined in [`ui/src/icons.ts`](./ui/src/icons.ts), `currentColor`, stroke
 - Changes layer (`view --diff`): added = green ring + plus badge, modified
   = violet ring + tilde, renamed/moved = dashed violet ring. Changed
   relationships take the same hue.
-- Analysis layer: cycle members get a red ring + cycle badge, edges between
-  them turn red. One overlay owns the ring at a time.
+- Issues layer: rule violations (the rules `aact check` runs with this
+  config) ring the node red with a count badge; loader warnings ring it
+  amber, dashed. Issues inside a collapsed boundary add up on it. Cycle
+  members get a cycle badge and the edges between them turn red. With no
+  rule enabled the panel says so and how to turn rules on.
+- Changes layer, removed items: drawn where they were, at 0.45 opacity,
+  struck through, minus badge — no hue. One overlay owns the ring at a
+  time: changes, then issues.
 - Edge priority, high to low: selected → diff → cycle → incident to hover
   or selection → focus quiet → cross-boundary filter quiet → normal.
 - Edge labels sit on a canvas-coloured chip at ELK's label position; the
   chip is a button that selects the edge.
-- Reload error: banner with what failed, file, message and a hint; the
-  last good model stays on screen, greyed.
+- Reload error: banner with what failed, a `file:line:col` link to where
+  the parser stopped, the message and a hint; the last good model stays
+  on screen, greyed.
+- Find (⌘K or /): elements and boundaries by label or id; picking one
+  opens the boundaries it needs, selects it and zooms to it.
+- Export: SVG built from the laid-out nodes and edges (vector, real
+  text, no rendering library) and PNG rendered from it at 2×. It draws
+  the current view and layer without selection or hover.
 
 ## Copy
 
@@ -119,7 +132,10 @@ dot grid · pure-black dark theme · untouched xyflow controls.
 ## The three view modes
 
 - **Drill** — one level at a time; opening a boundary replaces the canvas.
-  Closest to Structurizr's Container → Component workflow.
+  Inside a boundary the view is a C4 container (or component) diagram:
+  the boundary as a frame around its children, plus every person and
+  system outside it that one of them talks to, represented at the level
+  next to the frame. Relationships between two outsiders are left out.
 - **Expand** — boundaries open inline, siblings stay visible. For tracing a
   dependency across boundaries without losing context.
 - **Flat** — everything expanded. For an overview.

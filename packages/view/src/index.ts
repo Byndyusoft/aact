@@ -3,8 +3,15 @@ import { randomBytes } from "node:crypto";
 import type { AactConfig, DiffData, Model } from "aact";
 import { analyzeArchitecture, computeDiff, loadBaseline } from "aact";
 
+import { runChecks } from "./check.js";
+import { errorLocation } from "./errors.js";
 import { loadModelFromConfig } from "./load-model.js";
-import type { ModelEnvelope, ServerHandle, ViewError } from "./server.js";
+import type {
+  ErrorLocation,
+  ModelEnvelope,
+  ServerHandle,
+  ViewError,
+} from "./server.js";
 import { startServer } from "./server.js";
 import { startWatcher } from "./watcher.js";
 
@@ -102,6 +109,9 @@ const buildEnvelope = async (
     model,
     options.config.analyze,
   );
+  // Rule violations for the Issues layer — same rules and options as
+  // `aact check`.
+  const check = runChecks(model, options.config);
   // Compute diff against the cached baseline when diff mode is on.
   // Reuses the same `computeDiff` the CLI runs — no second pipeline.
   let diff: { baselineModel: Model; data: DiffData } | undefined;
@@ -127,6 +137,7 @@ const buildEnvelope = async (
       model,
       issues: [...issues],
       analysis,
+      check,
       ...(diff ? { diff } : {}),
     },
     diagnostics: [],
@@ -149,7 +160,12 @@ const buildReloadError = (
   configPath: options.configPath,
   durationMs: Math.round(performance.now() - startedAt),
   at: new Date().toISOString(),
+  ...withLocation(errorLocation(error, sourceOf(options.config))),
 });
+
+const withLocation = (
+  location: ErrorLocation | undefined,
+): { location?: ErrorLocation } => (location ? { location } : {});
 
 /**
  * Lifecycle entry point invoked by the core `aact view` subcommand

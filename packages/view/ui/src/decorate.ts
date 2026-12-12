@@ -13,10 +13,10 @@ import type { BoundaryKind, ChangeAction, Model } from "./types.ts";
  * never opacity — text stays readable (see DESIGN.md).
  */
 
-export type RingTone = "err" | "add" | "mod" | "accent";
+export type RingTone = "err" | "warn" | "add" | "mod" | "accent";
 
 export interface NodeBadge {
-  readonly tone: "err" | "add" | "mod";
+  readonly tone: "err" | "warn" | "add" | "mod" | "neutral";
   readonly icon?: IconName;
   readonly text?: string;
   readonly title: string;
@@ -27,6 +27,8 @@ export interface NodeDecoration {
   selected?: boolean;
   ring?: RingTone | null;
   ringDashed?: boolean;
+  /** In the baseline, gone from the current model (Changes layer). */
+  removed?: boolean;
   badge?: NodeBadge | null;
 }
 
@@ -38,7 +40,8 @@ export type EdgeTone =
   | "accent"
   | "err"
   | "add"
-  | "mod";
+  | "mod"
+  | "removed";
 
 export type EdgeFilter = "all" | "cross-boundary";
 
@@ -50,13 +53,81 @@ export interface DecorationState {
   /** Quieten everything outside the selection's 1-hop neighbourhood. */
   readonly focus: boolean;
   readonly edgeFilter: EdgeFilter;
-  /** Element names in the smallest cycle (Analysis layer on). */
+  /** Element names in the smallest cycle (Issues layer on). */
   readonly cycleMembers: ReadonlySet<string>;
+  /** Issue counts per visible node id (Issues layer on) — see
+   *  `issueCountsByNode`. */
+  readonly issueCounts: ReadonlyMap<string, IssueCount>;
   readonly elementDiff: ReadonlyMap<string, ChangeAction>;
   readonly boundaryDiff: ReadonlyMap<string, ChangeAction>;
   /** `from->to` element-name pairs. */
   readonly relationDiff: ReadonlyMap<string, ChangeAction>;
 }
+
+export interface IssueCount {
+  readonly errors: number;
+  readonly warnings: number;
+}
+
+export interface IssueTarget {
+  readonly kind: "element" | "boundary";
+  readonly name: string;
+  readonly severity: "error" | "warning";
+}
+
+/**
+ * Pin each issue to the deepest node on the canvas that contains its
+ * target: the node itself, or the collapsed boundary it hides in.
+ * Issues whose target is not on the canvas at all are dropped — the
+ * Issues list still shows them.
+ */
+export const issueCountsByNode = (
+  nodes: readonly Pick<Node, "id">[],
+  model: Model,
+  targets: readonly IssueTarget[],
+): Map<string, IssueCount> => {
+  const onCanvas = new Set(nodes.map((n) => n.id));
+  const parent = new Map<string, string>();
+  for (const b of Object.values(model.boundaries)) {
+    for (const c of b.boundaryNames) parent.set(c, b.name);
+    for (const e of b.elementNames) parent.set(e, b.name);
+  }
+  const out = new Map<string, IssueCount>();
+  for (const t of targets) {
+    let id: string | null = null;
+    let name: string | undefined = t.name;
+    let prefix = t.kind === "element" ? "e:" : "b:";
+    while (name !== undefined) {
+      if (onCanvas.has(prefix + name)) {
+        id = prefix + name;
+        break;
+      }
+      name = parent.get(name);
+      prefix = "b:";
+    }
+    if (!id) continue;
+    const prev = out.get(id) ?? { errors: 0, warnings: 0 };
+    out.set(id, {
+      errors: prev.errors + (t.severity === "error" ? 1 : 0),
+      warnings: prev.warnings + (t.severity === "warning" ? 1 : 0),
+    });
+  }
+  return out;
+};
+
+const issueBadge = (c: IssueCount): NodeBadge => {
+  const total = c.errors + c.warnings;
+  const parts: string[] = [];
+  if (c.errors)
+    parts.push(`${c.errors} ${c.errors === 1 ? "error" : "errors"}`);
+  if (c.warnings)
+    parts.push(`${c.warnings} ${c.warnings === 1 ? "warning" : "warnings"}`);
+  return {
+    tone: c.errors ? "err" : "warn",
+    text: String(total),
+    title: parts.join(", "),
+  };
+};
 
 export const relationKey = (from: string, to: string): string =>
   `${from}->${to}`;
@@ -64,7 +135,7 @@ export const relationKey = (from: string, to: string): string =>
 const DIFF_RING: Readonly<
   Record<
     ChangeAction,
-    { ring: RingTone; dashed: boolean; badge: NodeBadge | null }
+    { ring: RingTone | null; dashed: boolean; badge: NodeBadge | null }
   >
 > = {
   added: {
@@ -87,7 +158,12 @@ const DIFF_RING: Readonly<
     dashed: true,
     badge: { tone: "mod", icon: "tilde", title: "Moved" },
   },
-  removed: { ring: "err", dashed: true, badge: null },
+  // Removed has no hue: ghosted, struck through, a minus badge.
+  removed: {
+    ring: null,
+    dashed: false,
+    badge: { tone: "neutral", icon: "minus", title: "Removed" },
+  },
 };
 
 /** Ids of the node plus every node one relationship away. */
@@ -128,8 +204,13 @@ export const decorateNodes = (
       deco.ring = d.ring;
       deco.ringDashed = d.dashed;
       deco.badge = d.badge;
+      if (diff === "removed") deco.removed = true;
+    } else if (s.issueCounts.has(n.id)) {
+      const c = s.issueCounts.get(n.id)!;
+      deco.ring = c.errors ? "err" : "warn";
+      deco.ringDashed = !c.errors;
+      deco.badge = issueBadge(c);
     } else if (n.id.startsWith("e:") && s.cycleMembers.has(n.id.slice(2))) {
-      deco.ring = "err";
       deco.badge = {
         tone: "err",
         icon: "cycle",
@@ -155,6 +236,7 @@ export const edgeTone = (e: Edge, s: DecorationState): EdgeTone => {
     ? s.relationDiff.get(relationKey(ends[0], ends[1]))
     : undefined;
   if (diff === "added") return "add";
+  if (diff === "removed") return "removed";
   if (diff === "modified" || diff === "renamed" || diff === "moved")
     return "mod";
   if (ends && s.cycleMembers.has(ends[0]) && s.cycleMembers.has(ends[1]))
@@ -239,6 +321,9 @@ export type LegendKey =
   | "ring-add"
   | "ring-mod"
   | "ring-err"
+  | "ring-warn"
+  | "removed"
+  | "rel-removed"
   | "rel-add"
   | "rel-mod"
   | "rel-err";
@@ -275,10 +360,16 @@ export const legendRows = (
       seen.add("queue");
     else if (d.identity) seen.add(d.identity);
     if (d.ring && d.ring !== "accent") seen.add(`ring-${d.ring}`);
+    if ((n.data as NodeDecoration).removed) seen.add("removed");
   }
   for (const e of edges) {
     const tone = (e.data as { tone?: EdgeTone } | undefined)?.tone;
-    if (tone === "add" || tone === "mod" || tone === "err")
+    if (
+      tone === "add" ||
+      tone === "mod" ||
+      tone === "err" ||
+      tone === "removed"
+    )
       seen.add(`rel-${tone}`);
   }
   const rows: LegendRow[] = [];
@@ -295,9 +386,12 @@ export const legendRows = (
   if (edges.length) rows.push({ key: "rel", label: "Relationship" });
   add("ring-add", "Added");
   add("ring-mod", "Modified");
+  add("removed", "Removed");
   add("rel-add", "Added relationship");
   add("rel-mod", "Modified relationship");
-  add("ring-err", "In a dependency cycle");
-  add("rel-err", "Relationship in a cycle");
+  add("rel-removed", "Removed relationship");
+  add("ring-err", "Rule violation");
+  add("ring-warn", "Model warning");
+  add("rel-err", "Dependency cycle");
   return rows;
 };

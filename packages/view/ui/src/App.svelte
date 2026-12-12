@@ -13,6 +13,7 @@
   import {
     decorateEdges,
     decorateNodes,
+    issueCountsByNode,
     legendRows,
     relationKey,
     viewCounts,
@@ -24,10 +25,10 @@
     boundaryTypeLine,
     childCountLabel,
     elementTypeLine,
+    ancestorsOf,
+    layoutDrill,
     layoutFlat,
     layoutNested,
-    layoutScope,
-    sliceModel,
     type EdgeData,
     type RelationRef,
   } from "./layout.ts";
@@ -39,17 +40,31 @@
     DiffChange,
     Element,
     Boundary,
-    ModelIssue,
+    Model,
     ModelEnvelope,
     ServerMessage,
     SourceLocation,
     ViewError,
   } from "./types.ts";
+  import { unionModel } from "./union.ts";
+  import CanvasBridge from "./CanvasBridge.svelte";
+  import Search from "./Search.svelte";
+  import type { SearchHit } from "./search.ts";
+  import { exportSvg, type ExportPalette } from "./exportSvg.ts";
   import { VIEW_ACTIONS, type ViewActions } from "./actions.ts";
 
   type EdgeStyle = "routed" | "curved";
+  interface IssueItem {
+    readonly severity: "error" | "warning";
+    readonly text: string;
+    /** Rule id or loader issue kind. */
+    readonly code: string;
+    readonly target?: { readonly kind: "element" | "boundary"; readonly name: string };
+    readonly location?: SourceLocation;
+    readonly related?: readonly { readonly sourceLocation: SourceLocation; readonly message?: string }[];
+  }
   type ThemePref = "system" | "light" | "dark";
-  type Popover = "view" | "help" | null;
+  type Popover = "view" | "help" | "export" | null;
 
   // Personal preferences with no model coupling survive reloads.
   const store = {
@@ -86,6 +101,13 @@
     | null
   >(null);
   let focus = $state(false);
+  let searchOpen = $state(false);
+  /** Node to bring into view once it is on the canvas. */
+  let pendingFocus: string | null = null;
+  let focusTarget = $state<{ id: string; seq: number } | null>(null);
+  const requestFocus = (id: string): void => {
+    focusTarget = { id, seq: (focusTarget?.seq ?? 0) + 1 };
+  };
   let hoveredNodeId = $state<string | null>(null);
   let nodes = $state<Node[]>([]);
   let edges = $state<Edge[]>([]);
@@ -127,6 +149,10 @@
   };
 
   // ---------------------------------------------------------------- data
+  const scopeName = (crumbs: readonly BreadcrumbEntry[]): string | null => {
+    const top = crumbs[crumbs.length - 1];
+    return top?.kind === "boundary" ? top.name : null;
+  };
   const clientError = (error: unknown): ViewError => ({
     message: error instanceof Error ? error.message : String(error),
     source: envelope?.meta.source ?? null,
@@ -135,10 +161,19 @@
     at: new Date().toISOString(),
   });
 
+  /** With the Changes layer on, removed items are drawn too. */
+  const displayModel = $derived.by<Model | null>(() => {
+    if (!envelope) return null;
+    const diff = envelope.data.diff;
+    return diff && layerOn
+      ? unionModel(envelope.data.model, diff.baselineModel, diff.data.changes)
+      : envelope.data.model;
+  });
+
   // Re-layout whenever model, mode, breadcrumb, or expanded set changes.
   $effect(() => {
-    if (!envelope) return;
-    const model = envelope.data.model;
+    const model = displayModel;
+    if (!model) return;
     // Read once per layout: resizing the window shouldn't re-run ELK.
     const canvasAspect = untrack(() =>
       Math.max(viewportWidth - (wide ? 384 : 64), 320) /
@@ -148,13 +183,17 @@
     const run = async (): Promise<void> => {
       const result =
         mode === "drill"
-          ? await layoutScope(sliceModel(model, breadcrumb), canvasAspect)
+          ? await layoutDrill(model, scopeName(breadcrumb), canvasAspect)
           : mode === "expand"
             ? await layoutNested(model, expanded, canvasAspect)
             : await layoutFlat(model, canvasAspect);
       if (cancelled) return;
       nodes = result.nodes;
       edges = result.edges;
+      if (pendingFocus && result.nodes.some((n) => n.id === pendingFocus)) {
+        requestFocus(pendingFocus);
+        pendingFocus = null;
+      }
       layoutError = null;
       if (!loadError && status === "error") status = "live";
     };
@@ -260,9 +299,15 @@
     selectBoundary: (name) => {
       selected = { kind: "boundary", name };
     },
-    enterBoundary: (name, label) => {
-      if (mode !== "drill") return;
-      breadcrumb = [...breadcrumb, { kind: "boundary", name, label }];
+    enterBoundary: (name) => {
+      if (mode !== "drill" || !model) return;
+      if (scopeName(breadcrumb) === name) return;
+      // A neighbour may sit anywhere in the tree: rebuild the whole path.
+      const path = ancestorsOf(model, name).reverse();
+      breadcrumb = [
+        { kind: "landscape" },
+        ...path.map((n) => ({ kind: "boundary" as const, name: n, label: model?.boundaries[n]?.label ?? n })),
+      ];
       clearSelection();
     },
     toggleBoundary: (name) => {
@@ -349,6 +394,11 @@
     return ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
   };
   const onGlobalKeyDown = (event: KeyboardEvent): void => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      searchOpen = !searchOpen;
+      return;
+    }
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (isEditableTarget(event)) return;
     const handled = ((): boolean => {
@@ -369,6 +419,9 @@
         case "?":
           togglePopover("help");
           return true;
+        case "/":
+          searchOpen = true;
+          return true;
         case "Backspace":
           if (mode !== "drill" || breadcrumb.length < 2) return false;
           upOneLevel();
@@ -386,8 +439,126 @@
     if (handled) event.preventDefault();
   };
 
+  /** Search pick: bring the hit onto the canvas, select it, zoom to it. */
+  const pickSearchHit = (hit: SearchHit): void => {
+    searchOpen = false;
+    if (!model) return;
+    const id = (hit.kind === "element" ? "e:" : "b:") + hit.name;
+    // Boundaries that must be open for the hit to be drawn.
+    const parentName = parentOf.get(hit.name)?.name ?? null;
+    const chain = parentName ? ancestorsOf(model, parentName) : [];
+    let relayout = false;
+    if (mode === "drill") {
+      const want = [...chain].reverse();
+      const have = breadcrumb.flatMap((c) => (c.kind === "boundary" ? [c.name] : []));
+      if (want.join("/") !== have.join("/")) {
+        breadcrumb = [
+          { kind: "landscape" },
+          ...want.map((n) => ({ kind: "boundary" as const, name: n, label: model?.boundaries[n]?.label ?? n })),
+        ];
+        relayout = true;
+      }
+    } else if (mode === "expand" && chain.some((n) => !expanded.has(n))) {
+      expanded = new Set([...expanded, ...chain]);
+      relayout = true;
+    }
+    selected = { kind: hit.kind, name: hit.name };
+    if (relayout || !nodes.some((n) => n.id === id)) pendingFocus = id;
+    else requestFocus(id);
+  };
+
+  /** A CSS colour expression → `#rrggbb`, resolved against the theme. */
+  const resolveColour = (expr: string, className = ""): string => {
+    const el = document.createElement("span");
+    el.className = className;
+    el.style.color = expr;
+    document.body.append(el);
+    const computed = getComputedStyle(el).color;
+    el.remove();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return computed;
+    ctx.fillStyle = computed;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r = 0, g = 0, b = 0] = ctx.getImageData(0, 0, 1, 1).data;
+    return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+  };
+
+  const exportPalette = (): ExportPalette => {
+    const v = (name: string): string => resolveColour(`var(--${name})`);
+    const shape = (identity: string) => ({
+      stroke: resolveColour("var(--stroke)", `c4-${identity}`),
+      ink: resolveColour("var(--ink)", `c4-${identity}`),
+      fill: resolveColour("var(--fill)", `c4-${identity}`),
+    });
+    const [dim, strong, muted, text2, accent, err, warn, add, mod] = [
+      "dim", "strong", "muted", "text2", "accent", "err", "warn", "add", "mod",
+    ].map(v) as [string, string, string, string, string, string, string, string, string];
+    return {
+      canvas: v("canvas"),
+      text2,
+      muted,
+      boundary: v("boundary-stroke"),
+      identity: {
+        person: shape("person"),
+        system: shape("system"),
+        container: shape("container"),
+        component: shape("component"),
+        external: shape("external"),
+      },
+      edge: { faint: strong, normal: dim, strong: text2, accent, err, add, mod, removed: dim },
+      edgeText: { faint: muted, normal: muted, strong: text2, accent, err, add, mod, removed: muted },
+      ring: { err, warn, add, mod, accent },
+    };
+  };
+
+  const fileStem = (): string =>
+    (title || "aact-view").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+  const download = (blob: Blob, name: string): void => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  /** What is on the canvas, minus transient hover/selection state. */
+  const exportDocument = () =>
+    exportSvg(
+      decoratedNodes.map((n) => ({ ...n, data: { ...n.data, selected: false } })),
+      decoratedEdges.map((e) => (e.data?.tone === "accent" || e.data?.tone === "strong" ? { ...e, data: { ...e.data, tone: "normal" } } : e)),
+      exportPalette(),
+      title,
+    );
+
+  const exportImage = async (format: "svg" | "png"): Promise<void> => {
+    popover = null;
+    const { svg, width, height } = exportDocument();
+    if (format === "svg") {
+      download(new Blob([svg], { type: "image/svg+xml" }), `${fileStem()}.svg`);
+      return;
+    }
+    const image = new Image();
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    await image.decode();
+    const scale = 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.scale(scale, scale);
+    ctx.drawImage(image, 0, 0);
+    canvas.toBlob((blob) => {
+      if (blob) download(blob, `${fileStem()}.png`);
+    }, "image/png");
+  };
+
   // ---------------------------------------------------------------- derived
-  const model = $derived(envelope?.data.model ?? null);
+  const model = $derived(displayModel);
   const selectedElement = $derived<Element | null>(
     selected?.kind === "element" && model ? (model.elements[selected.name] ?? null) : null,
   );
@@ -438,10 +609,48 @@
         )
       : [],
   );
-  const issuesFor = (kind: "element" | "boundary", name: string): readonly ModelIssue[] =>
-    (envelope?.data.issues ?? []).filter((i) =>
-      kind === "element" ? i.element === name : i.boundary === name,
-    );
+  /** Rule violations (errors) and loader issues (warnings) in one list. */
+  const allIssues = $derived.by<IssueItem[]>(() => {
+    if (!envelope) return [];
+    const out: IssueItem[] = [];
+    for (const v of envelope.data.check?.violations ?? []) {
+      out.push({
+        severity: "error",
+        text: v.message,
+        code: v.ruleId,
+        target: { kind: v.targetKind, name: v.target },
+        location: v.sourceLocation,
+        related: v.relatedLocations,
+      });
+    }
+    for (const f of envelope.data.check?.failures ?? []) {
+      out.push({ severity: "error", text: `Rule failed: ${f.message}`, code: f.ruleId });
+    }
+    for (const i of envelope.data.issues) {
+      const target = i.element
+        ? { kind: "element" as const, name: i.element }
+        : i.boundary
+          ? { kind: "boundary" as const, name: i.boundary }
+          : undefined;
+      out.push({ severity: "warning", text: issueText(i), code: i.kind, target });
+    }
+    return out;
+  });
+  const plural = (n: number, one: string, many: string): string => `${n}\u00a0${n === 1 ? one : many}`;
+  const issuesFor = (kind: "element" | "boundary", name: string): readonly IssueItem[] =>
+    allIssues.filter((i) => i.target?.kind === kind && i.target.name === name);
+  const errorCount = $derived(allIssues.filter((i) => i.severity === "error").length);
+  const warningCount = $derived(allIssues.length - errorCount);
+  /** Violations grouped by rule, in the order the rules ran. */
+  const issueGroups = $derived.by(() => {
+    const groups = new Map<string, IssueItem[]>();
+    for (const i of allIssues) {
+      if (i.severity !== "error") continue;
+      groups.set(i.code, [...(groups.get(i.code) ?? []), i]);
+    }
+    return [...groups.entries()];
+  });
+  const rulesRun = $derived(envelope?.data.check?.rules.length ?? null);
 
   const analysis = $derived(envelope?.data.analysis ?? null);
   const diffData = $derived(envelope?.data.diff?.data ?? null);
@@ -463,6 +672,15 @@
     return { element, boundary, relation };
   });
 
+  const issueCounts = $derived(
+    layerOn && !diffMode && model
+      ? issueCountsByNode(
+          nodes,
+          model,
+          allIssues.flatMap((i) => (i.target ? [{ ...i.target, severity: i.severity }] : [])),
+        )
+      : new Map(),
+  );
   const decorationState = $derived({
     selectedNodeId,
     selectedEdgeId: selected?.kind === "edge" ? selected.id : null,
@@ -470,6 +688,7 @@
     focus,
     edgeFilter,
     cycleMembers,
+    issueCounts,
     elementDiff: diffMaps.element,
     boundaryDiff: diffMaps.boundary,
     relationDiff: diffMaps.relation,
@@ -487,7 +706,7 @@
   const legend = $derived(legendRows(decoratedNodes, decoratedEdges));
 
   const issueCount = $derived(
-    (envelope?.data.issues.length ?? 0) + (analysis?.cycles.count ?? 0),
+    allIssues.length + (analysis?.cycles.count ?? 0),
   );
   const changeCount = $derived(diffData?.changes.length ?? 0);
   const layerBadge = $derived(diffMode ? changeCount : issueCount);
@@ -617,6 +836,7 @@
   });
 
   const SHORTCUTS: readonly (readonly [string, string])[] = [
+    ["⌘K /", "Find element"],
     ["1 2 3", "Drill, Expand, Flat"],
     ["A", "Toggle the layer panel"],
     ["F", "Fit view"],
@@ -664,14 +884,25 @@
   </ul>
 {/snippet}
 
-{#snippet issueList(issues: readonly ModelIssue[])}
+{#snippet issueList(issues: readonly IssueItem[], showTarget = false)}
   <ul class="rows">
     {#each issues as issue, i (i)}
-      <li class="issue">
+      <li class="issue" class:warning={issue.severity === "warning"}>
         <span class="issue-icon"><Icon name="err" /></span>
         <span>
-          <span class="issue-text">{issueText(issue)}</span>
-          <span class="row-sub mono">{issue.kind}</span>
+          {#if showTarget && issue.target}
+            {@const t = issue.target}
+            <button type="button" class="link-btn row-name" onclick={() => (t.kind === "element" ? selectElement(t.name) : actions.selectBoundary(t.name))}>{t.kind === "element" ? labelOf(t.name) : (model?.boundaries[t.name]?.label ?? t.name)}</button>
+          {/if}
+          <span class="issue-text">{issue.text}</span>
+          <span class="row-sub mono">{issue.code}{#if issue.location}{" · "}{@render sourceLink(issue.location)}{/if}</span>
+          {#if issue.related?.length}
+            <ul class="related">
+              {#each issue.related as r, j (j)}
+                <li class="row-sub">{@render sourceLink(r.sourceLocation)}{#if r.message}{" "}{r.message}{/if}</li>
+              {/each}
+            </ul>
+          {/if}
         </span>
       </li>
     {/each}
@@ -724,7 +955,8 @@
     </div>
 
     <div class="tools">
-      {@render iconButton("layers", diffMode ? "Changes (A)" : "Analysis: issues and cycles (A)", () => setLayer(!layerOn), { active: layerOn, pressed: layerOn, badge: layerBadge })}
+      {@render iconButton("search", "Find element (⌘K)", () => (searchOpen = true), { active: searchOpen })}
+      {@render iconButton("layers", diffMode ? "Changes (A)" : "Issues (A)", () => setLayer(!layerOn), { active: layerOn, pressed: layerOn, badge: layerBadge })}
       <div class="pop-anchor">
         {@render iconButton("sliders", "View options", () => togglePopover("view"), { active: popover === "view", expanded: popover === "view" })}
         {#if popover === "view"}
@@ -741,6 +973,16 @@
                 <label class="pop-row"><input type="radio" name="edge-filter" checked={edgeFilter === key} onchange={() => setEdgeFilter(key as EdgeFilter)} />{text}</label>
               {/each}
             </div>
+          </div>
+        {/if}
+      </div>
+      <div class="pop-anchor">
+        {@render iconButton("download", "Export", () => togglePopover("export"), { active: popover === "export", expanded: popover === "export" })}
+        {#if popover === "export"}
+          <div class="popover" role="menu" aria-label="Export">
+            <div class="pop-title">Export view</div>
+            <button type="button" class="pop-item" role="menuitem" onclick={() => exportImage("svg")}>SVG</button>
+            <button type="button" class="pop-item" role="menuitem" onclick={() => exportImage("png")}>PNG</button>
           </div>
         {/if}
       </div>
@@ -762,6 +1004,10 @@
       </div>
     </div>
   </header>
+
+  {#if searchOpen && model}
+    <Search {model} onpick={pickSearchHit} onclose={() => (searchOpen = false)} />
+  {/if}
 
   <main class:with-inspector={inspectorOpen}>
     <div class="canvas" class:stale={Boolean(loadError)}>
@@ -787,6 +1033,7 @@
           proOptions={{ hideAttribution: true }}
         >
           <ZoomBar {fitKey} padding={fitPadding} />
+          <CanvasBridge target={focusTarget} padding={fitPadding} />
         </SvelteFlow>
       </SvelteFlowProvider>
 
@@ -812,10 +1059,16 @@
       </div>
 
       {#if activeError}
+        {@const at = activeError.location}
         <div class="banner" role="alert">
           <span class="banner-icon"><Icon name="err" /></span>
           <div class="banner-body">
-            <div class="banner-title">{activeErrorTitle}{#if activeError.source}<span class="mono banner-file">{fileName(activeError.source)}</span>{/if}</div>
+            <div class="banner-title">
+              {activeErrorTitle}
+              {#if at}
+                {@render sourceLink({ file: at.file, start: { line: at.line, col: at.column }, end: { line: at.line, col: at.column } })}
+              {:else if activeError.source}<span class="mono banner-file">{fileName(activeError.source)}</span>{/if}
+            </div>
             <p class="banner-msg">{errorMessage(activeError)}</p>
             <div class="banner-hint">{loadError ? "The diagram shows the last model that loaded. Fix the file and save; the view reloads on its own." : "The model loaded but could not be laid out."}</div>
           </div>
@@ -977,13 +1230,19 @@
             </ul>
           {/each}
         {:else if analysis}
-          {@const issues = envelope?.data.issues ?? []}
-          {@render inspectorHead("Layer", "Analysis")}
+          {@const warnings = allIssues.filter((i) => i.severity === "warning")}
+          {@render inspectorHead("Layer", "Issues")}
           <p class="summary">
-            {analysis.elementsCount}&nbsp;elements, {analysis.relationsByStyle.sync + analysis.relationsByStyle.async + analysis.relationsByStyle.unspecified}&nbsp;relationships.
-            {analysis.cycles.count ? `${analysis.cycles.count} dependency ${analysis.cycles.count === 1 ? "cycle" : "cycles"}.` : "No cycles."}
-            {issues.length ? `${issues.length} loader ${issues.length === 1 ? "issue" : "issues"}.` : ""}
+            {plural(errorCount, "error", "errors")}, {plural(warningCount, "warning", "warnings")}.
+            {analysis.cycles.count ? `${plural(analysis.cycles.count, "dependency cycle", "dependency cycles")}.` : "No cycles."}
           </p>
+          {#if rulesRun === 0}
+            <p class="hint">No rules are enabled. Turn rules on in <span class="mono">aact.config.ts</span>; <span class="mono">aact rule list</span> shows them.</p>
+          {/if}
+          {#each issueGroups as [ruleId, items] (ruleId)}
+            <h3><span class="mono">{ruleId}</span> <span class="n">{items.length}</span></h3>
+            {@render issueList(items, true)}
+          {/each}
           {#if analysis.cycles.smallest}
             <h3>Smallest cycle <span class="n">{analysis.cycles.smallest.length}</span></h3>
             <ol class="cycle">
@@ -992,9 +1251,9 @@
               {/each}
             </ol>
           {/if}
-          {#if issues.length}
-            <h3>Loader issues <span class="n">{issues.length}</span></h3>
-            {@render issueList(issues)}
+          {#if warnings.length}
+            <h3>Model warnings <span class="n">{warnings.length}</span></h3>
+            {@render issueList(warnings, true)}
           {/if}
           {#if analysis.fanIn.length}
             <h3>Most depended on</h3>
@@ -1022,7 +1281,7 @@
   <!-- Arrowheads per edge tone; markers don't inherit stroke. -->
   <svg class="defs" aria-hidden="true" width="0" height="0">
     <defs>
-      {#each ["faint", "normal", "strong", "accent", "err", "add", "mod"] as tone (tone)}
+      {#each ["faint", "normal", "strong", "accent", "err", "add", "mod", "removed"] as tone (tone)}
         <marker id="aact-arrow-{tone}" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto">
           <path d="M0 0 L9 4 L0 8 Z" class="arrow arrow-{tone}" />
         </marker>
@@ -1224,6 +1483,24 @@
     font-size: 12px;
     line-height: 16px;
     color: var(--muted);
+  }
+  .pop-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: var(--ctrl-h);
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--r-ctrl);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .pop-item:hover {
+    background: var(--hover);
   }
   .pop-row {
     display: flex;
@@ -1550,6 +1827,21 @@
   }
   .issue .row-sub {
     color: var(--muted);
+  }
+  .issue.warning .issue-icon {
+    color: var(--warn);
+  }
+  .related {
+    list-style: none;
+    margin: 2px 0 0;
+    padding: 0;
+  }
+  .issue .row-name {
+    display: block;
+  }
+  .hint {
+    margin: 8px 0 0;
+    color: var(--text2);
   }
   .change-icon {
     padding-top: 2px;
