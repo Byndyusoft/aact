@@ -65,17 +65,50 @@ describe("commonReuseRule.check", () => {
     expect(commonReuseRule.check(model)).toHaveLength(0);
   });
 
-  it("ignores relations from container outside any boundary (covers !srcBoundary)", () => {
-    // "stray" has no boundary. Its relation should NOT contribute to usage.
+  it("an element outside any boundary is its own consumer", () => {
     const model = makeModel({
       elements: [
         { name: "stray", relations: [{ to: "p_a" }] },
+        { name: "other", relations: [{ to: "p_a" }, { to: "p_b" }] },
         { name: "p_a" },
         { name: "p_b" },
       ],
       boundaries: [{ name: "provider", elementNames: ["p_a", "p_b"] }],
     });
-    // No consumer boundary → no violation possible.
+    const v = commonReuseRule.check(model);
+    expect(v).toHaveLength(1);
+    expect(v[0]).toMatchObject({ target: "stray", targetKind: "element" });
+    expect(v[0].message).toContain("but not p_b");
+  });
+
+  it("top-level elements are judged one by one, not pooled", () => {
+    // stray1 + stray2 together cover p_a and p_b, but each uses half.
+    const model = makeModel({
+      elements: [
+        { name: "stray1", relations: [{ to: "p_a" }] },
+        { name: "stray2", relations: [{ to: "p_b" }] },
+        { name: "p_a" },
+        { name: "p_b" },
+      ],
+      boundaries: [{ name: "provider", elementNames: ["p_a", "p_b"] }],
+    });
+    expect(
+      commonReuseRule
+        .check(model)
+        .map((v) => v.target)
+        .sort(),
+    ).toEqual(["stray1", "stray2"]);
+  });
+
+  it("a top-level element with full coverage passes", () => {
+    const model = makeModel({
+      elements: [
+        { name: "stray", relations: [{ to: "p_a" }, { to: "p_b" }] },
+        { name: "p_a" },
+        { name: "p_b" },
+      ],
+      boundaries: [{ name: "provider", elementNames: ["p_a", "p_b"] }],
+    });
     expect(commonReuseRule.check(model)).toHaveLength(0);
   });
 
