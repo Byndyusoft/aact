@@ -175,8 +175,10 @@ export const assertKnownFlags = async (
     ((await resolveValue(cmd.args)) as
       | Readonly<Record<string, FlagDef>>
       | undefined) ?? {};
-  // Read process-wide rather than per command (output/colors.ts).
-  const known = new Set<string>(["no-color"]);
+  // Accepted by every command whether or not it declares them: the output
+  // mode flags are part of the CLI contract (`run.ts` reads them from the
+  // parsed args), and `--no-color` is read process-wide (output/colors.ts).
+  const known = new Set<string>(["json", "sarif", "no-color"]);
   for (const [name, def] of Object.entries(defs)) {
     if (def.type === "positional") continue;
     for (const n of [name, ...[def.alias ?? []].flat()]) {

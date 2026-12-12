@@ -262,6 +262,7 @@ describe("runCli — unknown flags", () => {
     [["fix", "-o", "out"]],
     [["fix", "-"]],
     [["fix", "--no-color"]],
+    [["fix", "--sarif"]],
     [["fix", "--", "--not-a-flag"]],
   ])("accepts %j", async (args) => {
     await runCli(app, args);
