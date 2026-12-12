@@ -28,6 +28,9 @@ export const editLocation = (e: SourceEdit): SourceLocation =>
  *      at a single offset with zero-width "range". `content` is
  *      written verbatim — rules emit the newline + indentation they
  *      want; the applier does not interpret formatting.
+ *   4. A `remove` whose range is the only thing on its line(s) takes the
+ *      whole line with it — indentation and line break included — so
+ *      deleting a statement doesn't leave a blank line behind.
  *
  * Returns the new content plus structured metadata. The CLI uses
  * `applied` to count successful fixes and `conflicts` to emit
@@ -53,7 +56,25 @@ interface NormalizedEdit {
   readonly content: string;
 }
 
-const normalize = (edit: SourceEdit): NormalizedEdit => {
+/**
+ * `[start, end)` widened to whole lines — leading indentation through the
+ * line break — when nothing but whitespace shares those lines with it.
+ * Otherwise the range as given.
+ */
+const wholeLines = (
+  source: string,
+  start: number,
+  end: number,
+): { readonly start: number; readonly end: number } => {
+  const lineStart = source.lastIndexOf("\n", start - 1) + 1;
+  if (source.slice(lineStart, start).trim() !== "") return { start, end };
+  const newline = source.indexOf("\n", end);
+  const lineEnd = newline === -1 ? source.length : newline + 1;
+  if (source.slice(end, lineEnd).trim() !== "") return { start, end };
+  return { start: lineStart, end: lineEnd };
+};
+
+const normalize = (source: string, edit: SourceEdit): NormalizedEdit => {
   switch (edit.kind) {
     case "replace": {
       return {
@@ -66,8 +87,7 @@ const normalize = (edit: SourceEdit): NormalizedEdit => {
     case "remove": {
       return {
         edit,
-        start: edit.range.start.offset,
-        end: edit.range.end.offset,
+        ...wholeLines(source, edit.range.start.offset, edit.range.end.offset),
         content: "",
       };
     }
@@ -103,7 +123,7 @@ export const applyEdits = (
   source: string,
   edits: readonly SourceEdit[],
 ): ApplyEditsResult => {
-  const normalized = edits.map(normalize);
+  const normalized = edits.map((edit) => normalize(source, edit));
 
   // Conflict detection runs against input order (first edit wins).
   // We track which normalized edits actually get applied so we can
