@@ -256,6 +256,35 @@ const findOpeningBrace = (
   return -1;
 };
 
+/**
+ * Index of the first `{` on the same (logical) line as
+ * `tokens[keywordIdx]`, whatever sits in between — or -1. The
+ * reference parser is line-based, so a block's header never spans
+ * lines once `\`-continuations are joined. Used where the header
+ * carries arbitrary arguments: selector expressions
+ * (`!elements element.type==Container {`, `!element group {`) and
+ * deployment headers.
+ */
+const findOpeningBraceOnLine = (
+  tokens: readonly IToken[],
+  keywordIdx: number,
+): number => {
+  const line = tokens[keywordIdx].startLine;
+  for (let k = keywordIdx + 1; k < tokens.length; k++) {
+    const tk = tokens[k];
+    if (tk.startLine !== line) return -1;
+    if (tokenMatcher(tk, LBrace)) return k;
+  }
+  return -1;
+};
+
+const SELECTOR_KEYWORDS = new Set<TokenType>([
+  BangElementSelector,
+  BangElementsSelector,
+  BangRelationshipSelector,
+  BangRelationshipsSelector,
+]);
+
 const rangeOfTokens = (
   first: IToken,
   last: IToken,
@@ -299,7 +328,9 @@ export const stripOpaqueBlocks = (
       i++;
       continue;
     }
-    const braceIdx = findOpeningBrace(tokens, i);
+    const braceIdx = SELECTOR_KEYWORDS.has(t.tokenType)
+      ? findOpeningBraceOnLine(tokens, i)
+      : findOpeningBrace(tokens, i);
     if (braceIdx < 0) {
       out.push(t);
       i++;
@@ -1005,24 +1036,34 @@ export const stripDeploymentBlocks = (
       i++;
       continue;
     }
-    const braceIdx = findOpeningBrace(tokens, i);
+    const braceIdx = findOpeningBraceOnLine(tokens, i);
+    let j: number;
     if (braceIdx < 0) {
-      out.push(t);
-      i++;
-      continue;
-    }
-    let depth = 1;
-    let j = braceIdx + 1;
-    while (j < tokens.length && depth > 0) {
-      if (tokenMatcher(tokens[j], LBrace)) depth++;
-      else if (tokenMatcher(tokens[j], RBrace)) depth--;
-      if (depth === 0) break;
-      j++;
-    }
-    if (depth !== 0) {
-      out.push(t);
-      i++;
-      continue;
+      // Body-less statement (`de = deploymentEnvironment "Live"`,
+      // `containerInstance api`): the construct ends with its line,
+      // or at a `}` closing the enclosing block on that line.
+      j = i;
+      while (
+        j + 1 < tokens.length &&
+        tokens[j + 1].startLine === t.startLine &&
+        !tokenMatcher(tokens[j + 1], RBrace)
+      ) {
+        j++;
+      }
+    } else {
+      let depth = 1;
+      j = braceIdx + 1;
+      while (j < tokens.length && depth > 0) {
+        if (tokenMatcher(tokens[j], LBrace)) depth++;
+        else if (tokenMatcher(tokens[j], RBrace)) depth--;
+        if (depth === 0) break;
+        j++;
+      }
+      if (depth !== 0) {
+        out.push(t);
+        i++;
+        continue;
+      }
     }
     // If the deployment keyword is on the RHS of an assignment
     // (`live = deploymentEnvironment "X" { ... }`), the `live =`

@@ -17,11 +17,11 @@ describe("Structurizr DSL — string escapes", () => {
     expect(labelOf(String.raw`"C:\temp\x"`)).toBe(String.raw`C:\temp\x`);
   });
 
-  it(String.raw`unescapes \" and \n like the reference`, () => {
+  it("unescapes an escaped quote and newline like the reference", () => {
     expect(labelOf(String.raw`"say \"hi\"\nbye"`)).toBe('say "hi"\nbye');
   });
 
-  it(String.raw`unescapes \\ and \r, which aact's own writer emits`, () => {
+  it("unescapes a doubled backslash and CR, which aact's writer emits", () => {
     expect(labelOf(String.raw`"a\\b\rc"`)).toBe("a\\b\rc");
   });
 });
