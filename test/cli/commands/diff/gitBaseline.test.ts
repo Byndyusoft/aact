@@ -356,7 +356,7 @@ Rel(user, api, "uses")
     write("vendor/big.bin", "x".repeat(1024 * 1024));
     commitAll();
     // A smudge filter that would leave a marker if anything checked the
-    // repository out (the 3.1.1 regression ran checkout-index --all).
+    // repository out (an earlier version ran checkout-index --all).
     const marker = path.join(repo, "smudged");
     git("config", "filter.boom.smudge", `touch '${marker}'; cat`);
     git("config", "filter.boom.required", "true");

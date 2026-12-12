@@ -128,7 +128,7 @@ describe("plantumlSyntax.addTags", () => {
   });
 });
 
-describe("relationDecl — pre-3.1.1 string tags", () => {
+describe("relationDecl — pre-3.2.0 string tags", () => {
   it("writes a plain string tag value as-is in both formats", () => {
     expect(plantumlSyntax.relationDecl("a", "b", { tags: "t1+t2" })).toContain(
       '$tags="t1+t2"',

@@ -98,7 +98,7 @@ export interface RelationDeclOptions {
   readonly technology?: string;
   /**
    * Relation tags; each format joins them with its own separator. A plain
-   * string is still accepted (pre-3.1.1 callers) and written as-is.
+   * string is still accepted (pre-3.2.0 callers) and written as-is.
    */
   readonly tags?: string | readonly string[];
   /**
