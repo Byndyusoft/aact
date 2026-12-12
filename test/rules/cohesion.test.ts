@@ -52,7 +52,7 @@ describe("cohesionRule.check", () => {
       rootBoundaryNames: ["parent"],
     });
     const targets = cohesionRule.check(model).map((v) => v.target);
-    expect(targets.sort()).toEqual(["inner", "parent"]);
+    expect(targets.toSorted()).toEqual(["inner", "parent"]);
   });
 
   it("calls to external systems are coupling at no nesting level", () => {

@@ -68,7 +68,10 @@ Rel(payment_acl, payment_api, "POST", "HTTPS via API Gateway")`,
     // match and miss across relations. Rebuild without those flags.
     const userPattern = options?.gatewayPattern;
     const gatewayPattern = userPattern
-      ? new RegExp(userPattern.source, userPattern.flags.replaceAll(/[gy]/g, ""))
+      ? new RegExp(
+          userPattern.source,
+          userPattern.flags.replaceAll(/[gy]/g, ""),
+        )
       : /gateway/i;
     const violations: Violation[] = [];
 
