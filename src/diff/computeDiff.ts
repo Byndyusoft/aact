@@ -133,13 +133,22 @@ const setDelta = (
   return { added, removed };
 };
 
+/**
+ * Locale-independent ordering (UTF-16 code units) so the same diff
+ * sorts identically on every machine — `localeCompare` depends on the
+ * host ICU locale.
+ */
+const compareCodeUnits = (x: string, y: string): number => {
+  if (x < y) return -1;
+  return x > y ? 1 : 0;
+};
+
 const propertiesEqual = (
   a: Readonly<Record<string, string>> | undefined,
   b: Readonly<Record<string, string>> | undefined,
 ): boolean => {
-  const compare = (x: string, y: string): number => x.localeCompare(y);
-  const aKeys = Object.keys(a ?? {}).sort(compare);
-  const bKeys = Object.keys(b ?? {}).sort(compare);
+  const aKeys = Object.keys(a ?? {}).sort(compareCodeUnits);
+  const bKeys = Object.keys(b ?? {}).sort(compareCodeUnits);
   if (aKeys.length !== bKeys.length) return false;
   for (const [i, key] of aKeys.entries()) {
     if (key !== bKeys[i]) return false;
@@ -1085,7 +1094,7 @@ const compareGroups = (a: ChangeGroup, b: ChangeGroup): number => {
   const sevDiff =
     SEVERITY_PRECEDENCE[a.severity] - SEVERITY_PRECEDENCE[b.severity];
   if (sevDiff !== 0) return sevDiff;
-  return a.id.localeCompare(b.id);
+  return compareCodeUnits(a.id, b.id);
 };
 
 const detectChangeGroups = (
@@ -1108,7 +1117,7 @@ const compareChanges = (a: Change, b: Change): number => {
   if (sevDiff !== 0) return sevDiff;
   const actDiff = ACTION_PRECEDENCE[a.action] - ACTION_PRECEDENCE[b.action];
   if (actDiff !== 0) return actDiff;
-  return a.address.localeCompare(b.address);
+  return compareCodeUnits(a.address, b.address);
 };
 
 const pickDominantSeverity = (

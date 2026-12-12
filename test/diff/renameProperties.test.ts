@@ -170,6 +170,19 @@ describe("rename pairing — regressions", () => {
       [],
     );
   });
+
+  it("orders changes by code unit, not locale (uppercase before lowercase)", () => {
+    const a = makeModel({ elements: [] });
+    const b = makeModel({
+      elements: [
+        { name: "b", label: "Zulu" },
+        { name: "B", label: "Yankee" },
+        { name: "a", label: "Xray" },
+      ],
+    });
+    const addresses = diff(a, b).changes.map((c) => c.address);
+    expect(addresses).toEqual(["element:B", "element:a", "element:b"]);
+  });
 });
 
 describe("similarity — absent evidence and identity floor", () => {
