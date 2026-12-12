@@ -17,7 +17,7 @@ const tmp = async (name: string, content: string | Buffer) => {
 };
 
 const utf16le = (text: string): Buffer =>
-  Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from(text, "utf16le")]);
+  Buffer.concat([Buffer.from([255, 254]), Buffer.from(text, "utf16le")]);
 
 describe("UTF-8 byte-order mark", () => {
   it("loads a .dsl file that starts with a BOM, offsets still on disk text", async () => {
@@ -83,7 +83,7 @@ describe("UTF-8 byte-order mark", () => {
   it("names UTF-16 big-endian as the problem too", async () => {
     const { file } = await tmp(
       "workspace.dsl",
-      Buffer.from([0xFE, 0xFF, 0x00, 0x7B]),
+      Buffer.from([254, 255, 0, 123]),
     );
     await expect(load(file)).rejects.toThrow(/UTF-16/u);
   });

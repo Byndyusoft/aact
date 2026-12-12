@@ -174,10 +174,8 @@ const extractShape = (parsed: unknown, source: string): ExtractedShape => {
 
 export const load = async (path: string): Promise<LoadResult> => {
   const bytes = await readFile(path);
-  if (
-    (bytes[0] === 0xFF && bytes[1] === 0xFE) ||
-    (bytes[0] === 0xFE && bytes[1] === 0xFF)
-  ) {
+  const head = bytes.subarray(0, 2).toString("hex");
+  if (head === "fffe" || head === "feff") {
     throw new SyntaxError(`${path}: file is UTF-16 encoded; save it as UTF-8`);
   }
   // Editors on Windows often save JSON with a UTF-8 BOM, which
