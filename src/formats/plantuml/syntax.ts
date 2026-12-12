@@ -127,7 +127,7 @@ export const plantumlSyntax: FormatSyntax = {
     const parts: string[] = [from, to, quotePlantumlText(description)];
     if (technology) parts.push(quotePlantumlText(technology));
     if (opts?.tags && opts.tags.length > 0)
-      parts.push(`$tags=${quotePlantumlText(opts.tags.join("+"))}`);
+      parts.push(`$tags=${quotePlantumlText([opts.tags].flat().join("+"))}`);
     return `Rel(${parts.join(", ")})`;
   },
   addTags,

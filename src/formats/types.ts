@@ -63,8 +63,11 @@ export interface TextEdit {
 export interface RelationDeclOptions {
   readonly description?: string;
   readonly technology?: string;
-  /** Relation tags; each format joins them with its own separator. */
-  readonly tags?: readonly string[];
+  /**
+   * Relation tags; each format joins them with its own separator. A plain
+   * string is still accepted (pre-3.1.1 callers) and written as-is.
+   */
+  readonly tags?: string | readonly string[];
 }
 
 export interface FixCapability {

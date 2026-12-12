@@ -124,7 +124,7 @@ export const structurizrDslSyntax: FormatSyntax = {
     if (technology) parts.push(quote(technology));
     const head = parts.join(" ");
     if (opts?.tags && opts.tags.length > 0) {
-      return `${head} {\n    tags ${quote(opts.tags.join(","))}\n}`;
+      return `${head} {\n    tags ${quote([opts.tags].flat().join(","))}\n}`;
     }
     return head;
   },
