@@ -34,7 +34,7 @@ describe("readSourceText", () => {
     await writeFile(good, "café");
     expect(await readSourceText(good)).toBe("café");
     const bad = path.join(dir, "bad.puml");
-    await writeFile(bad, Buffer.from([0x63, 0x61, 0x66, 0xE9]));
+    await writeFile(bad, Buffer.from([0x63, 0x61, 0x66, 233]));
     await expect(readSourceText(bad)).rejects.toMatchObject({
       kind: "fix.sourceNotUtf8",
     });

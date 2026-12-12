@@ -972,7 +972,7 @@ describe("check --fix — the source must stay what the model was built from", (
       file,
       Buffer.concat([
         Buffer.from('@startuml\nContainer(orders, "Caf'),
-        Buffer.from([0xE9]),
+        Buffer.from([233]),
         Buffer.from(
           '")\nContainerDb(orders_db, "DB")\nRel(orders, orders_db, "reads")\n@enduml\n',
         ),
