@@ -15,9 +15,11 @@ import type { IncludePiece } from "../_shared/includeMap";
 import {
   describeParseErrorAt,
   joinPieces,
+  parseErrorPosition,
   remapIncludedLocations,
 } from "../_shared/includeMap";
 import { inferKindFromTechnology } from "../_shared/kindHeuristics";
+import { SourceParseError } from "../_shared/sourceParseError";
 import { parseCsvTags } from "../_shared/tags";
 import type { LoadResult } from "../types";
 import { boundaryRelationMessage } from "./boundaryRelation";
@@ -713,8 +715,9 @@ const loadFromDsl = async (filepath: string): Promise<LoadResult> => {
       result.parseErrors.length > 5
         ? `\n  ...and ${result.parseErrors.length - 5} more.`
         : "";
-    throw new Error(
+    throw new SourceParseError(
       `Failed to parse Structurizr DSL ${filepath}:\n${summary}${more}`,
+      parseErrorPosition(filepath, expanded, result.parseErrors[0]),
     );
   }
   return remapIncludedLocations(

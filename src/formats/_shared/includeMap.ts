@@ -206,3 +206,24 @@ export const describeParseErrorAt = (
   const where = `${at.line}:${at.column}`;
   return at.file === entryFile ? where : `${at.file}:${where}`;
 };
+
+/**
+ * File, line and column of a parse error, mapped through includes; `line`
+ * / `column` are absent when the parser reported none (end of input).
+ */
+export const parseErrorPosition = (
+  entryFile: string,
+  source: ExpandedSource,
+  error: { readonly line?: number; readonly column?: number },
+): { file: string; line?: number; column?: number } => {
+  const { line, column } = error;
+  if (
+    line === undefined ||
+    column === undefined ||
+    !Number.isFinite(line) ||
+    !Number.isFinite(column)
+  ) {
+    return { file: entryFile };
+  }
+  return locateExpandedPosition(entryFile, source, line, column);
+};

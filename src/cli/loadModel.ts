@@ -130,6 +130,26 @@ const isFileNotFound = (
  * On failure throws `ToolError` which the runner converts into an exit-2
  * envelope with the matching diagnostic kind. No `process.exit` calls here.
  */
+/**
+ * `file` / `line` / `column` of a loader syntax error that carries them
+ * (`SourceParseError`, `YamlParseError`), as diagnostic context strings,
+ * so agents need not parse them out of the message.
+ */
+const errorPosition = (error: unknown): Record<string, string> => {
+  if (typeof error !== "object" || error === null) return {};
+  const { file, line, column } = error as {
+    file?: unknown;
+    line?: unknown;
+    column?: unknown;
+  };
+  if (typeof file !== "string") return {};
+  return {
+    file,
+    ...(typeof line === "number" ? { line: String(line) } : {}),
+    ...(typeof column === "number" ? { column: String(column) } : {}),
+  };
+};
+
 export const loadModel = async (config: AactConfig): Promise<LoadResult> => {
   const resolvedPath = path.resolve(config.source.path);
 
@@ -214,7 +234,11 @@ export const loadModel = async (config: AactConfig): Promise<LoadResult> => {
     throw new ToolError(
       "model.parseError",
       `Cannot load ${config.source.type} source: ${config.source.path}. ${message}`,
-      { path: config.source.path, format: config.source.type },
+      {
+        path: config.source.path,
+        format: config.source.type,
+        ...errorPosition(error),
+      },
     );
   }
 };

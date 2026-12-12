@@ -8,8 +8,10 @@ import type { ExpandedSource, IncludePiece } from "../_shared/includeMap";
 import {
   describeParseErrorAt,
   joinPieces,
+  parseErrorPosition,
   remapIncludedLocations,
 } from "../_shared/includeMap";
+import { SourceParseError } from "../_shared/sourceParseError";
 import type { LoadResult } from "../types";
 import type { PreParseIssue } from "./parser";
 import type { ChevrotainParseError } from "./parser";
@@ -187,8 +189,9 @@ export const load = async (filePath: string): Promise<LoadResult> => {
   const expanded = joinPieces(filepath, await expandPlantumlIncludes(filepath));
   const result = parseSource(expanded.text, filepath);
   if (result.parseErrors.length > 0) {
-    throw new Error(
+    throw new SourceParseError(
       formatPlantumlParseErrors(filepath, result.parseErrors, expanded),
+      parseErrorPosition(filepath, expanded, result.parseErrors[0]),
     );
   }
   return remapIncludedLocations(

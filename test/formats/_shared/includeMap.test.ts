@@ -6,6 +6,7 @@ import { join } from "pathe";
 import {
   describeParseErrorAt,
   joinPieces,
+  parseErrorPosition,
 } from "../../../src/formats/_shared/includeMap";
 import { load as loadPuml } from "../../../src/formats/plantuml/load";
 import { load as loadDsl } from "../../../src/formats/structurizr/load";
@@ -127,5 +128,29 @@ describe("describeParseErrorAt", () => {
     expect(describeParseErrorAt(entry, plain, { line: 2, column: 1 })).toBe(
       "2:1",
     );
+  });
+});
+
+describe("parseErrorPosition", () => {
+  const entry = "/p/main.puml";
+  const inc = "/p/inc/a.puml";
+  const source = joinPieces(entry, [
+    { text: "@startuml\n", file: entry, offset: 0, line: 1 },
+    { text: "  bad(\n", file: inc, offset: 0, line: 7 },
+  ]);
+
+  it("maps the position into the included file", () => {
+    expect(parseErrorPosition(entry, source, { line: 2, column: 3 })).toEqual({
+      file: inc,
+      line: 7,
+      column: 3,
+    });
+  });
+
+  it("falls back to the entry file without a usable position", () => {
+    expect(
+      parseErrorPosition(entry, source, { line: 1, column: Number.NaN }),
+    ).toEqual({ file: entry });
+    expect(parseErrorPosition(entry, source, {})).toEqual({ file: entry });
   });
 });
