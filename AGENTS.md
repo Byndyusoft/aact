@@ -125,6 +125,12 @@ pnpm build         # unbuild → dist/, declarations + CLI shebang
 pnpm typecheck
 ```
 
+`CLAUDE.md` and `.github/copilot-instructions.md` are symlinks to
+`AGENTS.md`. Edit `AGENTS.md` and keep the links intact. On Windows, enable
+symlinks before cloning (`git config --global core.symlinks true`, plus
+Developer Mode or an elevated shell); otherwise git checks them out as
+plain text files containing the target path.
+
 ## Tests
 
 Three vitest projects:
@@ -204,7 +210,8 @@ and LSP defaults). Register in `src/formats/registry.ts`.
 The C4-PUML and Structurizr DSL parsers are hand-written chevrotain
 grammars under `src/formats/<name>/parser/`. Reference grammars for
 both formats live in `.parser-refs/` (fetched on demand via
-`scripts/fetch-parser-refs.sh`, not checked in).
+`scripts/fetch-parser-refs.sh`, not checked in). The script needs
+`bash` and `git`; on Windows run it from Git Bash or WSL.
 
 ## Auto-fix
 
