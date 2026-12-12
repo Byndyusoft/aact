@@ -19,6 +19,51 @@ export const buildElementBoundaryMap = (
   return map;
 };
 
+/**
+ * Maps element name → its boundaries, innermost first, then each
+ * enclosing boundary up to the root. Elements outside every boundary
+ * are absent.
+ */
+export const buildBoundaryChains = (model: Model): Map<string, Boundary[]> => {
+  const parentOf = new Map<string, Boundary>();
+  for (const boundary of Object.values(model.boundaries)) {
+    for (const child of boundary.boundaryNames) {
+      if (child !== boundary.name) parentOf.set(child, boundary);
+    }
+  }
+  const chains = new Map<string, Boundary[]>();
+  for (const [name, innermost] of buildElementBoundaryMap(model)) {
+    const chain: Boundary[] = [];
+    for (
+      let b: Boundary | undefined = innermost;
+      b && !chain.includes(b);
+      b = parentOf.get(b.name)
+    ) {
+      chain.push(b);
+    }
+    chains.set(name, chain);
+  }
+  return chains;
+};
+
+/**
+ * Maps element name → the boundary that stands for its context: the
+ * outermost enclosing boundary that is not an Enterprise boundary (an
+ * enterprise groups several systems, so it is not one context). Two
+ * elements in the same software system are in the same context even when
+ * one of them sits in a nested boundary (`Shop { orders, Data { orders_db } }`).
+ * Used by fixes to tell a same-context access (route through the repo)
+ * from a cross-context one (route through the other context's API).
+ */
+export const buildElementContextMap = (model: Model): Map<string, Boundary> => {
+  const map = new Map<string, Boundary>();
+  for (const [name, chain] of buildBoundaryChains(model)) {
+    const systems = chain.filter((b) => b.kind !== "Enterprise");
+    map.set(name, systems.at(-1) ?? chain[0]);
+  }
+  return map;
+};
+
 /** Whether an element is a data-store owner (repo / relay) — by tag or by
  *  name, as the calling rule defines it. */
 export type OwnerPredicate = (element: Element) => boolean;
@@ -28,6 +73,8 @@ const isQueueElement = (element: Element): boolean =>
 
 /**
  * Находит "public API" container в boundary — predicate for redirect target.
+ * Candidates are the elements `elementBoundaryMap` places in
+ * `targetBoundary` (nested boundaries included with a context map).
  * Prefers containers с highest in-degree (incoming relations from outside).
  * Excludes data stores (DBs, queues) and owners (repos / relays, by the
  * rule's own tag + name logic) — none of them is an API another context
@@ -39,8 +86,9 @@ export const findPublicApiCandidate = (
   model: Model,
   elementBoundaryMap: Map<string, Boundary>,
 ): Element | undefined => {
-  const candidates = targetBoundary.elementNames
-    .map((name) => getElement(model, name))
+  const candidates = [...elementBoundaryMap]
+    .filter(([, boundary]) => boundary === targetBoundary)
+    .map(([name]) => getElement(model, name))
     .filter((c): c is Element => c !== undefined)
     .filter((c) => !isDatabaseElement(c) && !isQueueElement(c) && !isOwner(c));
 
@@ -179,12 +227,8 @@ export const resolveRedirectTarget = (
     return undefined;
   }
 
-  if (publicApi === owner) {
-    consola.warn(
-      `fix ${ruleName}: the only public API candidate in "${dbBoundary.name}" is the repo owner — cross-boundary access from "${accessor.name}" requires manual review`,
-    );
-    return undefined;
-  }
-
+  // The candidate may be the owner itself: an untagged service that owns
+  // the DB inside its context (dbPerService infers it) is that context's
+  // API, so a cross-context accessor calls it.
   return unlessCycle(publicApi);
 };

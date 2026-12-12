@@ -3,7 +3,9 @@ import consola from "consola";
 import type { Element } from "../../../src/model";
 import { getElement } from "../../../src/model";
 import {
+  buildBoundaryChains,
   buildElementBoundaryMap,
+  buildElementContextMap,
   createPlannedRelations,
   findPublicApiCandidate,
   resolveRedirectTarget,
@@ -280,7 +282,10 @@ describe("resolveRedirectTarget", () => {
     expect(msg).toContain("orders_db");
   });
 
-  it("warns when only candidate IS the owner — distinct from no-API case", () => {
+  it("routes through an untagged owner that is its context's API", () => {
+    // dbPerService infers an untagged owner (the accessor inside the DB's
+    // boundary). For a cross-context accessor, that service is the
+    // context's API — route through it rather than give up.
     const { model, map } = build({
       elements: [
         dbSpec("orders_db"),
@@ -297,23 +302,19 @@ describe("resolveRedirectTarget", () => {
     const owner = getElement(model, "orders_only_svc")!;
     const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
 
-    resolveRedirectTarget(
-      accessor,
-      db,
-      owner,
-      byTags(["repo"]),
-      model,
-      map,
-      "crud",
-      createPlannedRelations(),
-    );
-
-    expect(warn).toHaveBeenCalledOnce();
-    const msg = String(warn.mock.calls[0][0]);
-    expect(msg).toContain("fix crud");
-    expect(msg).toContain("only public API candidate");
-    expect(msg).toContain("repo owner");
-    expect(msg).toContain("fulfillment_api");
+    expect(
+      resolveRedirectTarget(
+        accessor,
+        db,
+        owner,
+        byTags(["repo"]),
+        model,
+        map,
+        "crud",
+        createPlannedRelations(),
+      ),
+    ).toBe(owner);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("ties are broken by toSorted order when in-degrees are equal", () => {
@@ -395,42 +396,6 @@ describe("resolveRedirectTarget", () => {
         db,
         repo,
         byTags(["repo", "relay"]),
-        model,
-        map,
-        "test",
-        createPlannedRelations(),
-      ),
-    ).toBeUndefined();
-  });
-
-  it("returns undefined when the only non-db candidate IS the owner (fallback owner path)", () => {
-    // fixDbPerService can fall back to a non-tagged first accessor as owner.
-    // If that accessor is also the sole non-db container in the boundary,
-    // findPublicApiCandidate returns it (it isn't filtered out by ownerTags),
-    // and resolveRedirectTarget must catch the `publicApi === owner` branch
-    // and bail with a warning instead of redirecting to itself.
-    const { model, map } = build({
-      elements: [
-        dbSpec("orders_db"),
-        svcSpec("orders_only_svc", [{ to: "orders_db" }]),
-        svcSpec("fulfillment_api", [{ to: "orders_db" }]),
-      ],
-      boundaries: [
-        { name: "orders", elementNames: ["orders_db", "orders_only_svc"] },
-        { name: "fulfillment", elementNames: ["fulfillment_api"] },
-      ],
-    });
-    const accessor = getElement(model, "fulfillment_api")!;
-    const db = getElement(model, "orders_db")!;
-    const owner = getElement(model, "orders_only_svc")!;
-    vi.spyOn(consola, "warn").mockImplementation(() => {});
-
-    expect(
-      resolveRedirectTarget(
-        accessor,
-        db,
-        owner,
-        byTags(["repo"]),
         model,
         map,
         "test",
@@ -534,5 +499,67 @@ describe("resolveRedirectTarget — planned removals", () => {
         createPlannedRelations(),
       ),
     ).toBeUndefined();
+  });
+});
+
+describe("boundary chains and contexts", () => {
+  const model = makeModel({
+    elements: [svcSpec("orders"), dbSpec("orders_db"), svcSpec("billing")],
+    boundaries: [
+      { name: "ent", kind: "Enterprise", boundaryNames: ["shop", "fin"] },
+      {
+        name: "shop",
+        kind: "System",
+        elementNames: ["orders"],
+        boundaryNames: ["data"],
+      },
+      { name: "data", kind: "Container", elementNames: ["orders_db"] },
+      { name: "fin", kind: "System", elementNames: ["billing"] },
+    ],
+  });
+
+  it("lists boundaries innermost first", () => {
+    const chains = buildBoundaryChains(model);
+    expect(chains.get("orders_db")?.map((b) => b.name)).toEqual([
+      "data",
+      "shop",
+      "ent",
+    ]);
+    expect(chains.get("billing")?.map((b) => b.name)).toEqual(["fin", "ent"]);
+  });
+
+  it("a context is the outermost non-enterprise boundary", () => {
+    const contexts = buildElementContextMap(model);
+    expect(contexts.get("orders_db")?.name).toBe("shop");
+    expect(contexts.get("orders")?.name).toBe("shop");
+    expect(contexts.get("billing")?.name).toBe("fin");
+  });
+
+  it("an element directly in an enterprise has that as its context", () => {
+    const flat = makeModel({
+      elements: [svcSpec("x")],
+      boundaries: [{ name: "ent", kind: "Enterprise", elementNames: ["x"] }],
+    });
+    expect(buildElementContextMap(flat).get("x")?.name).toBe("ent");
+  });
+
+  it("finds a public API in a nested boundary of the context", () => {
+    const contexts = buildElementContextMap(model);
+    const shop = contexts.get("orders")!;
+    expect(
+      findPublicApiCandidate(shop, () => false, model, contexts)?.name,
+    ).toBe("orders");
+  });
+
+  it("survives a boundary listing itself as a child", () => {
+    const loop = makeModel({
+      elements: [svcSpec("x")],
+      boundaries: [{ name: "b", elementNames: ["x"], boundaryNames: ["b"] }],
+    });
+    expect(
+      buildBoundaryChains(loop)
+        .get("x")
+        ?.map((b) => b.name),
+    ).toEqual(["b"]);
   });
 });

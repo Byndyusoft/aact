@@ -112,7 +112,34 @@ describe("check --fix — CRLF sources", () => {
 });
 
 describe("check --fix — fix.skipped is only for withheld fixes", () => {
-  it("an owner picked by fallback is not reported as skipped", async () => {
+  it("an owner inferred from the boundary is not reported as skipped", async () => {
+    const file = await source(
+      "a.puml",
+      [
+        'System_Boundary(shop, "Shop") {',
+        '  Container(beta, "B")',
+        '  ContainerDb(orders_db, "DB")',
+        "}",
+        'Container(alpha, "A")',
+        'Rel(alpha, orders_db, "")',
+        'Rel(beta, orders_db, "")',
+        "",
+      ].join("\n"),
+    );
+    const result = await executeCheck(
+      pumlConfig(file, { rules: { dbPerService: true } }),
+      { "dry-run": true },
+    );
+    expect(result.data.suggestedFixes).toHaveLength(1);
+    expect(result.data.suggestedFixes[0].description).toContain(
+      "owner inferred",
+    );
+    expect(result.diagnostics?.some((d) => d.kind === "fix.skipped")).toBe(
+      false,
+    );
+  });
+
+  it("an owner that can't be inferred is reported as skipped", async () => {
     const file = await source(
       "a.puml",
       [
@@ -128,9 +155,12 @@ describe("check --fix — fix.skipped is only for withheld fixes", () => {
       pumlConfig(file, { rules: { dbPerService: true } }),
       { "dry-run": true },
     );
-    expect(result.data.suggestedFixes).toHaveLength(1);
-    expect(result.diagnostics?.some((d) => d.kind === "fix.skipped")).toBe(
-      false,
+    expect(result.data.suggestedFixes).toHaveLength(0);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        kind: "fix.skipped",
+        message: expect.stringContaining("cannot tell which of alpha, beta"),
+      }),
     );
   });
 

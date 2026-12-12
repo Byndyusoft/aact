@@ -1,14 +1,17 @@
 import consola from "consola";
 
-import type { Element, SourceLocation } from "../model";
+import type { Boundary, Element, Model, SourceLocation } from "../model";
 import { allElements, getElement, isDatabaseElement, targetOf } from "../model";
 import {
-  buildElementBoundaryMap,
+  buildBoundaryChains,
+  buildElementContextMap,
   createPlannedRelations,
   resolveRedirectTarget,
 } from "./lib/boundaryUtils";
+import { hasAnyTag, hasTag, isOwnSoftware } from "./lib/elementRoles";
 import { replaceRelation } from "./lib/fixText";
 import {
+  DEFAULT_RELAY_NAME_PATTERNS,
   DEFAULT_REPO_NAME_PATTERNS,
   matchesAnyName,
 } from "./lib/namingPatterns";
@@ -21,7 +24,11 @@ import type {
 } from "./types";
 
 export interface DbPerServiceOptions {
-  /** Tags маркирующие repo/relay контейнеры — определяют owner of DB. */
+  /**
+   * Tags маркирующие repo/relay контейнеры — определяют owner of DB
+   * (matched case-insensitively). With `relay` among them, containers
+   * named `*_relay` / `*-relay` / `*Relay` count as relays too.
+   */
   readonly ownerTags?: readonly string[];
   /**
    * Picomatch globs (case-insensitive). Container counts as an owner
@@ -35,43 +42,119 @@ export interface DbPerServiceOptions {
 
 const DEFAULT_OWNER_TAGS: readonly string[] = ["repo", "relay"];
 
+/** Explicit owner tag (case-insensitive). */
+const hasOwnerTag = (
+  element: Element,
+  options: DbPerServiceOptions | undefined,
+): boolean => hasAnyTag(element.tags, options?.ownerTags ?? DEFAULT_OWNER_TAGS);
+
+/**
+ * Transactional-outbox relay, when the configured owner tags include
+ * `relay`: the `relay` tag or a `*_relay` / `*Relay` name. A relay reads
+ * the outbox table next to the owning repo — it doesn't make the DB
+ * shared.
+ */
+const isRelay = (
+  element: Element,
+  options: DbPerServiceOptions | undefined,
+): boolean =>
+  hasTag(options?.ownerTags ?? DEFAULT_OWNER_TAGS, "relay") &&
+  (hasTag(element.tags, "relay") ||
+    matchesAnyName(element.name, DEFAULT_RELAY_NAME_PATTERNS));
+
 /** Owner identity: explicit tag OR name-convention match. */
 const isOwner = (
   element: Element,
   options: DbPerServiceOptions | undefined,
-): boolean => {
-  const tags = options?.ownerTags ?? DEFAULT_OWNER_TAGS;
-  if (tags.some((t) => element.tags.includes(t))) return true;
-  return matchesAnyName(
+): boolean =>
+  hasOwnerTag(element, options) ||
+  isRelay(element, options) ||
+  matchesAnyName(
     element.name,
     options?.ownerNamePatterns ?? DEFAULT_REPO_NAME_PATTERNS,
   );
+
+/** Our own databases — an external system's store is not ours to split. */
+const isOwnDatabase = (element: Element | undefined): element is Element =>
+  isDatabaseElement(element) && isOwnSoftware(element);
+
+/**
+ * Elements that reach `db` directly and count towards its ownership: our
+ * own software, minus relays (they read the outbox alongside the owner).
+ */
+const accessorsOf = (
+  model: Model,
+  db: Element,
+  options: DbPerServiceOptions | undefined,
+): Element[] =>
+  allElements(model).filter(
+    (c) =>
+      isOwnSoftware(c) &&
+      !isRelay(c, options) &&
+      c.relations.some((r) => r.to === db.name),
+  );
+
+/**
+ * The accessor closest to `db` in the boundary tree: one in the DB's own
+ * boundary, else in the nearest enclosing one. `undefined` when the
+ * nearest level holding any accessor holds more than one — no basis to
+ * pick. A DB outside every boundary is "near" accessors outside every
+ * boundary.
+ */
+const closestAccessor = (
+  db: Element,
+  accessors: readonly Element[],
+  chains: Map<string, Boundary[]>,
+): Element | undefined => {
+  const dbChain = chains.get(db.name) ?? [];
+  const levels: (Boundary | undefined)[] = [...dbChain];
+  if (dbChain.length === 0) levels.push(undefined);
+  for (const level of levels) {
+    const here = accessors.filter((a) => chains.get(a.name)?.[0] === level);
+    if (here.length === 1) return here[0];
+    if (here.length > 1) return undefined;
+  }
+  return undefined;
 };
 
+/** The owner the fix routes the other accessors through, and why. */
+interface ResolvedOwner {
+  readonly owner: Element;
+  /** Why this owner, when it was inferred rather than tagged. */
+  readonly note?: string;
+}
+
 const resolveOwner = (
-  dbName: string,
+  db: Element,
   accessors: readonly Element[],
   options: DbPerServiceOptions | undefined,
-): Element => {
+  chains: Map<string, Boundary[]>,
+): ResolvedOwner | undefined => {
   const tagged = accessors.filter((c) => isOwner(c, options));
-
-  // Informational, not a withheld fix: the fix still goes ahead with the
-  // owner picked here and its description names it.
-  if (tagged.length === 0) {
-    const tagNames = (options?.ownerTags ?? DEFAULT_OWNER_TAGS).join("/");
-    consola.info(
-      `Cannot determine owner of ${dbName}: no ${tagNames} tagged accessor found, using ${accessors[0].name}`,
-    );
-    return accessors[0];
-  }
+  if (tagged.length === 1) return { owner: tagged[0] };
 
   if (tagged.length > 1) {
-    consola.info(
-      `Cannot determine owner of ${dbName}: multiple tagged accessors (${tagged.map((c) => c.name).join(", ")}), using ${tagged[0].name}`,
-    );
+    const owner = closestAccessor(db, tagged, chains) ?? tagged[0];
+    return {
+      owner,
+      note: `several owners (${tagged.map((c) => c.name).join(", ")}) — picked ${owner.name}`,
+    };
   }
 
-  return tagged[0];
+  const tagNames = (options?.ownerTags ?? DEFAULT_OWNER_TAGS).join("/");
+  const owner = closestAccessor(db, accessors, chains);
+  if (!owner) {
+    consola.warn(
+      `fix dbPerService: cannot tell which of ${accessors.map((c) => c.name).join(", ")} owns ${db.name} — tag the owner ${tagNames} and re-run`,
+    );
+    return undefined;
+  }
+  const where = chains.get(owner.name)?.[0];
+  const place = where ? `, in "${where.name}"` : "";
+  return {
+    owner,
+    note: `owner inferred: no ${tagNames} accessor; ${owner.name} is the closest one${place} — tag it ${tagNames} to make this explicit`,
+  };
 };
 
 /**
@@ -83,7 +166,7 @@ export const dbPerServiceRule: RuleDefinition<DbPerServiceOptions> = {
   description:
     "Each database container must have a single owner (one repo/relay per DB)",
   rationale:
-    "When two or more services share a database, the schema becomes a multi-team coupling point: every column rename, index change, or migration needs coordination across teams that otherwise wouldn't talk. This is the canonical 'shared database antipattern' — it kills the independence promise of microservices. One repo/relay container owns the DB, exposes a typed API, and absorbs all schema churn behind it. Other services consume the API, not the rows.",
+    "When two or more services share a database, the schema becomes a multi-team coupling point: every column rename, index change, or migration needs coordination across teams that otherwise wouldn't talk. This is the canonical 'shared database antipattern' — it kills the independence promise of microservices. One repo/relay container owns the DB, exposes a typed API, and absorbs all schema churn behind it. Other services consume the API, not the rows. A transactional-outbox relay that reads the outbox table next to the owner doesn't make the database shared, and people and external systems are not owners. Without a tagged owner, --fix routes through the accessor closest to the database in the boundary tree, or leaves the violation alone when there is no single closest one.",
   examples: [
     {
       label: "bad",
@@ -107,7 +190,7 @@ Rel(orders_repo, orders_db, "SQL")`,
   ],
   adrPath: "ADRs/Database per CRUD-service.md",
 
-  check(model) {
+  check(model, options) {
     const violations: Violation[] = [];
     const primaryAnchor = (
       db: Element | undefined,
@@ -128,8 +211,11 @@ Rel(orders_repo, orders_db, "SQL")`,
     const dbAccessMap = new Map<string, AccessorEdge[]>();
 
     for (const element of allElements(model)) {
+      // Only our own services own databases; relays ride along with the
+      // owner (transactional outbox) and don't make a DB shared.
+      if (!isOwnSoftware(element) || isRelay(element, options)) continue;
       for (const rel of element.relations) {
-        if (isDatabaseElement(targetOf(model, rel))) {
+        if (isOwnDatabase(targetOf(model, rel))) {
           const existing = dbAccessMap.get(rel.to);
           const edge = { name: element.name, edgeLocation: rel.sourceLocation };
           if (existing) existing.push(edge);
@@ -173,7 +259,8 @@ Rel(orders_repo, orders_db, "SQL")`,
 
   fix(ctx) {
     const { model, violations, syntax, options } = ctx;
-    const elementBoundaryMap = buildElementBoundaryMap(model);
+    const elementBoundaryMap = buildElementContextMap(model);
+    const chains = buildBoundaryChains(model);
     const planned = ctx.plannedRelations ?? createPlannedRelations();
     const removed = ctx.plannedRemovals ?? createPlannedRelations();
     const results: FixResult[] = [];
@@ -181,18 +268,18 @@ Rel(orders_repo, orders_db, "SQL")`,
     for (const violation of violations) {
       // Stryker disable all
       const db = allElements(model).find(
-        (c) => c.name === violation.target && isDatabaseElement(c),
+        (c) => c.name === violation.target && isOwnDatabase(c),
       );
       // Stryker restore all
       if (!db) continue;
 
-      const accessors = allElements(model).filter((c) =>
-        c.relations.some((r) => r.to === db.name),
-      );
+      const accessors = accessorsOf(model, db, options);
       // Stryker disable next-line all
       if (accessors.length <= 1) continue;
 
-      const owner = resolveOwner(db.name, accessors, options);
+      const resolved = resolveOwner(db, accessors, options, chains);
+      if (!resolved) continue;
+      const { owner, note } = resolved;
 
       // Where the rewired edges actually go — owner or the owning context's API.
       const targets = new Set<string>();
@@ -249,9 +336,10 @@ Rel(orders_repo, orders_db, "SQL")`,
 
       if (edits.length === 0) continue;
 
+      const why = note ? ` (${note})` : "";
       results.push({
         ruleId: "dbPerService",
-        description: `Redirect access to ${db.name} through ${[...targets].join(", ")}`,
+        description: `Redirect access to ${db.name} through ${[...targets].join(", ")}${why}`,
         edits,
       });
     }
