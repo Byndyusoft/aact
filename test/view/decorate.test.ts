@@ -3,6 +3,7 @@ import {
   decorateEdges,
   decorateNodes,
   edgeTone,
+  hiddenElements,
   hopDistances,
   issueCountsByNode,
   legendRows,
@@ -269,6 +270,67 @@ describe("aact view decoration — view card", () => {
       "4 elements, 1 boundary, 2 relationships",
     );
     expect(viewCounts([node("e:a")], [])).toBe("1 element, 0 relationships");
+  });
+
+  it("reads like a C4 key when drilled into a boundary", () => {
+    const inside = (id: string) => ({ ...node(id), parentId: "b:sys" });
+    const frame = node("b:sys", { expanded: true }, "boundary");
+    const scoped = [frame, inside("e:b"), inside("e:c"), node("e:a")];
+    expect(viewCounts(scoped, edges, { name: "sys", kind: "System" })).toBe(
+      "2\u00A0containers, 1\u00A0neighbour, 2\u00A0relationships",
+    );
+    expect(
+      viewCounts([frame, inside("e:b")], [], {
+        name: "sys",
+        kind: "Container",
+      }),
+    ).toBe("1\u00A0component, 0\u00A0relationships");
+  });
+
+  it("names what collapsed boundaries hide, at any depth", () => {
+    const m = {
+      elements: {},
+      boundaries: {
+        shop: {
+          name: "shop",
+          kind: "System",
+          elementNames: ["a", "b"],
+          boundaryNames: ["core"],
+        },
+        core: {
+          name: "core",
+          kind: "Container",
+          elementNames: ["c"],
+          boundaryNames: [],
+        },
+        bank: {
+          name: "bank",
+          kind: "System",
+          elementNames: ["d"],
+          boundaryNames: [],
+        },
+      },
+    } as unknown as Model;
+    const collapsed = (id: string) => node(id, { expanded: false }, "boundary");
+    expect(hiddenElements([collapsed("b:shop"), collapsed("b:bank")], m)).toBe(
+      "4\u00A0hidden inside systems",
+    );
+    expect(hiddenElements([collapsed("b:core"), collapsed("b:gone")], m)).toBe(
+      "1\u00A0hidden inside boundaries",
+    );
+    expect(
+      hiddenElements([node("b:shop", { expanded: true }, "boundary")], m),
+    ).toBeNull();
+    expect(
+      viewCounts([node("e:a")], [], undefined, "4\u00A0hidden inside systems"),
+    ).toBe(
+      "1\u00A0element, 0\u00A0relationships, 4\u00A0hidden inside systems",
+    );
+  });
+
+  it("adds a Selected row when something is selected", () => {
+    const out = decorateNodes(nodes, edges, { ...base, selectedNodeId: "e:b" });
+    expect(legendRows(out, []).map((r) => r.key)).toContain("selected");
   });
 
   it("lists only the notation present, in C4 order, plus overlay keys", () => {

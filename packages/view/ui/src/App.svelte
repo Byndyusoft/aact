@@ -13,6 +13,7 @@
   import {
     decorateEdges,
     decorateNodes,
+    hiddenElements,
     hopDistances,
     issueCountsByNode,
     locationKey,
@@ -821,7 +822,12 @@
   const counts = $derived.by(() => {
     const scope = mode === "drill" ? scopeName(breadcrumb) : null;
     const b = scope ? model?.boundaries[scope] : undefined;
-    return viewCounts(nodes, edges, b ? { name: b.name, kind: b.kind } : undefined);
+    return viewCounts(
+      nodes,
+      edges,
+      b ? { name: b.name, kind: b.kind } : undefined,
+      model ? hiddenElements(nodes, model) : null,
+    );
   });
   const legend = $derived(legendRows(decoratedNodes, decoratedEdges));
 

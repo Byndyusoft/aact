@@ -37,6 +37,9 @@
         {:else if row.key.startsWith("ring-")}
           <rect class="inner" x="5" y="4" width="14" height="8" rx="2" />
           <rect class="ring tone-{row.key.slice(5)}" x="2" y="1" width="20" height="14" rx="4" />
+        {:else if row.key === "selected"}
+          <rect class="selected-ring" x="1" y="1" width="22" height="14" rx="4" />
+          <rect class="shape c4-container" x="4" y="4" width="16" height="8" rx="2" />
         {:else if row.key === "focus-near"}
           <rect class="shape c4-container c4-near" x="2" y="2" width="20" height="12" rx="3" />
         {:else if row.key === "focus-far"}
@@ -119,6 +122,11 @@
   .inner {
     fill: var(--panel);
     stroke: var(--dim);
+    stroke-width: 1.5;
+  }
+  .selected-ring {
+    fill: none;
+    stroke: var(--accent);
     stroke-width: 1.5;
   }
   .ring {

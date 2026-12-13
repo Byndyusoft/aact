@@ -394,10 +394,39 @@ const plural = (n: number, one: string, many: string): string =>
  * The view card's counts line. Drilled into a boundary it reads like a
  * C4 diagram key: `3 containers, 4 neighbours, 7 relationships`.
  */
+/**
+ * What the canvas does not show because it sits inside a collapsed
+ * boundary, at any depth: `6 hidden inside systems`, or null.
+ */
+export const hiddenElements = (
+  nodes: readonly Node[],
+  model: Model,
+): string | null => {
+  const count = (name: string): number => {
+    const b = model.boundaries[name];
+    if (!b) return 0;
+    return (
+      b.elementNames.length +
+      b.boundaryNames.reduce((sum, child) => sum + count(child), 0)
+    );
+  };
+  const collapsed = nodes
+    .filter((n) => n.type === "boundary" && !isExpandedBoundary(n))
+    .map((n) => n.id.slice(2));
+  const total = collapsed.reduce((sum, name) => sum + count(name), 0);
+  if (!total) return null;
+  const allSystems = collapsed.every(
+    (name) => model.boundaries[name]?.kind === "System",
+  );
+  return `${total}\u00a0hidden inside ${allSystems ? "systems" : "boundaries"}`;
+};
+
 export const viewCounts = (
   nodes: readonly Node[],
   edges: readonly Edge[],
   scope?: { readonly name: string; readonly kind: BoundaryKind },
+  /** From `hiddenElements`; appended outside a drilled scope. */
+  hidden: string | null = null,
 ): string => {
   if (scope) {
     const frame = `b:${scope.name}`;
@@ -416,6 +445,7 @@ export const viewCounts = (
   const parts = [plural(elements, "element", "elements")];
   if (boundaries) parts.push(plural(boundaries, "boundary", "boundaries"));
   parts.push(plural(edges.length, "relationship", "relationships"));
+  if (hidden) parts.push(hidden);
   return parts.join(", ");
 };
 
@@ -438,6 +468,7 @@ export type LegendKey =
   | "rel-add"
   | "rel-mod"
   | "rel-err"
+  | "selected"
   | "focus-near"
   | "focus-far";
 
@@ -476,6 +507,7 @@ export const legendRows = (
     const deco = n.data as NodeDecoration;
     if (deco.removed) seen.add("removed");
     if (deco.near) seen.add("focus-near");
+    if (deco.selected) seen.add("selected");
     if (deco.dim) seen.add("focus-far");
   }
   for (const e of edges) {
@@ -509,6 +541,7 @@ export const legendRows = (
   add("ring-err", "Rule violation");
   add("ring-warn", "Model warning");
   add("rel-err", "Violating relationship");
+  add("selected", "Selected");
   add("focus-near", "2 hops");
   add("focus-far", seen.has("focus-near") ? "Further" : "Out of focus");
   return rows;
