@@ -172,6 +172,12 @@ upgrading a CI gate.
 
 ### Performance
 
+- Faster start-up: each command is loaded only when it runs, chevrotain's
+  grammar checks run in the test suite instead of on every invocation
+  (`AACT_VALIDATE_GRAMMAR=1` turns them back on), and Node's compile
+  cache is enabled. `aact --version` 78 → 51 ms, `check` on the
+  starter project 119 → 108 ms, on a small Structurizr workspace
+  152 → 130 ms.
 - `check` on 5,000 elements: about 1 s (was 66 s for PlantUML, 42 s for
   DSL); 20,000-element DSL: 2.4 s (was 270 s). `acyclic` finds strongly
   connected components first; `crud` and `dbPerService` index repos per
@@ -272,6 +278,7 @@ upgrading a CI gate.
   - `skill install` swaps directories atomically, and refuses a `--ref`
     or `--repo` starting with `-` (git would read it as an option).
   - SARIF `$schema` points at the live schemastore URL.
+- **`--help`** prints no ANSI escapes when piped.
 - **`aact view`** binds to localhost even when `HOST` is set. Before, the
   tokened URL could be exposed on the LAN. A boot failure is reported in
   the envelope, and `meta.aactVersion` is filled.
