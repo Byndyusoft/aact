@@ -14,6 +14,7 @@ import type { IToken } from "chevrotain";
 
 import type { ModelIssue } from "../../../model";
 import { buildModel } from "../../../model";
+import { knownPosition } from "../../_shared/includeMap";
 import type { LoadResult } from "../../types";
 import { parseStructurizrDsl, physicalLineStarts } from "./parser";
 import type {
@@ -252,7 +253,7 @@ const parseChecked = (
   }[]) {
     // An unterminated comment / text block swallows the rest of the
     // file, so "expected `}` at end of input" just repeats that error.
-    if (unterminated.length > 0 && !Number.isFinite(err.token?.startLine)) {
+    if (unterminated.length > 0 && !knownPosition(err.token?.startLine)) {
       continue;
     }
     parseErrors.push({

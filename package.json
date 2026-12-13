@@ -119,7 +119,7 @@
   },
   "dependencies": {
     "c12": "4.0.0-rc.4",
-    "chevrotain": "^12.0.0",
+    "chevrotain": "^13.3.0",
     "citty": "^0.2.2",
     "consola": "^3.4.2",
     "jiti": "^2.7.0",

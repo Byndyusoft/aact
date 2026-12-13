@@ -177,6 +177,10 @@ upgrading a CI gate.
   connected components first; `crud` and `dbPerService` index repos per
   database.
 - Structurizr DSL loading is linear in the number of relationships.
+- chevrotain 13: about 10–20% faster loading of 20,000-element models
+  (lower per-token memory). Library users who read raw chevrotain
+  positions see `-1` instead of `NaN` for unknown ones; aact's own
+  messages still print `?`.
 - `diff` rename detection is bounded: 20,000 elements in 7 s (was 89 s).
 - An unterminated block comment, a note-heavy PlantUML file or an
   exponential `!include` chain no longer takes quadratic or exponential

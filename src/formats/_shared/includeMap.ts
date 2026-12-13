@@ -191,9 +191,7 @@ export const describeParseErrorAt = (
   source: ExpandedSource,
   error: { readonly line?: number; readonly column?: number },
 ): string => {
-  // Chevrotain reports NaN for the end-of-input token.
-  const known = (n: number | undefined): n is number =>
-    n !== undefined && Number.isFinite(n);
+  const known = knownPosition;
   if (!known(error.line) || !known(error.column)) {
     return `${known(error.line) ? error.line : "?"}:${known(error.column) ? error.column : "?"}`;
   }
@@ -208,6 +206,14 @@ export const describeParseErrorAt = (
 };
 
 /**
+ * Whether a parser-reported line / column is a real position. Chevrotain
+ * marks unavailable positions (the end-of-input token) with `-1` since
+ * v13 and with `NaN` before; positions themselves are 1-based.
+ */
+export const knownPosition = (n: number | undefined): n is number =>
+  n !== undefined && Number.isFinite(n) && n >= 1;
+
+/**
  * File, line and column of a parse error, mapped through includes; `line`
  * / `column` are absent when the parser reported none (end of input).
  */
@@ -217,12 +223,7 @@ export const parseErrorPosition = (
   error: { readonly line?: number; readonly column?: number },
 ): { file: string; line?: number; column?: number } => {
   const { line, column } = error;
-  if (
-    line === undefined ||
-    column === undefined ||
-    !Number.isFinite(line) ||
-    !Number.isFinite(column)
-  ) {
+  if (!knownPosition(line) || !knownPosition(column)) {
     return { file: entryFile };
   }
   return locateExpandedPosition(entryFile, source, line, column);

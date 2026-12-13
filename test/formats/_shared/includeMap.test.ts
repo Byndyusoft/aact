@@ -123,6 +123,15 @@ describe("describeParseErrorAt", () => {
     expect(describeParseErrorAt(entry, source, {})).toBe("?:?");
   });
 
+  it("treats chevrotain 13's -1 marker as an unknown position", () => {
+    expect(describeParseErrorAt(entry, source, { line: -1, column: -1 })).toBe(
+      "?:?",
+    );
+    expect(parseErrorPosition(entry, source, { line: -1, column: 4 })).toEqual({
+      file: entry,
+    });
+  });
+
   it("is a no-op without includes", () => {
     const plain = joinPieces(entry, [{ text: "a\nb\n", file: entry }]);
     expect(describeParseErrorAt(entry, plain, { line: 2, column: 1 })).toBe(
