@@ -1,0 +1,17 @@
+@startuml
+Container(checkout, "Checkout", $tags="orchestrator")
+Container(storefront, "Storefront")
+Container(support, "Support")
+Container(importer, "Importer")
+Container(legacy, "Legacy client")
+Container(orders_repo, "Orders", $tags="repo")
+
+' Allowed
+Rel(storefront, orders_repo, "Get order", "HTTP", $tags="ro")
+Rel(checkout, orders_repo, "Place order", "HTTP", $tags="rw")
+
+' Deliberate violations: bypass, missing mode, conflicting modes
+Rel(support, orders_repo, "Cancel order", "HTTP", $tags="rw")
+Rel(importer, orders_repo, "Import order", "HTTP")
+Rel(legacy, orders_repo, "Sync order", "HTTP", $tags="ro+rw")
+@enduml
