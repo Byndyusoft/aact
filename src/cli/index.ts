@@ -1,15 +1,6 @@
 import { defineCommand } from "citty";
 
 import { version } from "../../package.json";
-import { analyze } from "./commands/analyze";
-import { check } from "./commands/check";
-import { diff } from "./commands/diff";
-import { generate } from "./commands/generate";
-import { init } from "./commands/init";
-import { model } from "./commands/model";
-import { rule } from "./commands/rule";
-import { skill } from "./commands/skill";
-import { view } from "./commands/view";
 import { runCli } from "./main";
 
 const main = defineCommand({
@@ -18,16 +9,18 @@ const main = defineCommand({
     version,
     description: "Architecture analysis and compliance tool",
   },
+  // Loaded on demand: `aact --version` or `aact rule list` should not
+  // pay for importing every command's parsers and formats.
   subCommands: {
-    init,
-    check,
-    analyze,
-    model,
-    diff,
-    view,
-    generate,
-    rule,
-    skill,
+    init: () => import("./commands/init").then((m) => m.init),
+    check: () => import("./commands/check").then((m) => m.check),
+    analyze: () => import("./commands/analyze").then((m) => m.analyze),
+    model: () => import("./commands/model").then((m) => m.model),
+    diff: () => import("./commands/diff").then((m) => m.diff),
+    view: () => import("./commands/view").then((m) => m.view),
+    generate: () => import("./commands/generate").then((m) => m.generate),
+    rule: () => import("./commands/rule").then((m) => m.rule),
+    skill: () => import("./commands/skill").then((m) => m.skill),
   },
 });
 

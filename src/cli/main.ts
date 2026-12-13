@@ -217,7 +217,10 @@ export const runCli = async (
     if (rawArgs.some((arg) => HELP_FLAGS.has(arg))) {
       const resolved = await resolveCommandPath(root, rawArgs);
       process.stdout.write(
-        `${await renderUsage(resolved.cmd, resolved.parent)}\n\n`,
+        plain(
+          `${await renderUsage(resolved.cmd, resolved.parent)}\n\n`,
+          process.stdout,
+        ),
       );
       await exit(0);
       return;

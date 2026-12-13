@@ -144,6 +144,28 @@ describe("runCli — help, version, dispatch", () => {
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
 
+  it("--help has no ANSI escapes when stdout is not a terminal", async () => {
+    const isTTY = process.stdout.isTTY;
+    process.stdout.isTTY = false;
+    try {
+      await runCli(root, ["rule", "explain", "--help"]);
+    } finally {
+      process.stdout.isTTY = isTTY;
+    }
+    // eslint-disable-next-line no-control-regex -- asserting the absence of ESC
+    expect(stdout()).not.toMatch(/\u001B\[/);
+  });
+
+  it("resolves lazily loaded subcommands", async () => {
+    ran.mockClear();
+    const lazy = defineCommand({
+      meta: { name: "aact" },
+      subCommands: { explain: () => Promise.resolve(explain) },
+    });
+    await runCli(lazy, ["explain", "acyclic", "--json"]);
+    expect(ran).toHaveBeenCalledOnce();
+  });
+
   it("--version prints the root version", async () => {
     await runCli(root, ["--version"]);
 
