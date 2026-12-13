@@ -54,7 +54,10 @@ npx aact check --fix
 ## Machine-readable output
 
 Every command supports `--json` and emits a **stable JSON envelope**
-(`CliEnvelope`, `schemaVersion: 1`). Use it instead of parsing text:
+(`CliEnvelope`, `schemaVersion: 1`). Use it instead of parsing text.
+In a loop, call the installed binary (`pnpm exec aact`,
+`./node_modules/.bin/aact` or a global `aact`): `npx` itself adds
+150–300 ms per call, more than `aact check` takes on a typical model.
 
 ```bash
 npx aact check --json     # CheckData: violations[], suggestedFixes[], rules[], summary
