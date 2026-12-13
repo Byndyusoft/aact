@@ -45,7 +45,7 @@ Fan-in hotspots:
   orders_db                1
 
 Cycles: 1
-  shortest: orders_svc → billing_svc → orders_svc
+  shortest: billing_svc → orders_svc → billing_svc
 ```
 
 ## Что значат метрики
@@ -65,9 +65,11 @@ Cycles: 1
 - **Fan-out / fan-in hotspots** — кто больше всех **зовёт** (fan-out) и кого
   больше всех **зовут** (fan-in). Кандидаты на god-object и узкие места. Размер
   списка — `analyze.topN` (дефолт 5).
-- **Cycles** — циклы в графе зависимостей контейнеров. Здесь
-  `orders_svc → billing_svc` и обратно через async-callback. Правило `acyclic`
-  срабатывает на любом цикле; `shortest` показывает кратчайший.
+- **Cycles** — циклы в графе зависимостей контейнеров, с учётом всех связей.
+  Здесь `orders_svc → billing_svc` и обратно через async-callback; `shortest`
+  показывает кратчайший. У правила `acyclic` граф уже: связи с тегом `async`,
+  люди и внешние системы в нём не учитываются, поэтому этот цикл нарушением не
+  будет.
 
 ## В CI: тренд без парсинга текста
 

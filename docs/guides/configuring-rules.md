@@ -3,7 +3,8 @@
 Встроенные правила — **opt-in**: если есть `aact.config.ts`, `aact check`
 запускает только те, что вы явно в нём перечислили. Конфиг без ключа `rules` или
 с пустым `rules: {}` не включает ни одного встроенного правила — `check`
-завершается с `No violations found.` и кодом `0`. Так конфиг всегда показывает,
+завершается с `No violations found.` и кодом `0`, но предупреждает
+`config.noRulesEnabled`: ничего не проверено. Так конфиг всегда показывает,
 что именно применяется, без невидимых дефолтов.
 
 Что запускается в зависимости от того, есть ли конфиг:
@@ -41,7 +42,7 @@ export default defineConfig({
 ```text
 Built-in
   ●  acl                 Containers calling external systems must be tagged as ACL (Anti-corruption Layer) [fix]
-  ○  acyclic             Dependency graph between containers must be acyclic (no cycles)
+  ○  acyclic             Dependency graph between our containers must be acyclic (no cycles); async relations and people / external systems don't count
   ○  apiGateway          ACL containers calling external systems must route through an API Gateway
   ●  crud                Direct database access only through repo/relay containers; repos must access databases only [fix]
   ●  dbPerService        Each database container must have a single owner (one repo/relay per DB) [fix]
@@ -90,7 +91,7 @@ rules: {
 1. **тег** (`repoTags` / `acl.tag` / `ownerTags`), либо
 2. **имя** контейнера (его alias, не label) по `*NamePatterns`.
 
-Теги `crud` / `dbPerService` сравниваются **без учёта регистра** (`$tags="Repo"` = `repo`).
+Теги ролей сравниваются **без учёта регистра** во всех правилах (`$tags="Repo"` = `repo`, `$tags="ACL"` = `acl`).
 Имя-паттерны — это **picomatch-globs с brace-expansion** и «умным» регистром:
 паттерн в нижнем регистре матчится **регистронезависимо**, а паттерн с
 заглавной буквой — **с учётом регистра** (заглавная отмечает границу слова в

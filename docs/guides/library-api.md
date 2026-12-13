@@ -57,8 +57,8 @@ for (const v of crudRule.check(model)) {
 ```
 
 `Violation` — это `{ target, targetKind: "element" | "boundary", message,
-sourceLocation? }`. Те же объекты (`aclRule`, `dbPerServiceRule`, …) лежат в
-`ruleRegistry`.
+sourceLocation?, relatedLocations? }`. Те же объекты (`aclRule`,
+`dbPerServiceRule`, …) лежат в `ruleRegistry`.
 
 ## Своё правило
 
@@ -144,7 +144,9 @@ for (const c of changes) console.log(" ", c.action, c.address);
 
 ## Сгенерировать артефакты
 
-`format.generate(model)` отдаёт `{ files: [{ path, content }] }`:
+`format.generate(model)` отдаёт `{ files: [{ path, content }], issues? }`;
+в `issues` — то, что целевой формат выразить не может (например, люди и
+границы в Compose):
 
 ```ts
 import { kubernetesFormat } from "aact";

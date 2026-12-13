@@ -29,8 +29,8 @@ export interface AclOptions {
    * Picomatch globs (case-insensitive). Container counts as an ACL
    * even without an explicit tag if its name matches any pattern.
    * Default covers common naming conventions: `*_adapter`,
-   * `*_wrapper`, `*_client`, `*_connector`, `*_integration` and
-   * PascalCase variants. Override in `aact.config.ts` for
+   * `*_wrapper`, `*_connector`, `*_integration` and their kebab-case
+   * and PascalCase variants. Override in `aact.config.ts` for
    * project-specific conventions.
    */
   readonly namePatterns?: readonly string[];

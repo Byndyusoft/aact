@@ -24,6 +24,7 @@ configuration plumbing.
 
 ```bash
 npx aact view                    # uses aact.config.ts in cwd
+npx aact view architecture.dsl   # or name the source, no config needed
 npx aact view --port 4321        # pin port (defaults to 3000 with auto-fallback)
 npx aact view --no-open          # skip auto-opening the browser
 npx aact view --diff main:architecture.dsl
@@ -42,9 +43,9 @@ place.
 
 `--diff <baseline>` loads the baseline once at boot (file path, git
 ref, or stdin with `--diff-format`) and keeps the current side live
-from `aact.config.ts`. The Changes layer rings added and changed
-elements, draws removed ones ghosted in their old place, and lists
-every change in the side panel.
+from the positional source or `aact.config.ts`. The Changes layer
+rings added and changed elements, draws removed ones ghosted in their
+old place, and lists every change in the side panel.
 
 ## What you see
 

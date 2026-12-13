@@ -21,9 +21,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Violation counts change on most real models. Review these before
 upgrading a CI gate.
 
-- **People, external systems and `async` relations** no longer count in
-  `acyclic`, `commonReuse` and `stableDependencies`; `crud` and
-  `dbPerService` ignore people, external systems and external databases.
+- **People and external systems** no longer count in `acyclic`,
+  `commonReuse` and `stableDependencies`, and `acyclic` also skips
+  relations tagged `async`; `crud` and `dbPerService` ignore people,
+  external systems and external databases.
 - **`acyclic` reports one violation per set of mutually dependent
   elements** instead of one per element, and names the shortest cycle
   (`a → b → a`). Long paths and lists are shortened.

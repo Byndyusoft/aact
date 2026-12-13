@@ -26,12 +26,16 @@ npx aact model --json   # нормализованный граф для аге�
 Роль контейнера правило определяет двумя путями: явный тег `$tags="..."` **или**
 имя по конвенции (запасной вариант для легаси- и AI-сгенерённых диаграмм без тегов).
 
-| Роль            | Тег                   | Имя (запасной вариант)                                                              | Кто читает             |
-| --------------- | --------------------- | ----------------------------------------------------------------------------------- | ---------------------- |
-| Репозиторий     | `repo`, `relay`       | `*_repo`, `*_repository`, `*_storage`, `*_dao`, `*_store` (+ PascalCase)            | `crud`, `dbPerService` |
-| ACL             | `acl`                 | `*_adapter`, `*_wrapper`, `*_client`, `*_connector`, `*_integration` (+ PascalCase) | `acl`, `apiGateway`    |
-| База данных     | — (вид `ContainerDb`) | —                                                                                   | `crud`, `dbPerService` |
-| Внешняя система | — (`System_Ext`)      | —                                                                                   | `acl`, `apiGateway`    |
+| Роль            | Тег                   | Имя (запасной вариант)                                                                | Кто читает                                           |
+| --------------- | --------------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Репозиторий     | `repo`, `relay`       | `*_repo`, `*_repository`, `*_storage`, `*_dao`, `*_store` (+ kebab-case и PascalCase) | `crud`, `dbPerService`                               |
+| ACL             | `acl`                 | `*_adapter`, `*_wrapper`, `*_connector`, `*_integration` (+ kebab-case и PascalCase)  | `acl`, `apiGateway`                                  |
+| База данных     | — (вид `ContainerDb`) | —                                                                                     | `crud`, `dbPerService` (внешние базы не проверяются) |
+| Внешняя система | — (`System_Ext`)      | —                                                                                     | `acl`, `apiGateway`                                  |
+
+Теги сравниваются без учёта регистра. Люди (`Person`) и внешние системы — не
+наши сервисы: `acyclic`, `commonReuse`, `stableDependencies`, `crud` и
+`dbPerService` их не учитывают.
 
 Теги в PlantUML задаются через `$tags`, несколько — через `+`:
 
@@ -108,11 +112,14 @@ aact перенаправляет `orders → orders_db` через уже су�
 
 ## Связи: sync / async
 
-`aact analyze` различает синхронные и асинхронные связи (правило `cohesion` считает
-все связи одинаково). Признак
+`aact analyze` различает синхронные и асинхронные связи. Признак
 берётся в таком порядке: явный тег `sync` / `async` на связи, иначе — подстрока в
 поле technology, сверяемая со списками `analyze.syncTechnologies` /
 `analyze.asyncTechnologies`.
+
+Правило `acyclic` не учитывает связи с тегом `async` — так обратный вызов через
+очередь не считается циклом. Ему важен только явный тег: technology (`Kafka`) на
+него не влияет. Остальные правила считают все связи одинаково.
 
 ```plantuml
 Rel(orders, billing, "charge", $tags="async")

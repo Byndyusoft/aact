@@ -50,6 +50,8 @@ npx aact diff architecture.dsl ./k8s/
 ```
 
 ```text
+aact diff architecture.dsl ./k8s/
+
   +1 element, -1 element, +1 relation, -2 relations, 1 technology change [structural]
 
   - Element orders-repo                  (Container)
@@ -75,8 +77,9 @@ npx aact diff architecture.dsl ./k8s/
   движок БД подменили.
 
 Внизу — классификация: `structural` (граф изменился), `semantic` (поменялся
-смысл — технология, теги), `cosmetic` (имена/метаданные). Косметику вывод по
-умолчанию сворачивает — здесь это метаданные workspace, которых у кластера нет.
+смысл — технология, теги), `cosmetic` (подписи, описания, метаданные).
+Косметику вывод по умолчанию сворачивает — здесь это метаданные workspace,
+которых у кластера нет.
 
 Сравнение **кросс-форматное**: aact приводит обе стороны к одной модели и не
 тонет в шуме представления. Так, `Orders DB` (DSL) и под `orders-db` (k8s) — это

@@ -39,6 +39,8 @@ aact достаёт с ref'а только то, что реально чита�
 MySQL»:
 
 ```text
+aact diff main:architecture.puml architecture.puml
+
   +1 element, +2 relations, -1 relation, 1 technology change [structural]
 
   ~ Group    Repository layer introduced between orders and orders_db (confidence 0.95)
@@ -59,8 +61,8 @@ MySQL»:
   Добавленный контейнер + переключённые связи он сворачивает в «введён слой
   репозитория (confidence 0.95)», а не вываливает четыре несвязанных строки.
 - **Классификация** — каждое изменение это `structural` (граф поменялся),
-  `semantic` (поменялся смысл — технология, теги) или `cosmetic` (порядок,
-  форматирование). Внизу — сводка.
+  `semantic` (поменялся смысл — технология, теги) или `cosmetic` (подписи,
+  описания, ссылки, метаданные workspace). Внизу — сводка.
 
 ## Визуально: `aact view --diff`
 
@@ -91,8 +93,10 @@ Exit-код `aact diff` — готовый гейт «архитектура п�
 
 `--json` отдаёт стабильный envelope; `data` содержит `summary`
 (`bySeverity` / `byAction` / `byEntity`), `changes`, `groups`, `baseline`,
-`current`. Флаг `--with-patch` добавляет `patch[]` — RFC 6902, применимый к
-нормализованной модели:
+`current`. Предупреждения загрузчика с обеих сторон попадают в `diagnostics`,
+а `context.side` называет источник стороны, к которой они относятся. Флаг
+`--with-patch` добавляет `patch[]` — RFC 6902, применимый к нормализованной
+модели:
 
 ```jsonc
 {
