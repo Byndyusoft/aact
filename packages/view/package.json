@@ -61,6 +61,7 @@
   },
   "dependencies": {
     "chokidar": "^5.0.0",
+    "crossws": "^0.4.17",
     "h3": "^2.0.8",
     "listhen": "^1.10.1"
   }

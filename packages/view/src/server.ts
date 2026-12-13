@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { AnalysisReport, DiffData, Model } from "aact";
+import nodeWebSocketAdapter from "crossws/adapters/node";
 import { H3, defineWebSocketHandler, toNodeHandler } from "h3";
 import { listen, type CrossWSOptions, type Listener } from "listhen";
 
@@ -355,8 +356,14 @@ export const startServer = async (
     showURL: false,
     qr: false,
     public: false,
-    ws: { resolve: resolveWebSocketHooks },
   });
+
+  // WebSockets are wired here rather than through listhen's `ws` option,
+  // which prints an "experimental websocket API" warning on every start.
+  listener.server.on(
+    "upgrade",
+    nodeWebSocketAdapter({ resolve: resolveWebSocketHooks }).handleUpgrade,
+  );
 
   const url = listener.url;
 

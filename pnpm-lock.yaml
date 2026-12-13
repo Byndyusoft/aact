@@ -150,6 +150,9 @@ importers:
       chokidar:
         specifier: ^5.0.0
         version: 5.0.0
+      crossws:
+        specifier: ^0.4.17
+        version: 0.4.17(srvx@1.0.8)
       h3:
         specifier: ^2.0.8
         version: 2.0.8(crossws@0.4.17(srvx@1.0.8))
