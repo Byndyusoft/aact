@@ -197,7 +197,7 @@ pnpm test:mutation   # Stryker mutation testing
 **Test quality metrics:**
 
 - **Coverage** (v8) thresholds in CI — statements ≥95%, branches ≥85%, functions ≥95%, lines ≥95%
-- **Mutation score** (Stryker) ≥95% — every meaningful change to the source must break at least one test
+- **Mutation testing** (Stryker, `pnpm test:mutation`), run on demand — checks that a meaningful change to the source breaks at least one test
 - **Property-based** (`@fast-check/vitest`) tests on option-bearing rules — guards against the "hardcoded literal where the option should be read" bug
 - **Inline snapshots** on generators for output-format regression pins
 - **E2E** on the `init → check → fix → recheck` chain via `npx aact` in a subprocess

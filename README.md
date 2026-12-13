@@ -205,7 +205,7 @@ pnpm test:mutation   # Stryker mutation testing
 **Метрики качества тестов:**
 
 - **Coverage** (v8): порог в CI — statements ≥95%, branches ≥85%, functions ≥95%, lines ≥95%
-- **Mutation score** (Stryker) ≥95% — каждое смысловое изменение в исходнике должно ломать хотя бы один тест
+- **Мутационное тестирование** (Stryker, `pnpm test:mutation`) — запускается вручную: проверяет, что смысловое изменение в исходнике ломает хотя бы один тест
 - **Property-based** (`@fast-check/vitest`) на option-bearing правилах — защита от «hardcoded literal where option should be read» бага
 - **Inline snapshots** на генераторах для regression-pin'а формата вывода
 - **E2E** на цепочке `init → check → fix → recheck` через `npx aact` в subprocess
