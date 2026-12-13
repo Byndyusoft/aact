@@ -887,7 +887,10 @@ describe("aact generate", () => {
 
     const data = envelope.data as Record<string, unknown>;
     expect(data.outputSink).toBe("file");
-    expect(data.outputPath).toBe(outFile);
+    // Separators may differ on Windows; the path itself must not.
+    expect(path.normalize(data.outputPath as string)).toBe(
+      path.normalize(outFile),
+    );
 
     const written = await fs.readFile(outFile, "utf8");
     expect(written).toContain("@startuml");

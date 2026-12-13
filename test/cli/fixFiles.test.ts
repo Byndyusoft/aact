@@ -56,15 +56,19 @@ describe("assertUnchanged", () => {
 });
 
 describe("writeFileAtomic", () => {
-  it("keeps the file mode and leaves no temporary file", async () => {
-    const file = path.join(dir, "a.puml");
-    await writeFile(file, "old");
-    await chmod(file, 0o640);
-    await writeFileAtomic(file, "new");
-    expect(await readFile(file, "utf8")).toBe("new");
-    expect((await stat(file)).mode & 0o777).toBe(0o640);
-    expect(await readdir(dir)).toEqual(["a.puml"]);
-  });
+  // Windows has no POSIX mode bits to keep.
+  it.skipIf(process.platform === "win32")(
+    "keeps the file mode and leaves no temporary file",
+    async () => {
+      const file = path.join(dir, "a.puml");
+      await writeFile(file, "old");
+      await chmod(file, 0o640);
+      await writeFileAtomic(file, "new");
+      expect(await readFile(file, "utf8")).toBe("new");
+      expect((await stat(file)).mode & 0o777).toBe(0o640);
+      expect(await readdir(dir)).toEqual(["a.puml"]);
+    },
+  );
 
   it("writes through a symlink, keeping the link", async () => {
     const target = path.join(dir, "real.puml");

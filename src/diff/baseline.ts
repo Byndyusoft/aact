@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -288,9 +289,20 @@ const toRepoPath = (file: string, mirrorRoot: string): string =>
 const escapeRegExp = (text: string): string =>
   text.replaceAll(/[$()*+.?[\\\]^{|}]/g, String.raw`\$&`);
 
-/** Absolute paths under `treeRoot` mentioned in `text`. */
-const pathPattern = (treeRoot: string): RegExp =>
-  new RegExp(`${escapeRegExp(treeRoot)}(?:[\\\\/]([^\\s"'\`()<>,;]*))?`, "g");
+/**
+ * Absolute paths under `treeRoot` mentioned in `text`. Either separator
+ * matches: loaders report Windows paths with `/` as often as with `\`
+ * (and Windows paths ignore case).
+ */
+const SEPARATOR = String.raw`[\\/]`;
+
+const pathPattern = (treeRoot: string): RegExp => {
+  const root = treeRoot.split(/[\\/]/).map(escapeRegExp).join(SEPARATOR);
+  return new RegExp(
+    `${root}(?:${SEPARATOR}([^\\s"'\`()<>,;]*))?`,
+    process.platform === "win32" ? "gi" : "g",
+  );
+};
 
 /** Drop a trailing sentence period or `:line:col` from a matched path. */
 const trimPathTail = (rest: string): { path: string; tail: string } => {
@@ -662,7 +674,10 @@ export const loadBaseline = async (
   let pathForLoad = arg;
   const scratchDir =
     arg === "-" || gitObject
-      ? mkdtempSync(path.join(tmpdir(), "aact-diff-"))
+      ? // The real path: on Windows `tmpdir()` can be an 8.3 short name
+        // (`RUNNER~1`) that loaders expand, and scratch paths in their
+        // messages would no longer match.
+        realpathSync.native(mkdtempSync(path.join(tmpdir(), "aact-diff-")))
       : undefined;
 
   try {

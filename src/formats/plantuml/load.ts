@@ -280,7 +280,10 @@ const expandPlantumlIncludes = async (
   const absPath = path.resolve(filepath);
   // Keyed by the real path, so a cycle through a symlink (`loop -> .`)
   // is caught instead of recursing until ELOOP.
-  const key = includeKey(await realpathOf(ctx, absPath));
+  // A path that does not exist keeps its spelling: on a case-insensitive
+  // platform `CASE.puml` may still close a cycle through `case.puml`, and
+  // a real miss surfaces when the file is read.
+  const key = includeKey(await realpathOf(ctx, absPath).catch(() => absPath));
   if (ctx.stack.has(key)) {
     throw new Error(`PlantUML include cycle detected: ${absPath}`);
   }
