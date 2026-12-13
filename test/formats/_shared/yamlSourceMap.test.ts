@@ -1,10 +1,13 @@
-import { isMap, parseDocument } from "yaml";
+import { isMap, parseAllDocuments, parseDocument } from "yaml";
 
 import {
+  assertYamlParsed,
   findKeyPair,
   keyLocation,
   rangeToLocation,
   valueLocationFor,
+  YAML_PARSE_OPTIONS,
+  YamlParseError,
 } from "../../../src/formats/_shared/yamlSourceMap";
 
 const sample = `services:
@@ -140,5 +143,94 @@ describe("valueLocationFor", () => {
 
   it("returns undefined when map node is undefined", () => {
     expect(valueLocationFor(table(), undefined, "x")).toBeUndefined();
+  });
+});
+
+describe("findKeyPair — merge keys", () => {
+  const merged = `base: &base
+  depends_on: db
+  image: base
+other: &other
+  image: other
+  ports: x
+svc:
+  <<: [*base, *other]
+  image: own
+inline:
+  <<: {extra: 1}
+twice:
+  <<: [*other, *other]
+`;
+  const doc = () => parseDocument(merged, YAML_PARSE_OPTIONS);
+  const node = (d: ReturnType<typeof doc>, key: string) =>
+    d.get(key, true) as Parameters<typeof findKeyPair>[0];
+
+  it("own keys win over merged ones", () => {
+    const d = doc();
+    const pair = findKeyPair(node(d, "svc"), "image", d);
+    expect((pair?.value as { value: unknown }).value).toBe("own");
+  });
+
+  it("follows merge sources in order, pointing at the anchor", () => {
+    const d = doc();
+    const t = { source: merged, file: "x.yml" };
+    expect(
+      valueLocationFor(t, node(d, "svc"), "depends_on", d)?.start.line,
+    ).toBe(2);
+    expect(valueLocationFor(t, node(d, "svc"), "ports", d)?.start.line).toBe(6);
+  });
+
+  it("follows an inline merge map without a document", () => {
+    const d = doc();
+    expect(findKeyPair(node(d, "inline"), "extra")).toBeDefined();
+  });
+
+  it("does not resolve aliases without a document", () => {
+    const d = doc();
+    expect(findKeyPair(node(d, "svc"), "depends_on")).toBeUndefined();
+  });
+
+  it("visits a repeated merge source once and misses cleanly", () => {
+    const d = doc();
+    expect(findKeyPair(node(d, "twice"), "nope", d)).toBeUndefined();
+  });
+
+  it("recognises a plain `<<` key parsed without merge support", () => {
+    const d = parseDocument(merged);
+    expect(findKeyPair(node(d, "svc"), "depends_on", d)).toBeDefined();
+  });
+});
+
+describe("YamlParseError / assertYamlParsed", () => {
+  it("passes clean documents through", () => {
+    expect(() => {
+      assertYamlParsed(parseDocument("a: 1"), "f.yml", "Test");
+    }).not.toThrow();
+  });
+
+  it("summarises errors with file:line:col and caps the list at five", () => {
+    const bad = Array.from({ length: 7 }, (_, i) => `k${i}: [`).join("\n---\n");
+    const docs = parseAllDocuments(bad);
+    let error: unknown;
+    try {
+      assertYamlParsed(docs, "f.yml", "Test");
+    } catch (error_) {
+      error = error_;
+    }
+    expect(error).toBeInstanceOf(YamlParseError);
+    const e = error as YamlParseError;
+    expect(e.message).toMatch(
+      /^Failed to parse Test YAML f\.yml:\n {2}f\.yml:\d+:\d+ /,
+    );
+    expect(e.message).toMatch(/\.\.\.and \d+ more\.$/);
+    expect(e.file).toBe("f.yml");
+    expect(e.line).toBeGreaterThan(0);
+    expect(e.column).toBeGreaterThan(0);
+  });
+
+  it("falls back to ? when an error has no position", () => {
+    const e = new YamlParseError("Test", "f.yml", [{ message: "boom" }]);
+    expect(e.message).toContain("f.yml:?:? boom");
+    expect(e.line).toBeUndefined();
   });
 });

@@ -28,6 +28,20 @@ describe("stringSimilarity", () => {
     expect(stringSimilarity("", "")).toBe(1);
   });
 
+  it("handles strings longer than the reused scratch rows", () => {
+    // 200 chars, 10 substitutions → distance 10. A short pair afterwards
+    // still scores correctly on the grown buffers.
+    const a = "x".repeat(200);
+    const b = "y".repeat(10) + "x".repeat(190);
+    expect(stringSimilarity(a, b)).toBeCloseTo(1 - 10 / 200, 10);
+    expect(stringSimilarity("kitten", "sitting")).toBeCloseTo(1 - 3 / 7, 10);
+  });
+
+  it("compares astral characters as code points", () => {
+    expect(stringSimilarity("a😀", "a😀")).toBe(1);
+    expect(stringSimilarity("a😀b", "a😁b")).toBeLessThan(1);
+  });
+
   it("falls between 0 and 1 for partial overlap", () => {
     const s = stringSimilarity("apiV1", "apiV2");
     expect(s).toBeGreaterThan(0);

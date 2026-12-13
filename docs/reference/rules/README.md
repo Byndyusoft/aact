@@ -8,7 +8,7 @@ rule's own metadata — description, rationale, and good/bad examples.
 | Rule | Fix | Description |
 | --- | :---: | --- |
 | [`acl`](./acl.md) | 🔧 | Containers calling external systems must be tagged as ACL (Anti-corruption Layer) |
-| [`acyclic`](./acyclic.md) |  | Dependency graph between containers must be acyclic (no cycles) |
+| [`acyclic`](./acyclic.md) |  | Dependency graph between our containers must be acyclic (no cycles); async relations and people / external systems don't count |
 | [`apiGateway`](./apiGateway.md) |  | ACL containers calling external systems must route through an API Gateway |
 | [`crud`](./crud.md) | 🔧 | Direct database access only through repo/relay containers; repos must access databases only |
 | [`dbPerService`](./dbPerService.md) | 🔧 | Each database container must have a single owner (one repo/relay per DB) |

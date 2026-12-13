@@ -25,6 +25,12 @@ describe("detectNamingConvention", () => {
     ).toBe("camel");
   });
 
+  it("counts a digit before the hump as camelCase", () => {
+    expect(
+      detectNamingConvention(modelOf(["service1", "service1Db", "svc2Api"])),
+    ).toBe("camel");
+  });
+
   it("detects kebab-case", () => {
     expect(
       detectNamingConvention(modelOf(["orders-api", "orders-db", "user-svc"])),

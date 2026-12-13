@@ -1,11 +1,22 @@
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
 
 import type { AactConfig, DiffData, Model } from "aact";
 import { analyzeArchitecture, computeDiff, loadBaseline } from "aact";
 
+import { runChecks } from "./check.js";
+import { errorLocation } from "./errors.js";
 import { loadModelFromConfig } from "./load-model.js";
-import type { ModelEnvelope, ServerHandle, ViewError } from "./server.js";
+import type {
+  ErrorLocation,
+  ModelEnvelope,
+  ServerHandle,
+  ViewError,
+} from "./server.js";
 import { startServer } from "./server.js";
+import type { WatcherHandle } from "./watcher.js";
 import { startWatcher } from "./watcher.js";
 
 /**
@@ -16,8 +27,17 @@ import { startWatcher } from "./watcher.js";
  * time. It just hosts the UI on top of what's already in memory.
  */
 export interface RunWorkbenchOptions {
-  /** Loaded + validated `aact.config.ts` payload. */
-  readonly config: AactConfig;
+  /** Loaded + validated `aact.config.ts` payload. `null` when there
+   *  is none yet: the workbench shows how to create one and calls
+   *  `loadConfig` whenever something changes in `cwd`. */
+  readonly config: AactConfig | null;
+  /** Loads the config once one exists; throws while there is none. */
+  readonly loadConfig?: () => Promise<{
+    readonly config: AactConfig;
+    readonly configPath: string | null;
+  }>;
+  /** Directory watched for a new config; defaults to `process.cwd()`. */
+  readonly cwd?: string;
   /** Absolute path to the resolved config file, or `null` when the
    *  caller (rarely) skipped config discovery. */
   readonly configPath: string | null;
@@ -46,7 +66,19 @@ export interface RunWorkbenchResult {
    *  before binding. Surfaced on the core CLI's `ViewData`
    *  envelope so CI / agents can pick up where the session went. */
   readonly url: string | null;
+  /** Why the boot failed, when `exitCode` is `2`. The core CLI turns it
+   *  into a `view.bootFailed` diagnostic so `--json` callers see it. */
+  readonly error?: string;
 }
+
+/** Options once a config is in hand. */
+type Loaded = RunWorkbenchOptions & { readonly config: AactConfig };
+
+/** The loader's "no config anywhere" error (a ToolError kind). */
+const isMissingConfig = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  (error as { kind?: unknown }).kind === "config.missingSource";
 
 const sourceOf = (config: AactConfig): string =>
   typeof config.source === "string" ? config.source : config.source.path;
@@ -66,13 +98,58 @@ interface CachedBaseline {
   readonly format: string;
 }
 
+/**
+ * Version of the installed `aact`, for the envelope `meta`. aact does
+ * not export it, so walk up from the resolved entry point to its
+ * package.json. Informational only: "unknown" on any failure.
+ */
+const readAactVersion = async (): Promise<string> => {
+  try {
+    const require = createRequire(import.meta.url);
+    let dir = path.dirname(require.resolve("aact"));
+    for (;;) {
+      const manifest = path.join(dir, "package.json");
+      try {
+        const pkg = JSON.parse(await readFile(manifest, "utf8")) as {
+          name?: unknown;
+          version?: unknown;
+        };
+        if (pkg.name === "aact" && typeof pkg.version === "string") {
+          return pkg.version;
+        }
+      } catch {
+        // no manifest at this level — keep walking up
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) return "unknown";
+      dir = parent;
+    }
+  } catch {
+    return "unknown";
+  }
+};
+
 const loadDiffBaseline = async (
-  options: RunWorkbenchOptions,
+  options: Loaded,
 ): Promise<CachedBaseline | undefined> => {
   if (!options.diffBaseline) return undefined;
+  // Same as `aact diff`: a baseline in the configured format is read
+  // with the configured source options (e.g. compose `naming`), so an
+  // unchanged file does not diff against itself.
+  const source = options.config.source;
+  const configured =
+    typeof source === "string" || source.type === undefined
+      ? {}
+      : {
+          fallbackFormat: source.type,
+          ...(source.options === undefined
+            ? {}
+            : { optionsByFormat: { [source.type]: source.options } }),
+        };
   const result = await loadBaseline({
     arg: options.diffBaseline,
     sideLabel: "baseline",
+    ...configured,
     ...(options.diffBaselineFormat
       ? { formatOverride: options.diffBaselineFormat }
       : {}),
@@ -88,7 +165,7 @@ const loadDiffBaseline = async (
  *  Mirrors the wider `aact model --json` envelope so the SPA can
  *  reuse aact's contract — schemaVersion stays at `1`. */
 const buildEnvelope = async (
-  options: RunWorkbenchOptions,
+  options: Loaded,
   aactVersion: string,
   baseline: CachedBaseline | undefined,
 ): Promise<ModelEnvelope> => {
@@ -102,6 +179,9 @@ const buildEnvelope = async (
     model,
     options.config.analyze,
   );
+  // Rule violations for the Issues layer — same rules and options as
+  // `aact check`.
+  const check = runChecks(model, options.config);
   // Compute diff against the cached baseline when diff mode is on.
   // Reuses the same `computeDiff` the CLI runs — no second pipeline.
   let diff: { baselineModel: Model; data: DiffData } | undefined;
@@ -127,6 +207,7 @@ const buildEnvelope = async (
       model,
       issues: [...issues],
       analysis,
+      check,
       ...(diff ? { diff } : {}),
     },
     diagnostics: [],
@@ -143,13 +224,21 @@ const buildReloadError = (
   options: RunWorkbenchOptions,
   error: unknown,
   startedAt: number,
-): ViewError => ({
-  message: error instanceof Error ? error.message : String(error),
-  source: sourceOf(options.config),
-  configPath: options.configPath,
-  durationMs: Math.round(performance.now() - startedAt),
-  at: new Date().toISOString(),
-});
+): ViewError => {
+  const source = options.config ? sourceOf(options.config) : "";
+  return {
+    message: error instanceof Error ? error.message : String(error),
+    source,
+    configPath: options.configPath,
+    durationMs: Math.round(performance.now() - startedAt),
+    at: new Date().toISOString(),
+    ...withLocation(errorLocation(error, source)),
+  };
+};
+
+const withLocation = (
+  location: ErrorLocation | undefined,
+): { location?: ErrorLocation } => (location ? { location } : {});
 
 /**
  * Lifecycle entry point invoked by the core `aact view` subcommand
@@ -173,27 +262,27 @@ export const runWorkbench = async (
   // Resolve aact version lazily — it's only surfaced on the
   // envelope `meta`, no need to crash the boot if the workspace
   // is mid-rebuild. Falls back to "unknown".
-  let aactVersion = "unknown";
-  try {
-    const mod = (await import("aact")) as Record<string, unknown>;
-    if (typeof mod.aactVersion === "string") aactVersion = mod.aactVersion;
-  } catch {
-    // ignore — version is informational only
-  }
+  const aactVersion = await readAactVersion();
 
   let server: ServerHandle | undefined;
 
   try {
     const authToken = createAuthToken();
+    const dir = options.cwd ?? process.cwd();
+    let loaded: Loaded | null = options.config ? (options as Loaded) : null;
+    if (!loaded && !options.loadConfig) {
+      throw new Error("No aact config to show, and no way to load one.");
+    }
     // Load the diff baseline once at boot — git refs are immutable
     // and file paths are taken at session start. The watcher only
     // tracks the current side; baseline never reloads.
-    const baseline = await loadDiffBaseline(options);
-    const envelope = await buildEnvelope(options, aactVersion, baseline);
+    let baseline = loaded ? await loadDiffBaseline(loaded) : undefined;
     server = await startServer({
       ...(options.port === undefined ? {} : { port: options.port }),
       ...(options.noOpen === undefined ? {} : { noOpen: options.noOpen }),
-      initialEnvelope: envelope,
+      initialEnvelope: loaded
+        ? await buildEnvelope(loaded, aactVersion, baseline)
+        : { waiting: { dir } },
       authToken,
     });
 
@@ -207,36 +296,78 @@ export const runWorkbench = async (
       // eslint-disable-next-line no-console
       console.log(`  diff baseline: ${baseline.source} (${baseline.format})`);
     }
-    // eslint-disable-next-line no-console
-    console.log(
-      `  watching ${sourceOf(options.config)} for changes (Ctrl-C to stop)`,
-    );
 
-    const watcher = startWatcher({
-      paths: [sourceOf(options.config)],
-      onChange: async () => {
-        const startedAt = performance.now();
-        try {
-          const next = await buildEnvelope(options, aactVersion, baseline);
-          server?.broadcast(next);
-          // eslint-disable-next-line no-console
-          console.log(
-            `  ↻ reloaded (${Object.keys(next.data.model.elements).length} elements, ${next.data.issues.length} issues)`,
-          );
-        } catch (error) {
-          const viewError = buildReloadError(options, error, startedAt);
-          server?.broadcastError(viewError);
-          // eslint-disable-next-line no-console
-          console.error(`  ✗ reload failed: ${viewError.message}`);
-        }
-      },
-      onError: (error) => {
-        const viewError = buildReloadError(options, error, performance.now());
+    const reload = async (current: Loaded): Promise<void> => {
+      const startedAt = performance.now();
+      try {
+        const next = await buildEnvelope(current, aactVersion, baseline);
+        server?.broadcast(next);
+        // eslint-disable-next-line no-console
+        console.log(
+          `  ↻ reloaded (${Object.keys(next.data.model.elements).length} elements, ${next.data.issues.length} issues)`,
+        );
+      } catch (error) {
+        const viewError = buildReloadError(current, error, startedAt);
         server?.broadcastError(viewError);
         // eslint-disable-next-line no-console
-        console.error(`  ✗ watcher failed: ${viewError.message}`);
-      },
-    });
+        console.error(`  ✗ reload failed: ${viewError.message}`);
+      }
+    };
+    const onWatchError = (error: unknown): void => {
+      const viewError = buildReloadError(
+        loaded ?? options,
+        error,
+        performance.now(),
+      );
+      server?.broadcastError(viewError);
+      // eslint-disable-next-line no-console
+      console.error(`  ✗ watcher failed: ${viewError.message}`);
+    };
+    const watchSource = (current: Loaded): WatcherHandle => {
+      // eslint-disable-next-line no-console
+      console.log(
+        `  watching ${sourceOf(current.config)} for changes (Ctrl-C to stop)`,
+      );
+      return startWatcher({
+        paths: [sourceOf(current.config)],
+        onChange: () => reload(current),
+        onError: onWatchError,
+      });
+    };
+
+    let watcher: WatcherHandle;
+    if (loaded) {
+      watcher = watchSource(loaded);
+    } else {
+      // eslint-disable-next-line no-console
+      console.log(
+        `  no aact config in ${dir} — run \`npx aact init\`; waiting for one (Ctrl-C to stop)`,
+      );
+      // Wait for a config to appear next to us, then switch to
+      // watching the source it names.
+      const { loadConfig } = options;
+      if (!loadConfig) throw new Error("unreachable: checked above");
+      const waitWatcher: WatcherHandle = startWatcher({
+        paths: [dir],
+        depth: 0,
+        onChange: async () => {
+          if (loaded) return;
+          try {
+            const found = await loadConfig();
+            loaded = { ...options, ...found };
+          } catch (error) {
+            if (!isMissingConfig(error)) onWatchError(error);
+            return;
+          }
+          baseline = await loadDiffBaseline(loaded).catch(() => undefined);
+          await reload(loaded);
+          watcher = watchSource(loaded);
+          await waitWatcher.close();
+        },
+        onError: onWatchError,
+      });
+      watcher = waitWatcher;
+    }
 
     await new Promise<void>((resolve) => {
       const cleanup = (signal: NodeJS.Signals): void => {
@@ -257,12 +388,7 @@ export const runWorkbench = async (
     return { exitCode: 0, url: server.url };
   } catch (error) {
     if (server) await server.close().catch(() => {});
-    // eslint-disable-next-line no-console
-    console.error(
-      `aact view boot failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-    return { exitCode: 2, url: server?.url ?? null };
+    const message = error instanceof Error ? error.message : String(error);
+    return { exitCode: 2, url: server?.url ?? null, error: message };
   }
 };

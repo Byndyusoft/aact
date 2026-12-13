@@ -24,6 +24,7 @@ configuration plumbing.
 
 ```bash
 npx aact view                    # uses aact.config.ts in cwd
+npx aact view architecture.dsl   # or name the source, no config needed
 npx aact view --port 4321        # pin port (defaults to 3000 with auto-fallback)
 npx aact view --no-open          # skip auto-opening the browser
 npx aact view --diff main:architecture.dsl
@@ -42,36 +43,41 @@ place.
 
 `--diff <baseline>` loads the baseline once at boot (file path, git
 ref, or stdin with `--diff-format`) and keeps the current side live
-from `aact.config.ts`. The canvas colors changed nodes / relations;
-the right panel shows the diff summary, grouped architectural changes,
-and primitive changes.
+from the positional source or `aact.config.ts`. The Changes layer
+rings added and changed elements, draws removed ones ghosted in their
+old place, and lists every change in the side panel.
 
 ## What you see
 
-The canvas follows the Simon Brown C4 reference palette (Person
-deep blue, System mid blue, Container lighter, Component lightest,
-externals neutral slate). Three view modes in the top bar:
+Standard C4 notation: Person, box, database cylinder, queue pipe,
+dashed relationships and boundaries, the Simon Brown palette, a view
+title and a legend of what is on the canvas. Light and dark themes
+follow the system setting or a choice in the top bar.
 
-- **Drill** — classic C4 levels. Double-click a boundary to descend;
-  breadcrumb walks back up.
-- **Expand** — toggle boundaries open inline; parents stay visible
-  so cross-context interactions read in one frame.
-- **Flat** — every boundary expanded at once; read-only big-picture
-  view.
+Three view modes:
 
-Two more topbar toggles cover edge presentation:
+- **Drill** — one C4 level at a time. Double-click a system to open
+  its container view: its containers inside a frame, the people and
+  systems they talk to outside it. The breadcrumb walks back up.
+- **Expand** — open boundaries in place; everything else stays.
+- **Flat** — every boundary open at once.
 
-- **Edge style** — Curve / Smooth / Step. Personal preference,
-  persisted in localStorage.
-- **Edge filter** — All / Cross-BC. In Cross-BC mode intra-boundary
-  relations fade to background and inter-context interactions light
-  up; useful when an API gateway has many fan-outs and you want to
-  see which Bounded Contexts actually talk.
+The layer button (A) shows **Issues**: violations of the rules enabled
+in `aact.config.ts` (the same rules `aact check` runs) as rings and
+counts on the canvas, loader warnings, dependency cycles and fan-in /
+fan-out. With `--diff` it shows **Changes** instead.
 
-Hover a node to highlight only the edges incident to it; everything
-else dims. The right-side details panel shows the selected
-element / boundary's tags, technology, source location (clickable —
-opens your IDE), properties, and outgoing relations.
+With no `aact.config.ts` yet, `aact view` opens on a page that says to
+run `npx aact init`, and loads the model as soon as a config appears.
+A config that exists but does not load still fails as a tool error.
+
+Click an element, boundary or relationship to inspect it: source
+location (opens your editor), relationships, issues, and what is one and
+two relationships away. H steps the focus through 1 hop, 2 hops and off.
+⌘K finds any element, boundary or relationship (⇧↵ opens it isolated);
+the download button exports the view as SVG or PNG. View options hide
+descriptions, technology or the legend; zoomed far out, descriptions
+and relationship labels drop away on their own.
 
 The full visual + interaction spec lives in [`DESIGN.md`](./DESIGN.md).
 
@@ -79,9 +85,9 @@ The full visual + interaction spec lives in [`DESIGN.md`](./DESIGN.md).
 
 A chokidar watcher debounces source changes by 80ms and coalesces
 in-flight reloads. When the parser fails (broken DSL syntax) the
-last good model stays on screen and the status pill flips to
-"error" with the parser message — restoring the file recovers via
-the next successful broadcast.
+last good model stays on screen, greyed, under a banner with the
+parser message and a link to the failing line — fixing the file
+recovers on the next save.
 
 ## Protocol vs CLI `ViewData`
 
@@ -125,9 +131,6 @@ These are flagged but not built:
   V > 500. Canonical fix: ship `elkjs/lib/elk-worker.min.js` as a
   static asset via Vite `?url` + `new ELK({ workerUrl })` so ELK
   spawns its own sub-worker out of the main thread.
-- **Search / filter by name.**
-- **Focus mode** — pick a node, dim all non-1-hop-neighbours.
-- **Export to SVG / PNG.**
 
 ## License
 

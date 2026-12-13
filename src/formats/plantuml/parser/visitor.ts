@@ -20,7 +20,6 @@ import type { SourceLocation, SourcePosition } from "../../../model";
 import { unescapePlantumlText } from "../strings";
 import type {
   ArgumentValue,
-  BareToken,
   BoundaryMacro,
   BoundaryMacroName,
   DiagramName,
@@ -33,7 +32,6 @@ import type {
   LayoutMacro,
   NamedArg,
   RelationMacro,
-  StringLiteral as AstStringLiteral,
 } from "./ast";
 import { c4PumlParser } from "./parser";
 
@@ -278,6 +276,16 @@ interface RelationFlags {
 }
 
 const RELATION_FLAGS: ReadonlyMap<string, RelationFlags> = new Map([
+  [
+    "RelGeneric",
+    {
+      macroName: "Rel_",
+      bidirectional: false,
+      back: false,
+      neighbor: false,
+      indexed: false,
+    },
+  ],
   [
     "Rel",
     {
@@ -688,6 +696,85 @@ const RELATION_FLAGS: ReadonlyMap<string, RelationFlags> = new Map([
   ],
 ]);
 
+/** The single token an `argAtom` CST node holds. */
+const atomToken = (cst: CstNode): IToken => {
+  const keyword = (cst.children as { keywordArgValue?: CstNode[] })
+    .keywordArgValue;
+  return keyword ? firstChildToken(keyword[0]) : firstChildToken(cst);
+};
+
+const atomValue = (t: IToken, file: string): ArgumentValue => {
+  const name = t.tokenType.name;
+  if (name === "StringLiteral" || name === "SingleStringLiteral") {
+    return {
+      kind: "string",
+      range: tokenRange(t, file),
+      value: unwrapStringLiteral(t.image),
+    };
+  }
+  // Integers land as bareToken too — `argString` returns `.value`, and
+  // `coerceOrder` applies `Number()` consistently with the quoted
+  // numeric form `$index="3"`.
+  return { kind: "bareToken", range: tokenRange(t, file), value: t.image };
+};
+
+/** True for the `$e_index` slot of a dynamic `Rel_(…)`: an `Index()`
+ *  call, a number, a string or a `$variable` — never an alias. */
+const isIndexArgument = (value: ArgumentValue): boolean =>
+  value.kind !== "bareToken" ||
+  /^-?\d+$/u.test(value.value) ||
+  value.value.startsWith("$");
+
+type Direction = "D" | "U" | "L" | "R";
+
+const ARROW_DIRECTIONS: Readonly<Record<string, Direction>> = {
+  d: "D",
+  down: "D",
+  u: "U",
+  up: "U",
+  l: "L",
+  left: "L",
+  r: "R",
+  right: "R",
+};
+
+/** `"-UP->>"` → `U`; undefined when the arrow names no direction. */
+const arrowDirection = (
+  value: ArgumentValue | undefined,
+): Direction | undefined => {
+  if (value?.kind !== "string" && value?.kind !== "bareToken") return undefined;
+  const m = /[-.](up|down|left|right|u|d|l|r)[-.]/iu.exec(value.value);
+  return m ? ARROW_DIRECTIONS[m[1].toLowerCase()] : undefined;
+};
+
+/**
+ * Generic `Rel_` — C4.puml declares `Rel_(from, to, label, direction)`
+ * and `Rel_(from, to, label, techn, direction)`; C4_Dynamic.puml adds
+ * a leading `$e_index` to both. The arrow is always the last
+ * positional; six positionals, or five led by an index value, are the
+ * dynamic form.
+ */
+const splitGenericRel = (
+  positionals: readonly ArgumentValue[],
+): {
+  index?: ArgumentValue;
+  positionals: readonly ArgumentValue[];
+  direction?: Direction;
+} => {
+  const dynamic =
+    positionals.length >= 6 ||
+    (positionals.length === 5 && isIndexArgument(positionals[0]));
+  const rest = dynamic ? positionals.slice(1) : positionals;
+  if (rest.length < 4) {
+    return { index: dynamic ? positionals[0] : undefined, positionals: rest };
+  }
+  return {
+    index: dynamic ? positionals[0] : undefined,
+    positionals: rest.slice(0, -1),
+    direction: arrowDirection(rest.at(-1)),
+  };
+};
+
 // ── Visitor ─────────────────────────────────────────────────────────
 
 const BaseVisitor = c4PumlParser.getBaseCstVisitorConstructor();
@@ -875,10 +962,15 @@ class C4PumlAstBuilder extends BaseVisitor {
     const args = this.argList(children.argList[0]);
     // `RelIndex*` first positional is `$e_index` — split it out so
     // toModel doesn't have to re-derive variant flavour.
-    const indexPositional = flags.indexed ? args.positionals[0] : undefined;
-    const restPositionals = flags.indexed
-      ? args.positionals.slice(1)
-      : args.positionals;
+    const generic =
+      flags.macroName === "Rel_"
+        ? splitGenericRel(args.positionals)
+        : undefined;
+    const indexPositional =
+      generic?.index ?? (flags.indexed ? args.positionals[0] : undefined);
+    const restPositionals =
+      generic?.positionals ??
+      (flags.indexed ? args.positionals.slice(1) : args.positionals);
     const endToken = children.RParen?.[0] ?? lastTokenIn(cst, keywordToken);
     return {
       kind: "relationMacro",
@@ -887,7 +979,7 @@ class C4PumlAstBuilder extends BaseVisitor {
       bidirectional: flags.bidirectional,
       back: flags.back,
       neighbor: flags.neighbor,
-      direction: flags.direction,
+      direction: generic ? generic.direction : flags.direction,
       indexPositional,
       positionals: restPositionals,
       namedArgs: args.knownNamed,
@@ -977,69 +1069,45 @@ class C4PumlAstBuilder extends BaseVisitor {
   argValue(cst: CstNode): ArgumentValue {
     const file = this.filePath;
     const children = cst.children as {
-      StringLiteral?: IToken[];
-      SingleStringLiteral?: IToken[];
-      IntegerLiteral?: IToken[];
-      Identifier?: IToken[];
-      NamedArgKey?: IToken[];
       functionCallValue?: CstNode[];
-      keywordArgValue?: CstNode[];
+      argAtom?: CstNode[];
     };
-    const stringToken =
-      children.StringLiteral?.[0] ?? children.SingleStringLiteral?.[0];
-    if (stringToken) {
-      const lit: AstStringLiteral = {
-        kind: "string",
-        range: tokenRange(stringToken, file),
-        value: unwrapStringLiteral(stringToken.image),
-      };
-      return lit;
-    }
     if (children.functionCallValue) {
       return this.functionCallValue(children.functionCallValue[0]);
     }
-    if (children.IntegerLiteral) {
-      const t = children.IntegerLiteral[0];
-      // Integers land as bareToken — `argString` returns `.value`,
-      // and `coerceOrder`/etc. apply `Number()` consistently with the
-      // quoted-numeric form `$index="3"`.
-      const bare: BareToken = {
-        kind: "bareToken",
-        range: tokenRange(t, file),
-        value: t.image,
-      };
-      return bare;
+    const atoms = (children.argAtom ?? []).map((a) => atomToken(a));
+    if (atoms.length === 0) {
+      return { kind: "bareToken", range: cstRange(cst, file), value: "" };
     }
-    const t =
-      children.Identifier?.[0] ??
-      children.NamedArgKey?.[0] ??
-      (children.keywordArgValue
-        ? firstChildToken(children.keywordArgValue[0])
-        : undefined);
-    if (!t) {
-      return {
-        kind: "bareToken",
-        range: cstRange(cst, file),
-        value: "",
-      };
+    if (atoms.length === 1) return atomValue(atoms[0], file);
+    // Unquoted argument spanning several tokens (`Container 2`,
+    // `Node.js`): the source text, whitespace runs folded to a space,
+    // with the escapes a quoted label would get.
+    let text = "";
+    let previousEnd = atoms[0].startOffset;
+    for (const t of atoms) {
+      if (t.startOffset > previousEnd) text += " ";
+      text += t.image;
+      previousEnd = (t.endOffset ?? t.startOffset) + 1;
     }
-    const bare: BareToken = {
+    return {
       kind: "bareToken",
-      range: tokenRange(t, file),
-      value: t.image,
+      range: rangeOf(atoms[0], atoms.at(-1)!, file),
+      value: unwrapStringLiteral(`"${text}"`),
     };
-    return bare;
   }
 
   functionCallValue(cst: CstNode): FunctionCallValue {
     const file = this.filePath;
     const children = cst.children as {
-      Identifier: IToken[];
+      Identifier?: IToken[];
+      PercentIdentifier?: IToken[];
       LParen: IToken[];
       RParen: IToken[];
       argList: CstNode[];
     };
-    const nameToken = children.Identifier[0];
+    const nameToken =
+      children.Identifier?.[0] ?? children.PercentIdentifier![0];
     const args = this.argList(children.argList[0]);
     // Inline function-call values rarely use named args, but the
     // grammar permits them — flatten knownNamed+unknownNamed back

@@ -47,7 +47,10 @@ Each `Change` carries:
   Drives default rendering and CI gate behaviour.
 - **`fields`** — `FieldChange[]` with `before` / `after` / set
   delta for array fields (`added` + `removed` lists computed
-  once so consumers don't re-derive).
+  once so consumers don't re-derive). `before` / `after` are
+  optional: a side where the field is unset has no key at all
+  (a description added in the current model carries only
+  `after`), so test with `"before" in field`, not `=== null`.
 - **`confidence`** (on rename actions only) — similarity score
   from the rename detector. Agents gate on it to filter
   low-confidence guesses.
@@ -133,10 +136,26 @@ Three notable design choices:
 
 1. **Rename detection by similarity, within same kind only.** A
    `Container` won't rename into a `Person` — kinds are anchors.
-   Score combines name (Levenshtein-normalised), label, technology,
+   Score combines identity (the better of name and label,
+   Levenshtein-normalised and containment-aware), label, technology,
    external flag, tags, outgoing-relation overlap, description, and
-   properties. Default threshold `0.65`; `disableRenameDetection: true`
-   skips the heuristic entirely and surfaces pure add/remove pairs.
+   properties. Fields empty on both sides carry no weight — absent
+   evidence is not a match — and a pair whose names and labels are both
+   unrelated never pairs, whatever the other fields say. A pair must
+   score above `0` and at least the threshold (default `0.65`), so
+   `renameThreshold: 0` still never pairs forbidden (cross-kind)
+   candidates. `disableRenameDetection: true` skips the heuristic
+   entirely and surfaces pure add/remove pairs.
+
+   Scoring is pairwise, so it is bounded: when a kind's
+   removed × added count exceeds `renamePairBudget` (default
+   `250_000`, about 500 × 500), only pairs whose name or label is the
+   same identifier after normalisation are scored and matched
+   greedily, and `DiffData.notes[]` gets a `renameDetectionLimited`
+   entry (the CLI shows it as an `info` diagnostic,
+   `diff.renameDetectionLimited`). The fixed-point loop re-runs the
+   full matcher once the leftovers fit the budget. A 20 000-element
+   model with 2 000 renamed ids diffs in seconds instead of minutes.
 
 2. **Multiset relation matching.** Relations match on the triple
    `(from, to, technology)` — supports modeling the same pair with
@@ -363,7 +382,14 @@ interface DiffOptions {
 `aact diff <baseline> [<current>]` accepts:
 
 - **File path** — `arch.puml` / `workspace.dsl`
-- **Git ref + path** — `main:architecture.puml`, `HEAD~3:workspace.dsl`
+- **Git ref + path** — `main:architecture.puml`, `HEAD~3:workspace.dsl`.
+  Only what the loader reads is fetched from the ref: the entry blob
+  (or the blobs of a directory source), then each include the load
+  misses, straight from the object database — no checkout, so no
+  smudge filters, eol conversion, or cost proportional to repository
+  size. Includes may climb with `../` anywhere inside the repository;
+  errors name `<ref>:<path>`, never the scratch directory. Refs
+  starting with `-` are rejected.
 - **Stdin** — `<stdin>` or `-`, content piped in
 
 Both inputs go through the standard format registry, so any format

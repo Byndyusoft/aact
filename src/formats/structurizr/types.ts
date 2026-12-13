@@ -28,6 +28,20 @@ interface StructurizrModel {
   enterprise?: { name: string };
   people?: StructurizrPerson[];
   softwareSystems?: StructurizrSoftwareSystem[];
+  /** DSL `element` — loaded as a Container, like the DSL loader does. */
+  customElements?: StructurizrCustomElement[];
+  /** Deployment view — out of aact's scope; read only to recognise
+   * relationships that end at a deployment element. */
+  deploymentNodes?: StructurizrDeploymentNode[];
+}
+
+/** The deployment-node tree, reduced to the parts that carry ids. */
+export interface StructurizrDeploymentNode {
+  id?: string;
+  children?: StructurizrDeploymentNode[];
+  infrastructureNodes?: { id?: string }[];
+  containerInstances?: { id?: string }[];
+  softwareSystemInstances?: { id?: string }[];
 }
 
 export interface StructurizrProperties {
@@ -40,21 +54,32 @@ export interface StructurizrProperties {
  * use case — добавить security/scalability/operational view к одной модели).
  * Каждый perspective: { description, value? }. Сохраняем как-есть в properties
  * с prefix'ом `perspective.<name>` для round-trip без потерь.
+ *
+ * structurizr-cli exports them as an array of `{ name, description,
+ * value? }`; older hand-written files use an object keyed by name.
+ * Both shapes are accepted.
  */
-interface StructurizrPerspective {
+export interface StructurizrPerspective {
+  name?: string;
   description: string;
   value?: string;
+  url?: string;
 }
+
+export type StructurizrPerspectives =
+  | StructurizrPerspective[]
+  | Record<string, StructurizrPerspective>;
 
 export interface StructurizrPerson {
   id: string;
   name: string;
   description?: string;
+  location?: "External" | "Internal" | "Unspecified";
   tags?: string;
   url?: string;
   group?: string;
   properties?: StructurizrProperties;
-  perspectives?: Record<string, StructurizrPerspective>;
+  perspectives?: StructurizrPerspectives;
   relationships?: StructurizrRelationship[];
 }
 
@@ -67,8 +92,21 @@ export interface StructurizrSoftwareSystem {
   url?: string;
   group?: string;
   properties?: StructurizrProperties;
-  perspectives?: Record<string, StructurizrPerspective>;
+  perspectives?: StructurizrPerspectives;
   containers?: StructurizrContainer[];
+  relationships?: StructurizrRelationship[];
+}
+
+export interface StructurizrCustomElement {
+  id: string;
+  name: string;
+  description?: string;
+  metadata?: string;
+  tags?: string;
+  url?: string;
+  group?: string;
+  properties?: StructurizrProperties;
+  perspectives?: StructurizrPerspectives;
   relationships?: StructurizrRelationship[];
 }
 
@@ -81,7 +119,7 @@ export interface StructurizrContainer {
   url?: string;
   group?: string;
   properties?: StructurizrProperties;
-  perspectives?: Record<string, StructurizrPerspective>;
+  perspectives?: StructurizrPerspectives;
   components?: StructurizrComponent[];
   relationships?: StructurizrRelationship[];
 }
@@ -95,7 +133,7 @@ export interface StructurizrComponent {
   url?: string;
   group?: string;
   properties?: StructurizrProperties;
-  perspectives?: Record<string, StructurizrPerspective>;
+  perspectives?: StructurizrPerspectives;
   relationships?: StructurizrRelationship[];
 }
 
@@ -110,5 +148,5 @@ export interface StructurizrRelationship {
   tags?: string;
   url?: string;
   properties?: StructurizrProperties;
-  perspectives?: Record<string, StructurizrPerspective>;
+  perspectives?: StructurizrPerspectives;
 }

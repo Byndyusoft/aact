@@ -1,0 +1,3 @@
+# Keep LF in the working tree on every OS: fixtures and expected
+# outputs are byte-compared, and CRLF handling is tested explicitly.
+* text=auto eol=lf

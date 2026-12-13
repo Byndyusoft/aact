@@ -190,8 +190,18 @@ const buildElement = (
   if (!kindInfo) return undefined;
   const slots = slotsFor(macro.macroName);
 
-  const alias = argString(macro.positionals[0], constants);
-  const label = argString(macro.positionals[1], constants) ?? "";
+  // `$alias=` / `$label=` may name the mandatory slots too.
+  const alias = coalesceString(
+    constants,
+    macro.positionals[0],
+    namedValue(macro.namedArgs, "alias"),
+  );
+  const label =
+    coalesceString(
+      constants,
+      macro.positionals[1],
+      namedValue(macro.namedArgs, "label"),
+    ) ?? "";
   if (!alias) return undefined; // malformed — visitor's `recovered` would catch this
 
   const technology = coalesceString(
@@ -264,8 +274,17 @@ const buildBoundary = (
   childBoundaryNames: readonly string[],
   constants?: SimpleConstants,
 ): BoundaryBuildResult | undefined => {
-  const alias = argString(macro.positionals[0], constants);
-  const label = argString(macro.positionals[1], constants) ?? "";
+  const alias = coalesceString(
+    constants,
+    macro.positionals[0],
+    namedValue(macro.namedArgs, "alias"),
+  );
+  const label =
+    coalesceString(
+      constants,
+      macro.positionals[1],
+      namedValue(macro.namedArgs, "label"),
+    ) ?? "";
   if (!alias) return undefined;
 
   // Generic `Boundary` has an extra `$type` slot at index 2 before
@@ -354,15 +373,29 @@ const buildRelations = (
   macro: RelationMacro,
   constants?: SimpleConstants,
 ): RelationEmit[] => {
-  const from0 = argString(macro.positionals[0], constants);
-  const to0 = argString(macro.positionals[1], constants);
+  // `$from=` / `$to=` / `$label=` may name the mandatory slots too.
+  const from0 = coalesceString(
+    constants,
+    macro.positionals[0],
+    namedValue(macro.namedArgs, "from"),
+  );
+  const to0 = coalesceString(
+    constants,
+    macro.positionals[1],
+    namedValue(macro.namedArgs, "to"),
+  );
   if (!from0 || !to0) return [];
 
   // Rel_Back* swaps semantically: `Rel_Back(a, b, "x")` means "b → a".
   const from = macro.back ? to0 : from0;
   const to = macro.back ? from0 : to0;
 
-  const label = argString(macro.positionals[2], constants) ?? "";
+  const label =
+    coalesceString(
+      constants,
+      macro.positionals[2],
+      namedValue(macro.namedArgs, "label"),
+    ) ?? "";
   // After alias/alias/label, the Rel signature shape is identical to
   // Container's `(techn, descr, sprite, tags, link)`.
   const technology = coalesceString(
@@ -429,6 +462,10 @@ const buildRelations = (
 
 interface WalkAcc {
   readonly elements: Map<string, Element>;
+  /** Re-declarations of an alias already in `elements`. Handed to
+   *  `buildModel` after the originals so it keeps the first
+   *  declaration and reports `duplicate-element-name`. */
+  readonly duplicateElements: Element[];
   readonly boundaries: Boundary[];
   readonly rootBoundaryNames: string[];
   readonly pendingRelations: RelationEmit[];
@@ -455,11 +492,15 @@ const walkStatements = (
       case "elementMacro": {
         const built = buildElement(stmt, acc.constants);
         if (built) {
-          // Collision detection happens in buildModel — we accept
-          // overwrite semantics here and let the build layer report
-          // duplicate-element-name issues.
-          acc.elements.set(built.element.name, built.element);
-          elementNames.push(built.element.name);
+          // Collision detection happens in buildModel: keep the first
+          // declaration here and pass re-declarations through so the
+          // build layer reports duplicate-element-name.
+          if (acc.elements.has(built.element.name)) {
+            acc.duplicateElements.push(built.element);
+          } else {
+            acc.elements.set(built.element.name, built.element);
+            elementNames.push(built.element.name);
+          }
         }
         break;
       }
@@ -586,6 +627,7 @@ export const toModel = (
 ): PumlToModelResult => {
   const acc: WalkAcc = {
     elements: new Map(),
+    duplicateElements: [],
     boundaries: [],
     rootBoundaryNames: [],
     pendingRelations: [],
@@ -620,7 +662,7 @@ export const toModel = (
   }
 
   const built = buildModel({
-    elements: [...acc.elements.values()],
+    elements: [...acc.elements.values(), ...acc.duplicateElements],
     boundaries: acc.boundaries,
     rootBoundaryNames: acc.rootBoundaryNames,
     preIssues: acc.issues,

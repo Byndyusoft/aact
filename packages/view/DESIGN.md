@@ -1,311 +1,184 @@
----
-name: aact view
-version: 0.1.0
-description: |
-  Browser-based live viewer for the normalised C4 Model that
-  `aact view` boots locally. Visual language follows the Simon
-  Brown C4 reference palette so a Structurizr/PUML reader can
-  open the canvas and orient in seconds.
-
-tokens:
-  color:
-    palette:
-      person:
-        value: "#08427B"
-        description: "C4 Person primary fill; high-contrast dark blue, used for Person nodes and the matching MiniMap dot."
-      system:
-        value: "#1168BD"
-        description: "C4 Software System primary fill; the canonical 'our system' blue."
-      container:
-        value: "#438DD5"
-        description: "C4 Container primary fill; one step lighter than System."
-      component:
-        value: "#85BBF0"
-        description: "C4 Component primary fill; light blue, switches to dark text for contrast."
-      external:
-        value: "#475569"
-        description: "Neutral slate for anything tagged `External`; collapses regardless of original kind so 'theirs vs ours' reads at a glance."
-    accent:
-      selection:
-        value: "#38BDF8"
-        description: "Selected node outline + incident edge highlight on hover."
-      live:
-        value: "#34D399"
-        description: "WS connection status badge — live."
-      lost:
-        value: "#F87171"
-        description: "WS connection status badge — disconnected/retrying."
-      warn:
-        value: "#FBBF24"
-        description: "Loader-issue count in the workspace summary card."
-    surface:
-      canvas:
-        value: "#0B1220"
-        description: "ReactFlow / Svelte Flow canvas background."
-      panel:
-        value: "#0F172A"
-        description: "Top bar + details panel base; one step lighter than canvas."
-      elevated:
-        value: "#1E293B"
-        description: "Cards, edge label chips, MiniMap mask."
-      border:
-        value: "#334155"
-        description: "Default panel/chip border."
-      hairline:
-        value: "#475569"
-        description: "Stronger border for edge label chips so they pop on canvas."
-    text:
-      primary:
-        value: "#F8FAFC"
-        description: "Body + node labels."
-      secondary:
-        value: "#CBD5E1"
-        description: "Descriptions, less-prominent meta."
-      muted:
-        value: "#94A3B8"
-        description: "Workspace metadata, kind chips, idle controls."
-      faint:
-        value: "#64748B"
-        description: "Edge stroke default, separators."
-
-  typography:
-    family:
-      sans:
-        value: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif"
-        description: "System stack; no custom font shipped to keep the workbench dependency-free."
-    size:
-      kind-chip:
-        { value: "9px", description: "PERSON / CONTAINER / SYSTEM chip caps." }
-      meta: { value: "10px", description: "Boundary meta line, edge labels." }
-      body: { value: "11px", description: "Details panel rows, descriptions." }
-      label: { value: "13-14px", description: "Node titles." }
-      heading: { value: "18px", description: "Details panel heading." }
-    weight:
-      regular: { value: 400 }
-      semibold: { value: 600 }
-      bold: { value: 700 }
-      heavy: { value: 800 }
-    letter-spacing:
-      caps: { value: "0.14em", description: "All-caps kind chips." }
-
-  spacing:
-    node-padding:
-      value: "12px 14px"
-      description: "Inner padding for ElementNode / PersonNode."
-    elk:
-      node-spacing:
-        { value: "45px", description: "elk.spacing.nodeNode — sibling gap." }
-      layer-spacing:
-        {
-          value: "80px",
-          description: "elk.layered.spacing.nodeNodeBetweenLayers — gap between depth layers.",
-        }
-      padding-flat:
-        {
-          value: "[top=48, left=44, bottom=44, right=44]",
-          description: "Default container padding.",
-        }
-      padding-expanded:
-        {
-          value: "[top=96, left=44, bottom=44, right=44]",
-          description: "Expanded boundary padding — reserves space for the header.",
-        }
-
-  shape:
-    radius:
-      element: { value: "12px" }
-      person: { value: "14px" }
-      boundary: { value: "16px" }
-      database:
-        {
-          value: "14px 14px 22px 22px / 14px 14px 30px 30px",
-          description: "Pseudo-cylinder bottom.",
-        }
-      queue: { value: "999px", description: "Capsule for queue containers." }
-    border:
-      element-internal:
-        {
-          value: "transparent",
-          description: "Solid fill carries the kind colour.",
-        }
-      element-external:
-        {
-          value: "1px solid #94A3B8",
-          description: "Externals get a visible border + slate fill.",
-        }
-      boundary:
-        {
-          value: "2px dashed (palette.kind)",
-          description: "Dashed C4 boundary in the boundary's kind colour.",
-        }
-    elevation:
-      node:
-        {
-          value: "0 10px 28px -18px (fill, 70% alpha)",
-          description: "Soft cast shadow scaled to node colour.",
-        }
-      label-chip: { value: "0 4px 12px -8px rgba(0,0,0,0.6)" }
-
-  edge:
-    stroke-default:
-      {
-        value: "#94A3B8",
-        description: "Edges read on dark canvas without hover.",
-      }
-    stroke-width: { value: 1.8 }
-    arrow:
-      type: ArrowClosed
-      size: 20
-      color: matches-stroke
-    label:
-      background: "#1E293B"
-      border: "1px solid #475569"
-      radius: "6px"
-      padding: "3px 8px"
-      max-width: "240px"
-
-components:
-  element:
-    file: "src/ElementNode.svelte"
-    size: { width: 220, height: 110 }
-    binds: ["kind", "label", "tech", "description", "external", "tags"]
-    notes: "Gradient fill in palette.kind; Component uses light fill + dark text."
-  person:
-    file: "src/PersonNode.svelte"
-    size: { width: 200, height: 130 }
-    binds: ["label", "description"]
-    notes: "Inline SVG silhouette (head circle + shoulders arc) above the kind chip."
-  database:
-    file: "src/DatabaseNode.svelte"
-    matches-kind: ["SystemDb", "ContainerDb", "ComponentDb"]
-    notes: "Cylinder via asymmetric border-radius + top cap div."
-  queue:
-    file: "src/QueueNode.svelte"
-    matches-kind: ["SystemQueue", "ContainerQueue", "ComponentQueue"]
-    notes: "Capsule via radius=999px."
-  boundary:
-    file: "src/BoundaryNode.svelte"
-    size: { min-width: 260, min-height: 160 }
-    binds: ["kind", "label", "childCount", "expanded", "canExpand"]
-    notes: "Header (chip + label + meta) sits inside the container border; elk.padding[top] reserves space below it for children."
-
-modes:
-  drill:
-    description: "Replace the visible scope when a boundary is entered; classic C4 levels with breadcrumb navigation."
-  expand:
-    description: "Toggle individual boundaries open inline — parent siblings stay visible."
-  flat:
-    description: "Everything expanded; read-only full-hierarchy overview."
-
-interactivity:
-  single-click: "Select node, populate details panel."
-  double-click:
-    drill: "Descend into boundary, push breadcrumb."
-    expand: "Toggle boundary expansion."
-    flat: "No-op."
-  hover: "Incident edges brighten to selection accent and animate; non-incident edges dim to opacity 0.2."
-  source-link: "Details panel rows render `vscode://file/<abs>:line:col` (or AACT_FILE_OPENER vendor scheme)."
-
-export-as: tokens.json # compatible with W3C DTCG
----
-
 # aact view — Design
 
-This document captures the **visual language and interaction model** of
-`@aact/view`. It is the source of truth for the SPA's look and feel — the
-SKILL definitions live in `aact-architect`, architectural rationale lives in
-`ADRs/Architecture workbench (aact view).md`, and this file pins the design
-tokens and component contracts that node components and ELK layout share.
+This file is the design contract for `@aact/view`, for people and for
+agents. It pins how the workbench looks and behaves, and why. A change
+that breaks a **MUST** updates this file in the same PR and says why.
+Tokens live in [`ui/src/theme.css`](./ui/src/theme.css); components read
+tokens only.
 
-## Why the C4 reference palette
+Architectural rationale: `ADRs/Architecture workbench (aact view).md`.
 
-aact view targets architects who already read C4 diagrams produced by
-Structurizr Lite, PlantUML, IcePanel, LikeC4. Matching Simon Brown's
-canonical palette (`#08427B / #1168BD / #438DD5 / #85BBF0` going from System
-Context down to Component) means a reader doesn't relearn what "blue" means.
-Externals collapse to neutral slate so the **ours-vs-theirs** distinction
-stays at a glance — that's the dimension architects actually scan for first
-on a Container view.
+## Principles
+
+1. **The diagram leads, chrome recedes.** Every piece of chrome earns its
+   place against canvas area.
+2. **Notation first.** Architects read C4 before they read our UI. We never
+   trade a C4 convention for style.
+3. **Every visual choice is a decision.** No xyflow, Svelte or browser
+   default ships unreviewed.
+4. **Show only real data.** The UI renders what aact produces — no invented
+   numbers, no generated summaries. aact ships no LLM features.
+5. **Restraint.** One way to do a thing; few tokens, few surfaces, few
+   colours.
+
+## C4 notation (MUST)
+
+- Shapes: Person = rounded body with a head circle on top; `*Db` = vertical
+  cylinder; `*Queue` = horizontal pipe; everything else = box.
+- Element text, centred: **name** (15/600) → `[Type: technology]` (11) →
+  description (12, at most two lines). The type line reads the same in the
+  node, the inspector and the legend: `Container: PostgreSQL`,
+  `Software System, external`.
+- Relationships are **dashed** (5/4), one direction, fixed 9×8 arrowhead.
+  Label: description, then `[technology]` on a second line. Parallel
+  relationships between the same two visible nodes merge into one edge
+  labelled `N relationships` + `[tech, …]`.
+- Boundaries are **dashed**, 1.5px; label `name [Type]` top-left inside.
+- External elements are neutral grey, and say `external` in text — never
+  colour alone.
+- Identity colours keep Simon Brown's hues (Person → System → Container →
+  Component). Adjacent levels stay distinguishable in both themes.
+- Every view has a title (`System landscape view`, `Container view: X`,
+  `Expand view: W`, `Flat view: W`), element counts, and a legend listing
+  only what is on the canvas, plus overlay keys when a layer is on.
+
+## Tokens (MUST)
+
+| Group          | Values                                                                                    |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| Font           | system UI stack; mono `ui-monospace, SFMono-Regular, Menlo`. No web-font fetch (offline). |
+| Type sizes     | **11 / 12 / 13 / 15** px. 13 is the base.                                                 |
+| Weights        | 400, 500, 600.                                                                            |
+| Numbers        | `tabular-nums` on counts, zoom %, times.                                                  |
+| Spacing        | 4 / 8 / 12 / 16 / 24 / 32.                                                                |
+| Radii          | 4 (controls, chips), 8 (nodes, panels), 12 (boundaries).                                  |
+| Control height | 28px everywhere.                                                                          |
+| Opacity        | 1, or 0.45 for removed diff items only. De-emphasis is colour (`--dim`, `--muted`).       |
+| Stroke         | 1px hairlines; 1.5px edges and boundaries; 2px node borders and rings (ring offset 3px).  |
+| Elevation      | Canvas, docked panels, popovers. Only popovers cast a shadow.                             |
+
+Colour: one cool neutral ramp (OKLCH), each step one job (canvas, panel,
+hover, active, line, strong, dim, muted, text2, text). Dark base is not
+black. One accent for selection, focus and links — not purple, no
+gradients. Status hues have one meaning each: error red (violations,
+cycles), warning amber, added green, modified violet. Text ≥ 4.5:1,
+edges/rings/UI graphics ≥ 3:1 (WCAG 1.4.3 / 1.4.11).
+
+## Layout and chrome
+
+- Top bar, 48px: logo, workspace, live status | Drill / Expand / Flat (the
+  only segmented control) | find, layer, view settings, export, theme,
+  help — icons.
+- Inspector docked right, 320px; opens on selection or with a layer;
+  closes with Esc. Below 900px it becomes a bottom sheet.
+- Canvas overlays: breadcrumb top-left (no card), zoom bottom-right, title
+  and legend as one card bottom-left. No minimap, no background grid, no
+  xyflow attribution or default controls.
+- Fit view leaves room for the overlays; Expand and Flat lay out both
+  RIGHT and DOWN and keep the one that fits the canvas better.
+
+## Icons over words (MUST)
+
+Any action an icon can name is an icon-only button with a tooltip (name +
+shortcut) and an `aria-label`: fit, zoom, theme, settings, close, help,
+open in editor, focus, expand, collapse. Words stay where an icon would be
+ambiguous: names, messages, counts, rule ids. One family: Lucide geometry
+inlined in [`ui/src/icons.ts`](./ui/src/icons.ts), `currentColor`, stroke
+1.25 at 16px. No emoji or unicode glyphs as icons.
+
+## Canvas states
+
+- Selection: 2px accent ring; incident edges strong. Focus (inspector,
+  or H) cascades: 1 hop stays as is, the 2nd hop keeps its outline and
+  loses its tint, anything further turns to `--dim` stroke and `--muted`
+  text — readable, never transparent. Edges on a path outward from the
+  selection stay; the rest go faint.
+- Hover previews the incident edges. No hover lift, no animation.
+- Changes layer (`view --diff`): added = green ring + plus badge, modified
+  = violet ring + tilde, renamed/moved = dashed violet ring. Changed
+  relationships take the same hue.
+- Issues layer: rule violations (the rules `aact check` runs with this
+  config) ring the node red with a count badge; loader warnings ring it
+  amber, dashed. Issues inside a collapsed boundary add up on it. A
+  relationship a violation points at (its own location or a related one)
+  turns red. Cycle members get a cycle badge and the edges between them
+  turn red; the panel lists the cycle hop by hop, and its focus button
+  dims everything else. The summary reads "N errors from X of Y rules".
+  With no rule enabled the panel says so and how to turn rules on.
+- Changes layer, removed items: drawn where they were, at 0.45 opacity,
+  struck through, minus badge — no hue. One overlay owns the ring at a
+  time: changes, then issues.
+- Edge priority, high to low: selected → diff → cycle → cycle focus quiet
+  → violation → incident to hover or selection → focus quiet →
+  cross-boundary filter quiet → normal.
+- Level of detail: below 55% zoom, descriptions and relationship labels
+  hide so a dense model reads as structure. View options turn
+  descriptions and technology off for good.
+- Drill view card counts read like a C4 key: "3 containers, 4
+  neighbours, 7 relationships".
+- Edge labels sit on a canvas-coloured chip at ELK's label position; the
+  chip is a button that selects the edge.
+- Reload error: banner with what failed, a `file:line:col` link to where
+  the parser stopped, the message and a hint; the last good model stays
+  on screen, greyed.
+- Find (⌘K or /): elements, boundaries and relationships, grouped by C4
+  type with the match highlighted and where each sits. ↵ opens the
+  boundaries it needs, selects it and zooms to it; ⇧↵ also focuses on
+  its neighbours. A relationship opens at its source.
+- Export: SVG built from the laid-out nodes and edges (vector, real
+  text, no rendering library) and PNG rendered from it at 2×. It draws
+  the current view and layer, badges included, without selection or
+  hover.
+
+## Copy
+
+English, sentence case, terse, no "!", no marketing words. One noun per
+concept: element, relationship, boundary, view, issue, change. Counts agree
+everywhere; plurals are correct.
+
+## Banned (AI-UI tells)
+
+Purple/indigo or gradients · glow · glass/blur panels · emoji icons ·
+coloured left-border stripe cards · KPI tiles · cards inside cards · pill
+badges on everything · pulsing "live" dots · hover lift on nodes · default
+dot grid · pure-black dark theme · untouched xyflow controls.
 
 ## The three view modes
 
-Three layout strategies share one ELK `layered` pipeline:
+- **Drill** — one level at a time; opening a boundary replaces the canvas.
+  Inside a boundary the view is a C4 container (or component) diagram:
+  the boundary as a frame around its children, plus every person and
+  system outside it that one of them talks to, represented at the level
+  next to the frame. Relationships between two outsiders are left out.
+- **Expand** — boundaries open inline, siblings stay visible. For tracing a
+  dependency across boundaries without losing context.
+- **Flat** — everything expanded. For an overview.
 
-- **Drill** — current breadcrumb level only; entering a boundary replaces
-  the canvas. Closest to a Structurizr Lite "Container view" → "Component
-  view" workflow. Lowest visual density, easiest to scan.
-- **Expand** — boundaries that the user toggles open render inline as
-  containers, with parent siblings still visible. Useful when tracing a
-  cross-boundary dependency without losing the surrounding context.
-- **Flat** — every boundary is preconfigured as expanded. Single rendering
-  of the full hierarchy. Useful for an overview screenshot or a high-level
-  read; not for editing.
+All three run ELK `layered` with orthogonal routing; edge routes and label
+positions come from ELK in root coordinates (`elk.json.edgeCoords: ROOT`)
+and are drawn with 8px rounded bends. "Curved" in view settings switches
+to bezier edges.
 
-ELK `INCLUDE_CHILDREN` with `direction: RIGHT` powers Expand and Flat;
-Drill uses flat-layered at one level. The edges passed to ELK are the
-**visible edges** (after cross-hierarchy aggregation), not the raw model
-relations — without this, `layered` has no dependency data and collapses
-to a single vertical column.
+## Relationship aggregation
 
-## Cross-boundary edge aggregation
+Each relationship attaches to the deepest **visible** node on both ends.
+`customer → landing_app` shows as `Customer → Platform` while the platform
+is collapsed and as `Customer → Landing App` once it is open. A
+relationship whose both ends land in the same node is hidden — it shows up
+inside that boundary. Direction is kept: A → B and B → A are two edges.
+The underlying relationships travel with the edge, so the inspector lists
+each one with its source link.
 
-C4 Landscape shows Persons + Systems + System Boundaries; Container
-boundaries are nested inside a System. A relation like
-`buyer → landingApp` where `landingApp` lives inside a Container boundary
-inside the System wouldn't have both endpoints visible at Landscape — so
-we **lift** the target endpoint to the deepest currently-visible ancestor.
-The user sees `Покупатель → Phuket Landing Platform` at Landscape, and
-`Покупатель → Landing Web App` once they expand `Edge` inside the
-platform.
+## Process
 
-Self-loops produced by aggregation (both endpoints resolve to the same
-visible node) are dropped — internal relations show up when the user
-descends into that boundary, not at the outer level.
+1. Check changes on real fixtures (`examples/*`), not invented data.
+2. Every UI PR attaches screenshots: light, dark, narrow (< 900px), each
+   layer on.
+3. Agent-made UI: the agent screenshots its own output and checks it
+   against this file before handing over.
 
-## Edge label styling notes
+## Out of scope
 
-`@xyflow/svelte` 1.x renders edge labels as HTML `<div>` portaled to the
-`edge-labels` container, not SVG `<text>+<rect>`. That means SVG-era props
-like `labelBgStyle` / `labelBgPadding` / `labelBgBorderRadius` are silently
-dropped, and `labelStyle: "fill: ..."` does nothing on HTML. Styling goes
-through CSS variables (`--xy-edge-label-{color,background-color}-default`)
-plus a direct rule on `.svelte-flow__edge-label`.
-
-## Hover dependency tracing
-
-On a 50-element / 100-relation model the canvas gets dense. Hover dims
-non-incident edges to opacity 0.2 and lights incident edges in
-`accent.selection` with an animation; the markerEnd colour is rewritten
-explicitly because SVG markers don't inherit `stroke` from the
-referencing path.
-
-## What's out of scope
-
-- **Editing the model on canvas.** aact stays a read-only viewer; the
-  source DSL/PUML/JSON is the authority. Watcher + re-parse pipeline
-  exists so the architect's IDE remains the editor.
-- **ArchiMate / Deployment view / UML / BPMN.** C4 only, per aact-core
-  scope discipline.
-- **Light theme.** Today's design is dark-only; a `prefers-color-scheme`
-  variant is plausible but not committed.
-- **Per-user layout persistence.** Position changes are not saved —
-  every re-parse re-runs ELK so the layout is deterministic from the
-  model alone.
-
-## Open follow-ups
-
-These are flagged in the proposal branch but not built yet:
-
-- **Search / filter** — filter visible nodes by name pattern.
-- **Focus mode** — pick a node, dim all nodes that aren't 1-hop
-  neighbours, so a "what calls X / what does X call" view falls out.
-- **Export to SVG / PNG** — Svelte Flow has utilities for this.
-- **Workspace tag filters** — toggle visibility of `External`, `acl`,
-  `repo`-tagged groups.
-
-## Related
-
-- `ADRs/Architecture workbench (aact view).md` — initial decision +
-  stack survey.
-- `aact-architect` skill — agent-facing surface; this design doc covers
-  the human-facing surface.
+- Editing the model on canvas — the source file is the authority.
+- ArchiMate, Deployment view, UML, BPMN.
+- Saved manual node positions — layout is deterministic from the model.

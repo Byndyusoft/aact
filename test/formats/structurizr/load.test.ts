@@ -908,8 +908,11 @@ describe("structurizr load — boundary metadata", () => {
       expect.objectContaining({
         kind: "loader-warning",
         source: "structurizr",
-        code: "boundary-source-relationship-not-represented",
+        code: "relationship-source-not-represented",
         element: "sys_a",
+        message: expect.stringContaining(
+          'Relationship "sys_a -> sys_b" was dropped',
+        ),
       }),
     );
     expect(result.issues).not.toContainEqual(
@@ -1232,7 +1235,7 @@ describe("structurizrDslSyntax helpers", () => {
       structurizrDslSyntax.relationDecl("a", "b", {
         description: "reads",
         technology: "REST",
-        tags: "async",
+        tags: ["async"],
       }),
     ).toBe('a -> b "reads" "REST" {\n    tags "async"\n}');
   });
@@ -1352,8 +1355,11 @@ describe("structurizr load — boundary-target relationship", () => {
       expect.objectContaining({
         kind: "loader-warning",
         source: "structurizr",
-        code: "boundary-target-relationship-not-represented",
+        code: "relationship-destination-not-represented",
         element: "api",
+        message: expect.stringContaining(
+          "point it at the container or component inside",
+        ),
       }),
     );
     // The dropped relationship must NOT survive on the source element.

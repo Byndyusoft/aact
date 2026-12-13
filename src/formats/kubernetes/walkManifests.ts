@@ -1,12 +1,17 @@
 import { promises as fs } from "node:fs";
 
 import path from "pathe";
-import type { Node } from "yaml";
-import { isScalar, parseAllDocuments } from "yaml";
+import type { Document, Node } from "yaml";
+import { CST, isMap, isScalar, isSeq, Lexer, parseAllDocuments } from "yaml";
 
 import type { ModelIssue, SourceLocation } from "../../model";
 import type { OffsetTable } from "../_shared/yamlSourceMap";
-import { findKeyPair, rangeToLocation } from "../_shared/yamlSourceMap";
+import {
+  assertYamlParsed,
+  findKeyPair,
+  rangeToLocation,
+  YAML_PARSE_OPTIONS,
+} from "../_shared/yamlSourceMap";
 import { resolveKustomization } from "./kustomize";
 import type { ParsedManifest, ParsedMetadata } from "./types";
 
@@ -19,9 +24,15 @@ import type { ParsedManifest, ParsedMetadata } from "./types";
  *    папок (`.git`, `.helm` etc.) и `kustomization.yaml` (Phase C
  *    обрабатывает kustomize отдельно).
  *
- * Helm templates (файл содержит `{{`) — fail-fast с понятной
- * ошибкой. Helm — отдельная история (Phase 3), user должен
- * сначала `helm template` сам.
+ * Helm templates — fail-fast с понятной ошибкой. Helm — отдельная
+ * история (Phase 3), user должен сначала `helm template` сам. A file
+ * counts as a template only when `{{` sits where YAML sees structure
+ * (see `looksLikeHelmTemplate`); `{{` inside string values of rendered
+ * manifests (PrometheusRule annotations, Argo parameters, ConfigMap Go
+ * templates) is plain data.
+ *
+ * YAML syntax errors throw `YamlParseError` (exit 2), like the other text
+ * formats' parse errors.
  */
 
 export interface WalkResult {
@@ -34,8 +45,51 @@ const YAML_EXT = new Set([".yaml", ".yml"]);
 
 const HIDDEN_DIR_PREFIX = ".";
 
-/** Helm template marker. Phase 3 — добавим helm-template renderer. */
-const HELM_MARKER = /\{\{/;
+/** Cheap pre-filter before lexing for `looksLikeHelmTemplate`. */
+const HELM_MARKER = "{{";
+
+/**
+ * Whether `{{` appears outside quoted / block scalar values. A Helm action
+ * at a value or line start (`name: {{ .Release.Name }}`, `{{- if … }}`)
+ * lexes as two adjacent flow-map starts; inside `"…"`, `'…'`, `|` / `>`
+ * bodies or comments it is ordinary text. A `{{` in the middle of a plain
+ * scalar (`echo {{inputs.x}}`) parses as a string and is left alone too —
+ * rendered Argo / Go-template values use that form.
+ */
+export const looksLikeHelmTemplate = (content: string): boolean => {
+  if (!content.includes(HELM_MARKER)) return false;
+  let prev: string | undefined;
+  for (const token of new Lexer().lex(content)) {
+    if (
+      token === "{" &&
+      prev === "{" &&
+      CST.tokenType(token) === "flow-map-start"
+    ) {
+      return true;
+    }
+    prev = token;
+  }
+  return false;
+};
+
+/**
+ * `visited` key: Windows paths are case-insensitive, so `Base/` and
+ * `base/` are the same directory there and must not be walked twice.
+ */
+export const pathKey = (
+  absPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string => (platform === "win32" ? absPath.toLowerCase() : absPath);
+
+const helmError = (filePath: string): Error =>
+  new Error(
+    `Helm template detected at ${filePath}. aact's k8s loader does not render Helm; run \`helm template <release> <chart> > rendered.yaml\` and point aact at the rendered output.`,
+  );
+
+const byName = (a: { name: string }, b: { name: string }): number => {
+  if (a.name < b.name) return -1;
+  return a.name > b.name ? 1 : 0;
+};
 
 /**
  * Walk entry path (file или dir) → flat list manifests.
@@ -82,8 +136,9 @@ const parseEntry = async (
   issues: ModelIssue[],
   visited: Set<string>,
 ): Promise<void> => {
-  if (visited.has(absPath)) return;
-  visited.add(absPath);
+  const key = pathKey(absPath);
+  if (visited.has(key)) return;
+  visited.add(key);
 
   const base = path.basename(absPath).toLowerCase();
   if (base === "kustomization.yaml" || base === "kustomization.yml") {
@@ -124,7 +179,9 @@ const walkDirectory = async (
   issues: ModelIssue[],
   visited: Set<string>,
 ): Promise<void> => {
-  const entries = await fs.readdir(dir, { withFileTypes: true });
+  // Sorted: readdir order is filesystem-dependent (ext4 hash order vs
+  // APFS / NTFS name order), and toModel is first-wins on duplicate names.
+  const entries = (await fs.readdir(dir, { withFileTypes: true })).sort(byName);
   const kustomization = entries.find(
     (e) =>
       e.isFile() &&
@@ -160,37 +217,100 @@ const parseFile = async (
   issues: ModelIssue[],
 ): Promise<void> => {
   const content = await fs.readFile(filePath, "utf8");
-  if (HELM_MARKER.test(content)) {
+  if (looksLikeHelmTemplate(content)) {
     // Throw plain Error — `loadModel.ts` catches и пользователь видит
     // понятный совет (`helm template > rendered.yaml`). Не делаем
     // partial-success здесь: helm-templated файл не парсится в
     // valid YAML, и tail manifests могут оказаться garbage.
-    throw new Error(
-      `Helm template detected at ${filePath}. aact's k8s loader does not render Helm; run \`helm template <release> <chart> > rendered.yaml\` and point aact at the rendered output.`,
-    );
+    throw helmError(filePath);
   }
 
-  const docs = parseAllDocuments(content);
+  const docs = parseAllDocuments(content, YAML_PARSE_OPTIONS);
+  // A `{{` the pre-check let through that still breaks the parse is a
+  // template construct after all — say so rather than "bad YAML".
+  if (content.includes(HELM_MARKER) && docs.some((d) => d.errors.length > 0)) {
+    throw helmError(filePath);
+  }
+  assertYamlParsed(docs, filePath, "Kubernetes");
   const table = { source: content, file: filePath };
   for (const [docIndex, doc] of docs.entries()) {
     const json: unknown = doc.toJSON();
     if (!json || typeof json !== "object") continue; // empty doc
-    const manifest = toManifest(
-      filePath,
-      docIndex,
-      json as Record<string, unknown>,
-      manifestLocation(table, doc.contents ?? undefined),
-    );
-    if (manifest === undefined) {
-      issues.push({
-        kind: "loader-warning",
-        source: "kubernetes",
-        code: "missing-kind-or-name",
-        message: `Manifest at ${filePath} doc[${docIndex}] missing required apiVersion/kind/metadata.name — skipped.`,
-      });
+    const raw = json as Record<string, unknown>;
+    const contents = doc.contents ?? undefined;
+    if (isListKind(raw)) {
+      pushListItems(table, doc, docIndex, raw, contents, manifests, issues);
       continue;
     }
-    manifests.push(manifest);
+    pushManifest(
+      filePath,
+      docIndex,
+      raw,
+      manifestLocation(table, contents, doc),
+      manifests,
+      issues,
+    );
+  }
+};
+
+const pushManifest = (
+  filePath: string,
+  docIndex: number,
+  raw: Record<string, unknown>,
+  location: SourceLocation | undefined,
+  manifests: ParsedManifest[],
+  issues: ModelIssue[],
+  where = `doc[${docIndex}]`,
+): void => {
+  const manifest = toManifest(filePath, docIndex, raw, location);
+  if (manifest === undefined) {
+    issues.push({
+      kind: "loader-warning",
+      source: "kubernetes",
+      code: "missing-kind-or-name",
+      message: `Manifest at ${filePath} ${where} missing required apiVersion/kind/metadata.name — skipped.`,
+    });
+    return;
+  }
+  manifests.push(manifest);
+};
+
+/**
+ * `kind: List` (and typed `*List`, e.g. `DeploymentList`) — what
+ * `kubectl get -o yaml` prints. The real manifests live under `items`.
+ */
+const isListKind = (raw: Record<string, unknown>): boolean =>
+  typeof raw.kind === "string" &&
+  raw.kind.endsWith("List") &&
+  Array.isArray(raw.items);
+
+const pushListItems = (
+  table: OffsetTable,
+  doc: Document,
+  docIndex: number,
+  raw: Record<string, unknown>,
+  contents: Node | undefined,
+  manifests: ParsedManifest[],
+  issues: ModelIssue[],
+): void => {
+  const items = raw.items as readonly unknown[];
+  const itemsNode = findKeyPair(contents, "items", doc)?.value;
+  const itemNodes = isSeq(itemsNode) ? itemsNode.items : [];
+  for (const [itemIndex, item] of items.entries()) {
+    const where = `doc[${docIndex}].items[${itemIndex}]`;
+    const itemNode = itemNodes[itemIndex];
+    const location = isMap(itemNode)
+      ? manifestLocation(table, itemNode, doc)
+      : undefined;
+    pushManifest(
+      table.file,
+      docIndex,
+      item && typeof item === "object" ? (item as Record<string, unknown>) : {},
+      location,
+      manifests,
+      issues,
+      where,
+    );
   }
 };
 
@@ -209,10 +329,12 @@ const parseFile = async (
 const manifestLocation = (
   table: OffsetTable,
   contents: Node | undefined,
+  doc: Document,
 ): SourceLocation | undefined => {
   const nameNode = findKeyPair(
-    findKeyPair(contents, "metadata")?.value as Node | undefined,
+    findKeyPair(contents, "metadata", doc)?.value as Node | undefined,
     "name",
+    doc,
   )?.value;
   if (isScalar(nameNode) && Array.isArray(nameNode.range)) {
     return rangeToLocation(table, nameNode.range);

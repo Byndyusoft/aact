@@ -79,6 +79,27 @@ export interface ModelIssue {
   readonly boundary?: string;
 }
 
+/** A rule violation, as `aact check --json` reports it. */
+export interface ViewViolation {
+  readonly ruleId: string;
+  readonly target: string;
+  readonly targetKind: "element" | "boundary";
+  readonly message: string;
+  readonly sourceLocation?: SourceLocation;
+  /** Other places the violation involves — e.g. each relationship of a
+   *  dependency cycle (aact 3.1.1+). */
+  readonly relatedLocations?: readonly {
+    readonly sourceLocation: SourceLocation;
+    readonly message?: string;
+  }[];
+}
+
+export interface ViewCheck {
+  readonly rules: readonly string[];
+  readonly violations: readonly ViewViolation[];
+  readonly failures: readonly { ruleId: string; message: string }[];
+}
+
 /** Architecture metrics surfaced on the envelope so the SPA can
  *  render an Analyze overlay without a second round-trip. Mirrors
  *  the public `AnalysisReport` shape exported by aact core. */
@@ -206,6 +227,9 @@ export interface ModelEnvelope {
     readonly model: Model;
     readonly issues: readonly ModelIssue[];
     readonly analysis: AnalysisReport;
+    /** Rules enabled in the config and what they found. Optional so a
+     *  page served by an older workbench still renders. */
+    readonly check?: ViewCheck;
     /** Present when the workbench is in diff mode (booted with
      *  `aact view --diff <baseline>`). UI renders status colours on
      *  current nodes/relations plus a sidebar list for removed items. */
@@ -223,6 +247,11 @@ export interface ModelEnvelope {
 }
 
 export interface ViewError {
+  readonly location?: {
+    readonly file: string;
+    readonly line: number;
+    readonly column: number;
+  };
   readonly message: string;
   readonly source: string | null;
   readonly configPath: string | null;
@@ -232,7 +261,13 @@ export interface ViewError {
 
 export type ServerMessage =
   | { readonly type: "model-update"; readonly envelope: ModelEnvelope }
-  | { readonly type: "model-error"; readonly error: ViewError };
+  | { readonly type: "model-error"; readonly error: ViewError }
+  | { readonly type: "waiting"; readonly dir: string };
+
+/** `/api/model` before any config exists. */
+export interface WaitingState {
+  readonly waiting: { readonly dir: string };
+}
 
 /**
  * One step on the drill-down stack. `landscape` is the implicit

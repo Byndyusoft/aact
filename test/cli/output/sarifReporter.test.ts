@@ -86,8 +86,14 @@ describe("SarifReporter", () => {
         {
           kind: "config.loadFailed",
           message: "missing.ts not found",
+          severity: "error",
+        },
+        {
+          kind: "model.loaderWarning",
+          message: "obsolete field",
           severity: "warning",
         },
+        { kind: "model.loaderWarning", message: "fyi", severity: "info" },
       ],
       meta: {
         aactVersion: "3.0.0-test",
@@ -111,9 +117,12 @@ describe("SarifReporter", () => {
     const inv = log.runs[0].invocations?.[0];
     expect(inv?.executionSuccessful).toBe(false);
     expect(inv?.exitCode).toBe(2);
-    expect(inv?.toolExecutionNotifications).toHaveLength(1);
-    const [note] = inv?.toolExecutionNotifications ?? [];
+    expect(inv?.toolExecutionNotifications).toHaveLength(3);
+    const [note, warning, info] = inv?.toolExecutionNotifications ?? [];
     expect(note.level).toBe("error");
+    // A warning diagnostic stays a SARIF warning — not escalated to error.
+    expect(warning.level).toBe("warning");
+    expect(info.level).toBe("note");
     expect(note.descriptor?.id).toBe("config.loadFailed");
     expect(note.message.text).toContain("missing.ts");
   });

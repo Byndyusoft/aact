@@ -1,9 +1,14 @@
+import { pathToFileURL } from "node:url";
+
+import path from "pathe";
+
 import type {
   CheckData,
   CheckViolation,
 } from "../../../src/cli/commands/check";
 import { checkSarifAdapter } from "../../../src/cli/commands/checkSarif";
 import type { CliEnvelope } from "../../../src/cli/output";
+import { computeRepoRoot } from "../../../src/cli/output/sarifUri";
 import { ruleRegistry } from "../../../src/rules/registry";
 
 const envelopeWith = (
@@ -101,7 +106,7 @@ describe("checkSarifAdapter — results mapping", () => {
     const log = checkSarifAdapter(envelopeWith([baseViolation]));
     expect(
       log.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri,
-    ).toBe("/abs/arch.puml");
+    ).toBe(pathToFileURL("/abs/arch.puml").href);
   });
 
   it("falls back to startLine=1 / uri='unknown' when violation has no sourceLocation", () => {
@@ -193,16 +198,23 @@ describe("checkSarifAdapter — repo-relative artifact URIs", () => {
     const log = checkSarifAdapter(envelopeWith([insideCwd]));
     const artifact =
       log.runs[0].results[0].locations[0].physicalLocation.artifactLocation;
-    expect(artifact.uri).toBe("architecture.puml");
+    // Relative to the git top-level, which is cwd in a plain checkout but
+    // not in a sandbox nested inside the repository (Stryker).
+    expect(artifact.uri).toBe(
+      path.relative(
+        computeRepoRoot(),
+        path.join(process.cwd(), "architecture.puml"),
+      ),
+    );
     expect(artifact.uriBaseId).toBe("SRCROOT");
   });
 
-  it("keeps absolute paths absolute when source lives outside cwd (no uriBaseId)", () => {
+  it("emits a file: URL (never a raw path) when source lives outside the repo (no uriBaseId)", () => {
     // baseViolation.sourceLocation.file = "/abs/arch.puml" — outside cwd
     const log = checkSarifAdapter(envelopeWith([baseViolation]));
     const artifact =
       log.runs[0].results[0].locations[0].physicalLocation.artifactLocation;
-    expect(artifact.uri).toBe("/abs/arch.puml");
+    expect(artifact.uri).toBe(pathToFileURL("/abs/arch.puml").href);
     expect(artifact.uriBaseId).toBeUndefined();
   });
 

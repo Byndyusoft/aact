@@ -4,6 +4,296 @@ All notable changes to `aact` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v3.2.0 — 2026-12-12
+
+> Windows test failures reported after 3.1.0 led to a wide audit:
+> fuzzing `--fix` over 750 random models, loading the official
+> C4-PlantUML and Structurizr sample corpora, hostile and very large
+> inputs, and checking generated output with the real Structurizr,
+> PlantUML and Docker Compose validators. Auto-fixes now apply whole,
+> converge in one run, never lose relationships and never overwrite a
+> file that changed underneath them. Rules stop counting people and
+> external systems. `check` on a 5,000-element model takes about a
+> second instead of a minute.
+
+### Rule behaviour changes
+
+Violation counts change on most real models. Review these before
+upgrading a CI gate.
+
+- **People and external systems** no longer count in `acyclic`,
+  `commonReuse` and `stableDependencies`, and `acyclic` also skips
+  relations tagged `async`; `crud` and `dbPerService` ignore people,
+  external systems and external databases.
+- **`acyclic` reports one violation per set of mutually dependent
+  elements** instead of one per element, and names the shortest cycle
+  (`a → b → a`). Long paths and lists are shortened.
+- **Default name patterns** match on word boundaries (`*Store` no longer
+  matches `restore`), add kebab-case and `*Repo` / `*Dao` / relay
+  variants, and drop `*client` from the ACL defaults. A pattern that
+  contains a capital letter now matches case-sensitively.
+- **Role tags** (`repo`, `relay`, `acl`, …) match in any case.
+- **`cohesion`** counts each edge once and ignores self-relations, so
+  some boundaries are newly flagged.
+- **`crud`** treats nested boundaries of one system as one context, no
+  longer routes through an outbox relay, and no longer deletes a repo's
+  non-database dependencies in `--fix`.
+- **`dbPerService`** does not treat an outbox relay as a second owner. Its
+  fix infers the owner from boundaries, or withholds the fix with
+  `fix.skipped` when it cannot tell, instead of picking the alphabetically
+  first accessor.
+- **`acl` fix** creates one ACL per external system (`<external>_acl`)
+  and reuses an existing one, as the ADR describes, instead of one per
+  consumer.
+
+### Changed
+
+- **Usage errors exit 2.** A missing argument used to exit 1, the code
+  for "violations found", and an unknown flag was silently ignored, so
+  `check --fix --dryrun` wrote the fix to disk. Both now exit 2 with
+  diagnostic `cli.usage`, and the usage text goes to stderr.
+- **`analyze` measures nested boundaries transitively.** A parent's
+  cohesion now includes edges inside its children. A child's edges that
+  leave the child count as the child's coupling instead of being moved to
+  the parent. Numbers change for nested models.
+- **`analyze` cycles are printed in edge direction and closed**
+  (`a → b → c → a`). "shortest" is now a true shortest cycle, not the
+  smallest strongly connected component.
+- **`cohesion` rule** uses the same transitive membership. It no longer
+  fires on empty boundaries or on ties, and its messages read
+  "coupling (N) > cohesion (M)".
+- **`commonReuse`** also checks consumers declared outside any boundary.
+- **`rule list` without a config** shows every built-in rule as enabled,
+  matching what `check` runs.
+- **`generate --format kubernetes` without `--output`** writes to `./k8s/`.
+  `outputPath` and `files[].path` in the JSON envelope are absolute paths.
+- **Kubernetes generate** writes `_namespaces.yaml` and `_externals.yaml`
+  (one `ExternalName` Service per external system a workload calls,
+  placed in its namespace) and `aact.technology` / `aact.label`
+  annotations, so generate → load → generate is a fixed point. Calls
+  across namespaces use `<service>.<namespace>`, and a container boundary
+  holding only components becomes one workload.
+- **Structurizr generate** fits the model to the DSL's nesting rules
+  (groups, moved or synthesised elements) and reports each change as
+  `format.notRepresented`; the output passes `structurizr-cli validate`.
+- **PlantUML generate** includes the C4 file that defines every macro it
+  uses and keeps boundary descriptions and relation `$descr`.
+- **Compose generate** writes `image:` only for image-like technology and
+  `build:` otherwise, instead of inventing `react` or `postgres:latest`
+  images.
+- **Structurizr relationships to or from a boundary** (a software system
+  shown as a boundary) are dropped with a
+  `relationship-destination-not-represented` /
+  `relationship-source-not-represented` issue instead of dangling. The
+  `workspace.json` loader uses the same codes (it used
+  `boundary-source-relationship-not-represented` /
+  `boundary-target-relationship-not-represented`).
+- **Structurizr DSL and `workspace.json` load to the same Model.**
+  `External` is honoured for every element kind and inherited inside an
+  external system; `group` is set only on direct members; DSL components
+  get `ComponentDb` / `ComponentQueue`; JSON perspectives arrays, custom
+  elements and workspace name are read.
+- **model-json input is validated** against the schema: a wrong type
+  exits 2 with the JSON path, omitted optional fields are filled in.
+- **`--fix` applies each fix whole or not at all.** A fix that overlaps
+  another is skipped with `fix.editConflict` and printed as skipped.
+- **Rewired relations are edited in place**, keeping `$link`, `$sprite`,
+  `$descr`, `RelIndex`, DSL identifiers and property blocks, and the
+  direction of `Rel_Back`.
+- **`diff` against a git ref** reads only the files the model needs, not
+  the whole tree: about 0.4 s instead of 3 s in a 3,000-file repository.
+  Git LFS and other filters no longer run. A missing include at the ref
+  is `model.sourceNotFound` and names `<ref>:<path>`.
+- **`diff` rename detection** ignores fields that are empty on both sides
+  and needs a recognisably similar name or label, so unrelated elements
+  with the same technology are no longer reported as renames. Rename
+  confidence values change.
+- **Element kind inference** matches database and queue technologies by
+  whole word (`Java/JDBC` is no longer a database) and honours the
+  Structurizr `Database` / `Queue` tags.
+- **`fixesApplied.introduced` / `resolved`** count individual violations
+  rather than nodes.
+- **`--fix` output is tidier**: inserted lines keep the anchor line's
+  indentation, removed statements leave no blank line, layout macros such
+  as `Rel_U` and `Rel_Neighbor` are kept, and new relations reuse the
+  original label.
+
+### Added
+
+- **`aact view` redesign.** The workbench is drawn in C4 notation and
+  adds:
+  - violations and loader warnings on the canvas, grouped by rule in the
+    side panel, with source links;
+  - drill-down into a system that shows its neighbours, and focus on one
+    or two steps of neighbours (`H`);
+  - removed elements and relations drawn in place in `--diff` mode;
+  - search (`⌘K` or `/`) over elements and relations;
+  - a step-by-step cycle view;
+  - SVG and PNG export;
+  - a "run `npx aact init`" page when there is no config, which loads
+    the model as soon as one is written.
+- `aact view <source>` accepts a positional source, like `model`, `check`
+  and `analyze`.
+- `acyclic` names the shortest cycle through each element
+  (`participates in a dependency cycle: a → b → a`), and its related
+  locations follow that loop.
+- `check` warns with `config.noRulesEnabled` when no rule is enabled, so a
+  config without `rules` no longer passes silently.
+- `model.parseError` diagnostics carry the error's `file`, `line` and
+  `column` in `context`, mapped into `!include`d files.
+- `generate` reports what the target format cannot represent (Compose has
+  no place for people, external systems or boundaries) as
+  `format.notRepresented` warnings. Library: `FormatOutput.issues`.
+- New diagnostic kinds `cli.usage`, `config.noRulesEnabled`,
+  `format.notRepresented`, `fix.rolledBack`, `fix.sourceChanged`,
+  `fix.sourceNotUtf8`, `diff.renameDetectionLimited` and
+  `view.bootFailed`.
+- New loader warning codes: `include-not-found` (inside `!if`),
+  `include-not-expanded`, `element-missing-id`,
+  `relationship-to-deployment-element`, `nested-element-dropped` and
+  `structurizr-incompatible`.
+- Structurizr DSL 6.1 `perspective <name> { … }` blocks, read into
+  `perspective.<name>.value` / `.url`.
+- PlantUML: `file!N`, `file!ID` and `!includesub` selectors, generic
+  `Rel_`, named mandatory arguments (`$alias`, `$from`, …), and native
+  PlantUML statements (`skinparam` blocks, `sprite`, `<style>`, native
+  arrows) that real diagrams mix in.
+- Envelope (additive): `fixesApplied.skipped[]`, `data.alsoResolves[]`,
+  `DiffData.notes[]`.
+- Library (all optional, additive): `FixContext.plannedRelations`,
+  `plannedRemovals` and `readSource`; `FormatSyntax.addTags` and
+  `restyleRelation` / `rewriteRelation`; `RelationDeclOptions.bidirectional`;
+  `CheckFixesApplied.writtenPaths`; the `TextEdit` type;
+  `LoadBaselineInput.fallbackFormat`, `optionsByFormat` and `formatFlag`;
+  `DiffOptions.renamePairBudget` and `DEFAULT_RENAME_PAIR_BUDGET`.
+  `RelationDeclOptions.tags` also accepts a string array. Note: a custom
+  `FormatSyntax` that interpolates `opts.tags` directly now sees an array
+  from the built-in rules, so join it with the format's separator.
+- CI runs the full test suite on Windows.
+
+### Performance
+
+- Faster start-up: each command is loaded only when it runs, chevrotain's
+  grammar checks run in the test suite instead of on every invocation
+  (`AACT_VALIDATE_GRAMMAR=1` turns them back on), and Node's compile
+  cache is enabled. `aact --version` 78 → 51 ms, `check` on the
+  starter project 119 → 108 ms, on a small Structurizr workspace
+  152 → 130 ms.
+- `check` on 5,000 elements: about 1 s (was 66 s for PlantUML, 42 s for
+  DSL); 20,000-element DSL: 2.4 s (was 270 s). `acyclic` finds strongly
+  connected components first; `crud` and `dbPerService` index repos per
+  database.
+- Structurizr DSL loading is linear in the number of relationships.
+- chevrotain 13: about 10–20% faster loading of 20,000-element models
+  (lower per-token memory). Library users who read raw chevrotain
+  positions see `-1` instead of `NaN` for unknown ones; aact's own
+  messages still print `?`.
+- `diff` rename detection is bounded: 20,000 elements in 7 s (was 89 s).
+- An unterminated block comment, a note-heavy PlantUML file or an
+  exponential `!include` chain no longer takes quadratic or exponential
+  time; nesting deeper than the parser can handle is a clear error.
+
+### Fixed
+
+- **Auto-fix**
+  - Redirects made in one `--fix` no longer close a cycle together
+    ([#22](https://github.com/Byndyusoft/aact/issues/22)).
+  - One `--fix` run converges: edges removed in the same run no longer
+    block a redirect, and a repo created in the run is reused.
+  - `crud` / `dbPerService` no longer route database access through a
+    queue or a name-matched repo.
+  - The Structurizr `acl` fix keeps relationships nested in the
+    element's block.
+  - A fix that would leave new loader issues (a lost or dangling
+    relationship) is rolled back with `fix.rolledBack` (exit 2) instead of
+    reporting success.
+  - Fixes inside `!include`d files are written to those files. A failed
+    write or reload restores every touched file.
+  - CRLF line endings are preserved, and the applied-fix count only
+    includes fixes that landed.
+  - A rule that throws is reported as a tool error (exit 2) naming the
+    rule.
+  - In GitHub Actions mode, `--fix` and `--dry-run` also print their
+    outcome.
+  - `--fix` refuses to write a file that changed since it was read
+    (`fix.sourceChanged`) or that is not valid UTF-8
+    (`fix.sourceNotUtf8`); writes are atomic and are rolled back on
+    Ctrl+C.
+  - A custom rule's malformed `fix()` result, an async hook or a bad
+    `targetKind` is reported as `config.invalidCustomRule` naming the
+    rule, not as an internal error. Edits outside the model's files are
+    refused.
+- **PlantUML**
+  - A label containing "Note" or `Node (` no longer blanks out the
+    elements after it.
+  - Block comments `/' … '/` are honoured, including around `!include`.
+  - `!include` of a directory, FIFO or symlink loop gives a clear error;
+    an expansion budget stops include bombs.
+  - A C4 sequence diagram is reported as unsupported instead of loading
+    a silently incomplete model.
+  - Control and invisible characters in parse errors are escaped.
+  - CRLF files with `skinparam`, `title`, `note` and similar lines parse.
+  - Notes, legends, grouping blocks and preprocessor bodies are stripped
+    without shifting positions.
+  - A UTF-8 BOM is accepted.
+  - Duplicate element aliases are reported instead of merged.
+  - Generated aliases are unique and Unicode-aware.
+- **Structurizr DSL**
+  - Unquoted words are accepted as arguments.
+  - `!const` is substituted in nested `!include` paths, so the official
+    Big Bank plc example loads.
+  - `!element` / `!elements` selector blocks and body-less deployment
+    statements are skipped.
+  - A lone backslash in a string is kept.
+  - Positions are mapped back through `!const` and line continuations.
+  - A UTF-8 BOM is accepted, and UTF-16 is rejected with a clear message.
+  - The generator emits valid identifiers and keeps relationship bodies.
+- **Compose and Kubernetes**
+  - An unreadable root compose file, or a YAML alias bomb in it, is a
+    tool error instead of an empty model that passes `check`.
+  - YAML merge keys are followed.
+  - YAML syntax errors exit 2.
+  - `kind: List` is read.
+  - Fewer Helm-template false positives.
+  - Directory walks are sorted.
+- **`!include`**: model locations and parse errors point at the
+  included file and line, not the entry file.
+- **`diff`**
+  - A git-ref baseline (`main:arch.puml`) resolves its includes and
+    directories at that ref.
+  - The baseline is read with the configured source options.
+  - `--rename-threshold 0` never pairs elements of different kinds.
+  - Output order no longer depends on the locale.
+  - `aact view --diff` reads the baseline the same way.
+  - `../` includes resolve at a git ref, and `HEAD:` with no path is an
+    error instead of an empty baseline.
+  - Loader warnings from both sides reach the envelope.
+- **CLI**
+  - A config that sets only `rules` works with a positional source.
+  - A broken config is no longer hidden by a positional source.
+  - `--no-open` and `--no-rename-detection` take effect.
+  - A closed stdout pipe (EPIPE) exits quietly.
+  - SARIF artifact URIs and terminal hyperlinks are percent-encoded
+    correctly.
+  - `init` detects every config name c12 would load.
+  - `skill install` swaps directories atomically, and refuses a `--ref`
+    or `--repo` starting with `-` (git would read it as an option).
+  - SARIF `$schema` points at the live schemastore URL.
+- **`--help`** prints no ANSI escapes when piped.
+- **`aact view`** binds to localhost even when `HOST` is set. Before, the
+  tokened URL could be exposed on the LAN. A boot failure is reported in
+  the envelope, and `meta.aactVersion` is filled.
+- **`@aact/view` package** requires `aact ^3.2.0`, no longer installs the
+  UI libraries it bundles (about 10 MB less), ships no UI source maps and
+  includes the licences of the bundled code.
+- **Rules**
+  - `apiGateway` gives consistent results when `gatewayPattern` has the
+    `g` or `y` flag.
+  - `analyze.topN` must be a non-negative integer.
+  - The `commonReuse` and `stableDependencies` "bad" examples now
+    actually violate the rule, and a test runs every rule's examples.
+- **Tests**: four tests that failed only on Windows now pass.
+
 ## v3.1.0 — 2026-11-15
 
 > `source.options` is now validated against the format that reads it, one

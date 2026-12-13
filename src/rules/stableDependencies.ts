@@ -1,5 +1,6 @@
 import type { Element } from "../model";
 import { allElements, getElement } from "../model";
+import { isOwnSoftware } from "./lib/elementRoles";
 import type { RuleDefinition, Violation } from "./types";
 
 /** Reserved options shape — `Record<string, never>` rejects unknown
@@ -10,7 +11,8 @@ export type StableDependenciesOptions = Record<string, never>;
 /**
  * Stable Dependencies Principle: зависимости должны идти от менее стабильных
  * к более стабильным (instability = efferent / (afferent + efferent)).
- * External containers excluded из computation.
+ * Persons and external elements are excluded from the computation: a user
+ * calling the web app is not a dependent the web app has to stay stable for.
  */
 
 const computeCoupling = (
@@ -45,7 +47,7 @@ export const stableDependenciesRule: RuleDefinition<StableDependenciesOptions> =
     description:
       "Dependencies should point toward more stable containers (instability calculation)",
     rationale:
-      "Robert Martin's Stable Dependencies Principle: depend in the direction of stability. Instability `I = Ce / (Ca + Ce)` (efferent / total coupling) approximates how often a component is likely to change — a leaf consumer (`I=1`) is volatile, a widely-depended-on shared kernel (`I=0`) is stable. When a stable component depends on a volatile one, the volatility ripples backwards into the foundation — every change in the leaf forces a re-release of the core. Pointing dependencies toward stability prevents this cascade.",
+      "Robert Martin's Stable Dependencies Principle: depend in the direction of stability. Instability `I = Ce / (Ca + Ce)` (efferent / total coupling) approximates how often a component is likely to change — a leaf consumer (`I=1`) is volatile, a widely-depended-on shared kernel (`I=0`) is stable. When a stable component depends on a volatile one, the volatility ripples backwards into the foundation — every change in the leaf forces a re-release of the core. Pointing dependencies toward stability prevents this cascade. Coupling is counted between our own elements only — people and external systems neither add afferent nor efferent coupling.",
     examples: [
       {
         label: "bad",
@@ -53,10 +55,14 @@ export const stableDependenciesRule: RuleDefinition<StableDependenciesOptions> =
 Container(feature_x, "Feature X")
 Container(consumer_a, "A")
 Container(consumer_b, "B")
+Container(payments, "Payments")
+Container(search, "Search")
 Rel(consumer_a, user_lib, "")
 Rel(consumer_b, user_lib, "")
-Rel(user_lib, feature_x, "")`,
-        note: "`user_lib` is stable (Ca=2, Ce=1 → I≈0.33) but depends on `feature_x` (Ce-only, I=1) — volatile leaf is now in the foundation.",
+Rel(user_lib, feature_x, "")
+Rel(feature_x, payments, "")
+Rel(feature_x, search, "")`,
+        note: "`user_lib` is stable (Ca=2, Ce=1 → I≈0.33) but depends on `feature_x` (Ca=1, Ce=2 → I≈0.67) — a volatile feature is now in the foundation.",
       },
       {
         label: "good",
@@ -69,7 +75,7 @@ Rel(feature_x, user_lib, "")`,
 
     check(model) {
       const violations: Violation[] = [];
-      const internal = allElements(model).filter((c) => !c.external);
+      const internal = allElements(model).filter(isOwnSoftware);
       const internalNames = new Set(internal.map((c) => c.name));
       const { ca, ce } = computeCoupling(internal, internalNames);
 

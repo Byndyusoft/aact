@@ -5,6 +5,11 @@ exit-коды. aact в этой связке — **детерминирован�
 переводит намерение в C4, а aact проверяет результат — без LLM в петле валидации.
 Цикл: `model` → рассуждение → правка → `check` → повтор.
 
+В таком цикле вызывай установленный aact — `pnpm exec aact`,
+`./node_modules/.bin/aact` или глобальный `aact`, — а не `npx aact`. Сам `npx`
+добавляет 150–300 мс к каждому вызову: это дольше, чем `aact check` работает на
+типичной модели (около 0,1 с).
+
 ## Стабильный конверт: `--json`
 
 Любая команда с `--json` отдаёт один и тот же `CliEnvelope` (`schemaVersion: 1`,
@@ -24,10 +29,10 @@ exit-коды. aact в этой связке — **детерминирован�
     /* проблемы загрузчика / инструмента */
   ],
   "meta": {
-    "aactVersion": "3.0.0",
-    "durationMs": 2,
-    "configPath": null,
-    "source": "…",
+    "aactVersion": "3.2.0", // версия установленного aact
+    "durationMs": 33,
+    "configPath": null, // абсолютный путь к aact.config.ts или null
+    "source": "/abs/path/architecture.dsl",
   },
 }
 ```
@@ -36,7 +41,8 @@ exit-коды. aact в этой связке — **детерминирован�
 
 Контракт: **`0`** чисто · **`1`** нарушения (или structural/semantic-изменения в
 `diff`) · **`2`** ошибка инструмента (конфиг невалиден, источник не найден,
-парсинг упал). Агент **ветвится на коде**, а не на тексте — и не схлопывает
+парсинг упал, неизвестный флаг или пропущенный аргумент — диагностика
+`cli.usage`). Агент **ветвится на коде**, а не на тексте — и не схлопывает
 `1` и `2` в «не ноль».
 
 ## Инспекция модели: `aact model --json`
@@ -72,10 +78,13 @@ Model, что видят правила**, — так что reasoning аген�
       "severity": "error",         // "error" | "warning" | "info"
       "message": "directly accesses database orders-db — add a repo or relay",
       "sourceLocation": {
-        "file": "architecture.dsl",
+        "file": "/abs/path/architecture.dsl",              // абсолютный путь
         "start": { "line": 9, "col": 9, "offset": 259 },   // offset — UTF-16 code units
         "end":   { "line": 9, "col": 43, "offset": 293 }
-      }
+      },
+      "relatedLocations": [                                 // вторичные якоря (↳ в тексте)
+        { "message": "database: orders-db", "sourceLocation": { "file": "/abs/path/architecture.dsl", … } }
+      ]
     }
   ],
   "rules": [ /* RuleMetadata по каждому правилу */ ],
@@ -86,7 +95,8 @@ Model, что видят правила**, — так что reasoning аген�
 `summary.passed`/`failed` считают **правила**, `violations` — **находки**.
 `ruleId` совпадает с `result.ruleId` в SARIF и с `rules[].ruleId` — джойнить по
 одному ключу, не по тексту. `sourceLocation` точно указывает на проблемное место
-(агент чинит ровно там).
+(агент чинит ровно там). `file` в `sourceLocation` — абсолютный путь, даже если
+источник передан относительным.
 
 ## Узнать правила: `aact rule list` / `rule explain`
 
@@ -122,7 +132,14 @@ Scanning](./ci-github-code-scanning.md).
 npx aact skill install --claude   # ~/.claude/skills/aact-architect
 npx aact skill install --codex    # ~/.agents/skills/aact-architect (Codex/Cursor/Copilot)
 npx aact skill install --all
+npx aact skill install --claude --ref <tag>    # закрепить версию скилла
 ```
+
+Скилл не входит в npm-пакет aact: `skill install` клонирует его через `git` из
+[ChS23/aact-architect-skill](https://github.com/ChS23/aact-architect-skill)
+(по умолчанию ветка `main`), так что нужны `git` и доступ к GitHub. `--ref`
+закрепляет ветку или тег, `--repo` подменяет репозиторий (например, на внутреннее
+зеркало или форк). Повторный `skill install` обновляет установленную копию.
 
 Скилл держит **всё рассуждение о паттернах в markdown** и **делегирует проверку
 детерминированному CLI** — ровно разделение из этого гайда: агент переводит

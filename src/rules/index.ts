@@ -14,6 +14,7 @@ export {
   type EditConflict,
   editLocation,
 } from "./lib/applyEdits";
+export type { PlannedRelations } from "./lib/boundaryUtils";
 export { ruleRegistry } from "./registry";
 export {
   type StableDependenciesOptions,

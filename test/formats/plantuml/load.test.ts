@@ -700,6 +700,71 @@ describe("PlantUML load — unit", () => {
     const dangling = result.issues.find((i) => i.kind === "dangling-relation");
     expect(dangling).toBeDefined();
   });
+
+  it("parses BOM-prefixed entry and included files at their own offsets", async () => {
+    const partText =
+      '\uFEFF!include <C4/C4_Container>\nContainer(part, "Part")\n';
+    const mainText =
+      '\uFEFF@startuml\n!include bom-part.puml\nContainer(api, "API")\n@enduml\n';
+    await writeFixture("bom-part.puml", partText);
+    const file = await writeFixture("bom-main.puml", mainText);
+
+    const result = await load(file);
+
+    const part = result.model.elements.part?.sourceLocation;
+    expect(part?.file).toBe(path.join(tmpDir, "bom-part.puml"));
+    expect(part?.start).toEqual({
+      line: 2,
+      col: 1,
+      offset: partText.indexOf("Container(part"),
+    });
+    expect(result.model.elements.api?.sourceLocation?.start).toEqual({
+      line: 3,
+      col: 1,
+      offset: mainText.indexOf("Container(api"),
+    });
+  });
+
+  describe("on win32 (case-insensitive paths)", () => {
+    const realPlatform = process.platform;
+    beforeEach(() => {
+      Object.defineProperty(process, "platform", { value: "win32" });
+    });
+    afterEach(() => {
+      Object.defineProperty(process, "platform", { value: realPlatform });
+    });
+
+    it("dedupes !include_once across differently-cased spellings", async () => {
+      await writeFixture("case-once.puml", 'Person(customer, "Customer")\n');
+      // `CASE-ONCE.puml` does not exist on a case-sensitive disk: the
+      // dedupe must skip it before reading.
+      const file = await writeFixture(
+        "main-case-once.puml",
+        [
+          "@startuml",
+          "!include_once case-once.puml",
+          "!include_once CASE-ONCE.puml",
+          "@enduml",
+        ].join("\n"),
+      );
+
+      const result = await load(file);
+
+      expect(result.model.elements.customer).toBeDefined();
+      expect(result.issues).not.toContainEqual(
+        expect.objectContaining({ kind: "duplicate-element-name" }),
+      );
+    });
+
+    it("detects an include cycle through a differently-cased spelling", async () => {
+      const file = await writeFixture(
+        "case-cycle.puml",
+        "@startuml\n!include CASE-CYCLE.puml\n@enduml\n",
+      );
+
+      await expect(load(file)).rejects.toThrow(/include cycle detected/);
+    });
+  });
 });
 
 describe("PlantUML load — F2 fidelity (link, sprite, BiRel)", () => {
@@ -1037,7 +1102,7 @@ describe("plantumlSyntax helpers", () => {
       plantumlSyntax.relationDecl("a", "b", {
         description: "reads",
         technology: "PostgreSQL",
-        tags: "async",
+        tags: ["async"],
       }),
     ).toBe('Rel(a, b, "reads", "PostgreSQL", $tags="async")');
   });

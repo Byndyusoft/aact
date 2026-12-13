@@ -1,7 +1,10 @@
 import { loadConfig } from "c12";
 import path from "pathe";
 
-import { loadAndValidateConfig } from "../../src/cli/loadConfig";
+import {
+  configPathOfFailure,
+  loadAndValidateConfig,
+} from "../../src/cli/loadConfig";
 
 vi.mock("c12", () => ({
   loadConfig: vi.fn(),
@@ -40,6 +43,31 @@ describe("loadAndValidateConfig", () => {
     });
 
     await expect(loadAndValidateConfig()).rejects.toThrow();
+  });
+
+  it("lets a positional source fill a config that only sets rules", async () => {
+    mockLoadConfig.mockResolvedValue({
+      config: { rules: { crud: false } },
+      configFile: "/proj/aact.config.mjs",
+    });
+
+    await expect(loadAndValidateConfig()).rejects.toThrow();
+    const { config } = await loadAndValidateConfig(undefined, "main.puml");
+    expect(config.rules).toEqual({ crud: false });
+    expect(typeof config.source === "object" && config.source.path).toBe(
+      path.resolve("main.puml"),
+    );
+  });
+
+  it("keeps the config's own source when a positional is also given", async () => {
+    mockLoadConfig.mockResolvedValue({
+      config: { source: "arch.puml" },
+      configFile: "/proj/aact.config.mjs",
+    });
+    const { config } = await loadAndValidateConfig(undefined, "other.puml");
+    expect(typeof config.source === "object" && config.source.path).toBe(
+      "/proj/arch.puml",
+    );
   });
 
   it("throws on extra fields in strictObject", async () => {
@@ -300,5 +328,114 @@ describe("loadAndValidateConfig — source.options", () => {
     await expect(loadAndValidateConfig()).rejects.toThrow(
       /not accepted for format "plantuml": it has no load options \(got "anything"\)/,
     );
+  });
+
+  it("names an explicit --config that does not exist (config.loadFailed, not missingSource)", async () => {
+    mockLoadConfig.mockResolvedValue({
+      config: {},
+      configFile: "does-not-exist.ts",
+    });
+
+    await expect(
+      loadAndValidateConfig("does-not-exist.ts"),
+    ).rejects.toMatchObject({
+      kind: "config.loadFailed",
+      message: "Config file not found: does-not-exist.ts",
+      context: { path: "does-not-exist.ts" },
+    });
+  });
+
+  it("keeps config.missingSource for an explicit config that exists but is empty", async () => {
+    // c12 resolved it (the file exists) yet it exported nothing.
+    mockLoadConfig.mockResolvedValue({
+      config: {},
+      configFile: path.resolve("package.json"),
+    });
+
+    await expect(loadAndValidateConfig("package.json")).rejects.toMatchObject({
+      kind: "config.missingSource",
+    });
+  });
+
+  it("names the offending key inside a `boolean | options` union", async () => {
+    mockLoadConfig.mockResolvedValue({
+      config: {
+        source: { type: "plantuml", path: "a.puml" },
+        rules: { crud: { repoTags: "repo" } },
+      },
+    });
+
+    // Not the vague "Expected (boolean | Object) but received Object".
+    await expect(loadAndValidateConfig()).rejects.toThrow(
+      /: rules\.crud\.repoTags: Invalid type: Expected Array/,
+    );
+  });
+
+  it("keeps the union message when no branch got further", async () => {
+    mockLoadConfig.mockResolvedValue({
+      config: {
+        source: { type: "plantuml", path: "a.puml" },
+        rules: { crud: 5 },
+      },
+    });
+
+    await expect(loadAndValidateConfig()).rejects.toThrow(
+      /: rules\.crud: Invalid type: Expected \(boolean \| Object\)/,
+    );
+  });
+
+  it("omits the path prefix for a root-level issue", async () => {
+    mockLoadConfig.mockResolvedValue({ config: "not an object" } as never);
+
+    await expect(loadAndValidateConfig()).rejects.toThrow(
+      /schema validation: Invalid type/,
+    );
+  });
+
+  it("remembers which discovered config file failed validation", async () => {
+    const configFile = path.resolve("/proj/aact.config.ts");
+    mockLoadConfig.mockResolvedValue({
+      config: { source: 42 },
+      configFile,
+    });
+
+    const error: unknown = await loadAndValidateConfig().catch(
+      (error_: unknown) => error_,
+    );
+
+    expect(error).toMatchObject({ kind: "config.invalidSchema" });
+    expect(configPathOfFailure(error)).toBe(configFile);
+    expect(configPathOfFailure(new Error("other"))).toBeUndefined();
+    expect(configPathOfFailure("not an object")).toBeUndefined();
+  });
+
+  it("resolves generate.kubernetes.path relative to the config file", async () => {
+    const configFile = path.resolve("/repo/sub/aact.config.ts");
+    mockLoadConfig.mockResolvedValue({
+      config: {
+        source: { type: "plantuml", path: "./a.puml" },
+        generate: { kubernetes: { path: "./manifests" } },
+      },
+      configFile,
+    });
+
+    const { config } = await loadAndValidateConfig();
+
+    expect(config.generate?.kubernetes?.path).toBe(
+      path.resolve("/repo/sub/manifests"),
+    );
+  });
+
+  it("leaves a generate block without kubernetes.path untouched", async () => {
+    mockLoadConfig.mockResolvedValue({
+      config: {
+        source: { type: "plantuml", path: "./a.puml" },
+        generate: { plantuml: { boundaryLabel: "X" } },
+      },
+    });
+
+    const { config } = await loadAndValidateConfig();
+
+    expect(config.generate).toEqual({ plantuml: { boundaryLabel: "X" } });
   });
 });

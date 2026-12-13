@@ -5,6 +5,7 @@ import { plantumlSyntax } from "../../src/formats/plantuml/syntax";
 import { structurizrDslSyntax } from "../../src/formats/structurizr/syntax";
 import { crudRule } from "../../src/rules";
 import { applyEdits } from "../../src/rules/lib/applyEdits";
+import { loadDslString } from "../helpers/loadDslString";
 import { loadPumlString } from "../helpers/loadPumlString";
 import type { BoundarySpec, ElementSpec } from "../helpers/makeModel";
 import { makeModel } from "../helpers/makeModel";
@@ -38,6 +39,7 @@ const pumlFix = async (
     ],
     syntax: plantumlSyntax,
     options,
+    readSource: () => source,
   });
   const edits = fixes.flatMap((f) => f.edits);
   const { content } = applyEdits(source, edits);
@@ -159,8 +161,10 @@ describe("crudRule.fix — non-repo accesses DB", () => {
       "@enduml",
     ].join("\n");
     const { content } = await pumlFix(puml, "orders");
-    // Existing repo gets re-emitted with the canonical $tags="repo".
-    expect(content).toContain('$tags="repo"');
+    // Existing repo is tagged in place with the canonical $tags="repo".
+    expect(content).toContain(
+      'Container(orders_repo, "Orders Repo", $tags="repo")',
+    );
     expect(content).toContain("Rel(orders, orders_repo");
   });
 
@@ -322,7 +326,7 @@ describe("crudRule.fix — non-repo accesses DB", () => {
 });
 
 describe("crudRule.fix — repo with non-DB deps", () => {
-  it("removes the offending non-database edges", async () => {
+  it("reports the dependency but offers no fix — deleting it would lose a fact", async () => {
     const puml = [
       "@startuml",
       STDLIB,
@@ -333,26 +337,13 @@ describe("crudRule.fix — repo with non-DB deps", () => {
       'Rel(orders_repo, audit, "")',
       "@enduml",
     ].join("\n");
-    const { content } = await pumlFix(puml, "orders_repo");
-    expect(content).toContain("Rel(orders_repo, orders_db,");
-    expect(content).not.toContain("Rel(orders_repo, audit");
-  });
-
-  it('tags repo-with-non-db-deps fixes with rule="crud"', async () => {
-    const puml = [
-      "@startuml",
-      STDLIB,
-      'Container(orders_repo, "Orders Repo", $tags="repo")',
-      'ContainerDb(orders_db, "Orders DB")',
-      'Container(audit, "Audit Bus")',
-      'Rel(orders_repo, orders_db, "")',
-      'Rel(orders_repo, audit, "")',
-      "@enduml",
-    ].join("\n");
-    const { fixes } = await pumlFix(puml, "orders_repo");
-    expect(fixes).toHaveLength(1);
-    expect(fixes[0].ruleId).toBe("crud");
-    expect(fixes[0].description).toMatch(/orders_repo/);
+    const { model } = await loadPumlString(puml);
+    const violations = crudRule.check(model);
+    expect(violations).toHaveLength(1);
+    expect(violations[0].message).toContain("non-database dependencies: audit");
+    const { fixes, content } = await pumlFix(puml, "orders_repo");
+    expect(fixes).toEqual([]);
+    expect(content).toContain("Rel(orders_repo, audit");
   });
 });
 
@@ -461,7 +452,7 @@ describe("crudRule.fix — edge cases", () => {
       "@enduml",
     ].join("\n");
     const { content } = await pumlFix(puml, "orders");
-    expect(content).toContain('Rel(orders_repo, orders_db, "", "SQL")');
+    expect(content).toContain('Rel(orders_repo, orders_db, "reads", "SQL")');
     expect(content).toContain('Rel(orders, orders_repo, "reads")');
     expect(content).not.toMatch(/Rel\(orders, orders_repo, "reads", "SQL"\)/);
   });
@@ -590,5 +581,512 @@ describe("crudRule.fix (structurizr syntax)", () => {
       technology: "PostgreSQL",
     });
     expect(rel).toBe('orders -> orders_repo "" "PostgreSQL"');
+  });
+});
+
+describe("crudRule — outbox relay", () => {
+  const relayModel = () =>
+    buildModel([
+      {
+        name: "orders_relay",
+        tags: ["relay"],
+        relations: [{ to: "orders_db" }, { to: "events" }, { to: "billing" }],
+      },
+      dbSpec(),
+      { name: "events", kind: "ContainerQueue" },
+      { name: "billing" },
+    ]);
+
+  it("lets a relay publish to a queue, still flags other non-DB deps", () => {
+    const v = crudRule.check(relayModel());
+    expect(v).toHaveLength(1);
+    expect(v[0].message).toContain("non-database dependencies: billing");
+    expect(v[0].message).not.toContain("events");
+  });
+
+  it("a relay publishing only to a queue is clean (ComponentQueue too)", () => {
+    const model = buildModel([
+      {
+        name: "orders_relay",
+        tags: ["relay"],
+        relations: [{ to: "orders_db" }, { to: "events" }],
+      },
+      dbSpec(),
+      { name: "events", kind: "ComponentQueue" },
+    ]);
+    expect(crudRule.check(model)).toHaveLength(0);
+  });
+
+  it("a repo (not relay) publishing to a queue is still flagged", () => {
+    const model = buildModel([
+      {
+        name: "orders_repo",
+        tags: ["repo"],
+        relations: [{ to: "orders_db" }, { to: "events" }],
+      },
+      dbSpec(),
+      { name: "events", kind: "ContainerQueue" },
+    ]);
+    expect(crudRule.check(model)).toHaveLength(1);
+  });
+
+  it("a relay's queue edge is allowed, its other dependencies are reported", async () => {
+    const puml = [
+      "@startuml",
+      STDLIB,
+      'Container(orders_relay, "Relay", $tags="relay")',
+      'ContainerDb(orders_db, "Orders DB")',
+      'ContainerQueue(events, "Events")',
+      'Container(billing, "Billing")',
+      'Rel(orders_relay, orders_db, "")',
+      'Rel(orders_relay, events, "publishes")',
+      'Rel(orders_relay, billing, "")',
+      "@enduml",
+    ].join("\n");
+    const { model } = await loadPumlString(puml);
+    const [violation] = crudRule.check(model);
+    expect(violation.message).toContain("dependencies: billing —");
+    expect(violation.message).not.toContain("events");
+  });
+});
+
+describe("crudRule.fix — new repo level", () => {
+  it("creates a Component repo next to a ComponentDb", async () => {
+    const puml = [
+      "@startuml",
+      STDLIB,
+      'Component(api, "API")',
+      'ComponentDb(orders_db, "Orders DB")',
+      'Rel(api, orders_db, "reads", "SQL")',
+      "@enduml",
+    ].join("\n");
+    const { content } = await pumlFix(puml, "api");
+    expect(content).toContain(
+      'Component(orders_repo, "Orders Repo", $tags="repo")',
+    );
+    const { model } = await loadPumlString(content);
+    expect(model.elements.orders_repo?.kind).toBe("Component");
+    expect(crudRule.check(model)).toHaveLength(0);
+  });
+});
+
+describe("crudRule.fix — tagging an existing repo in place", () => {
+  it("withholds the fix with a warning when the source can't be read", async () => {
+    const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
+    const { model } = await loadPumlString(
+      [
+        "@startuml",
+        STDLIB,
+        'Container(orders, "Orders Service")',
+        'Container(orders_repo, "Orders Repo")',
+        'ContainerDb(orders_db, "Orders DB")',
+        'Rel(orders, orders_db, "")',
+        'Rel(orders_repo, orders_db, "")',
+        "@enduml",
+      ].join("\n"),
+    );
+    const fixes = crudRule.fix!({
+      model,
+      violations: [{ target: "orders", targetKind: "element", message: "" }],
+      syntax: plantumlSyntax,
+      options: undefined,
+    });
+    expect(fixes).toHaveLength(0);
+    expect(String(warn.mock.calls[0][0])).toMatch(
+      /^fix crud: cannot tag "orders_repo" as repo in place/,
+    );
+  });
+
+  it("keeps the DSL repo's nested relationship and properties", async () => {
+    const dsl = [
+      "workspace {",
+      "  model {",
+      '    api = container "API"',
+      '    orders_repository = container "Orders Repository" {',
+      '      description "legacy repo"',
+      "      properties {",
+      '        "owner" "team-a"',
+      "      }",
+      '      this -> orders_db "reads" "SQL"',
+      "    }",
+      '    orders_db = container "Orders DB" "" "PostgreSQL"',
+      '    api -> orders_db "reads" "SQL"',
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    const model = await loadDslString(dsl);
+    const fixes = crudRule.fix!({
+      model,
+      violations: crudRule.check(model),
+      syntax: structurizrDslSyntax,
+      options: undefined,
+      readSource: () => dsl,
+    });
+    const { content } = applyEdits(
+      dsl,
+      fixes.flatMap((f) => f.edits),
+    );
+    const after = await loadDslString(content);
+    const repo = after.elements.orders_repository;
+    expect(repo.tags).toContain("repo");
+    expect(repo.properties).toEqual({ owner: "team-a" });
+    expect(repo.relations.map((r) => r.to)).toEqual(["orders_db"]);
+    expect(after.elements.api.relations.map((r) => r.to)).toEqual([
+      "orders_repository",
+    ]);
+    expect(crudRule.check(after)).toHaveLength(0);
+  });
+});
+
+describe("crudRule.fix — Structurizr !identifiers hierarchical", () => {
+  it("declares the new repo by its local id and wires it so the reload resolves", async () => {
+    const dsl = [
+      "workspace {",
+      "  !identifiers hierarchical",
+      "  model {",
+      '    shop = softwareSystem "Shop" {',
+      '      api = container "API"',
+      '      ordersDb = container "Orders DB" "" "PostgreSQL"',
+      '      api -> ordersDb "reads" "SQL"',
+      "    }",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    const model = await loadDslString(dsl);
+    const violations = crudRule.check(model);
+    expect(violations.map((v) => v.target)).toEqual(["shop.api"]);
+    const fixes = crudRule.fix!({
+      model,
+      violations,
+      syntax: structurizrDslSyntax,
+      options: undefined,
+    });
+    const { content } = applyEdits(
+      dsl,
+      fixes.flatMap((f) => f.edits),
+    );
+    expect(content).toContain('ordersRepo = container "Orders Repo"');
+    expect(content).not.toContain("shop.ordersRepo =");
+    expect(content).not.toContain("Shop.");
+
+    const after = await loadDslString(content);
+    expect(Object.keys(after.elements).sort()).toEqual([
+      "shop.api",
+      "shop.ordersDb",
+      "shop.ordersRepo",
+    ]);
+    expect(after.elements["shop.api"].relations.map((r) => r.to)).toEqual([
+      "shop.ordersRepo",
+    ]);
+    expect(
+      after.elements["shop.ordersRepo"].relations.map((r) => r.to),
+    ).toEqual(["shop.ordersDb"]);
+    expect(crudRule.check(after)).toHaveLength(0);
+  });
+});
+
+// The whole crud pass over every violation, as the CLI runs it.
+const pumlFixAll = async (body: readonly string[]) => {
+  const { model, source } = await loadPumlString(
+    ["@startuml", ...body, "@enduml", ""].join("\n"),
+  );
+  const fixes = crudRule.fix!({
+    model,
+    violations: crudRule.check(model),
+    syntax: plantumlSyntax,
+    options: undefined,
+    readSource: () => source,
+  });
+  const { content } = applyEdits(
+    source,
+    fixes.flatMap((f) => f.edits),
+  );
+  const after = await loadPumlString(content);
+  return { fixes, content, remaining: crudRule.check(after.model) };
+};
+
+describe("crudRule.fix — one pass converges", () => {
+  it("a repo's non-db dependency stays, so a redirect that would cycle with it is withheld", async () => {
+    vi.spyOn(consola, "warn").mockImplementation(() => {});
+    const { content, remaining } = await pumlFixAll([
+      'Container(svc, "Svc")',
+      'ContainerDb(db, "DB")',
+      'Container(store, "Store", $tags="repo")',
+      'Rel(store, db, "r")',
+      'Rel(svc, db, "q")',
+      'Rel(store, svc, "x")',
+    ]);
+    expect(content).toContain('Rel(store, svc, "x")');
+    expect(content).toContain('Rel(svc, db, "q")');
+    expect(remaining.map((v) => v.target).toSorted()).toEqual(["store", "svc"]);
+    expect(consola.warn).toHaveBeenCalledWith(
+      expect.stringContaining("dependency cycle"),
+    );
+  });
+
+  it("two accessors of one DB share the repo the pass creates", async () => {
+    const { content, remaining } = await pumlFixAll([
+      'Container(a, "A")',
+      'Container(b, "B")',
+      'ContainerDb(db, "DB")',
+      'Rel(a, db, "reads")',
+      'Rel(b, db, "writes")',
+    ]);
+    expect(remaining).toEqual([]);
+    expect(content.match(/Container\(db_repo/g)).toHaveLength(1);
+    expect(content).toContain('Rel(a, db_repo, "reads")');
+    expect(content).toContain('Rel(b, db_repo, "writes")');
+  });
+
+  it("a cross-context accessor goes to the API of a context that gets a repo this pass", async () => {
+    const { content, remaining } = await pumlFixAll([
+      'System_Boundary(a, "A") {',
+      '  Container(x, "X")',
+      "}",
+      'System_Boundary(b, "B") {',
+      '  Container(api, "API")',
+      '  ContainerDb(db, "DB")',
+      "}",
+      'Rel(x, db, "reads")',
+      'Rel(api, db, "rw")',
+    ]);
+    expect(remaining).toEqual([]);
+    expect(content).toContain('Rel(x, api, "reads")');
+    expect(content).toContain('  Container(db_repo, "Db Repo", $tags="repo")');
+  });
+
+  it("keeps a layout macro and indents the new repo like its DB", async () => {
+    const { content } = await pumlFixAll([
+      'System_Boundary(b, "B") {',
+      '  Container(svc, "Svc")',
+      '  ContainerDb(db, "DB")',
+      "}",
+      'Rel_U(svc, db, "q", "SQL")',
+    ]);
+    expect(content).toContain('Rel_U(svc, db_repo, "q")');
+    expect(content).toContain(
+      '  ContainerDb(db, "DB")\n  Container(db_repo, "Db Repo", $tags="repo")\n  Rel(db_repo, db, "q", "SQL")\n',
+    );
+  });
+});
+
+describe("crudRule.fix — cross-context targets are services, not stores", () => {
+  it("never routes DB access to a queue or a repo recognised by name", async () => {
+    const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
+    const { fixes } = await pumlFixAll([
+      'System_Boundary(a, "A") {',
+      '  Container(svc, "Svc")',
+      "}",
+      'System_Boundary(b, "B") {',
+      '  ContainerDb(db, "DB")',
+      '  Container(relay, "Relay", $tags="relay")',
+      '  Container(orders_store, "Store")',
+      '  ContainerQueue(q, "Events")',
+      "}",
+      'Rel(relay, db, "r")',
+      'Rel(relay, q, "publish")',
+      'Rel(orders_store, db, "r")',
+      'Rel(svc, db, "reads", "SQL")',
+    ]);
+    expect(fixes.filter((f) => f.description.includes("svc"))).toEqual([]);
+    expect(String(warn.mock.calls.at(-1)?.[0])).toContain("no public API");
+  });
+});
+
+describe("crudRule — only our own software and databases", () => {
+  it("ignores a Person, an external system and an external database", () => {
+    const model = buildModel([
+      { name: "admin", kind: "Person", relations: [{ to: "orders_db" }] },
+      {
+        name: "legacy",
+        kind: "System",
+        external: true,
+        relations: [{ to: "orders_db" }],
+      },
+      { name: "orders", relations: [{ to: "partner_db" }] },
+      { ...dbSpec("partner_db"), external: true },
+      dbSpec(),
+    ]);
+    expect(crudRule.check(model)).toEqual([]);
+  });
+
+  it("an external repo-looking system with other deps is not checked", () => {
+    const model = buildModel([
+      {
+        name: "vendor_repo",
+        external: true,
+        relations: [{ to: "orders_db" }, { to: "x" }],
+      },
+      { name: "x" },
+      dbSpec(),
+    ]);
+    expect(crudRule.check(model)).toEqual([]);
+  });
+});
+
+describe("crudRule — tags match case-insensitively", () => {
+  test.prop([fc.constantFrom("Repo", "REPO", "repo", "Relay")])(
+    "a %s-tagged container may access the database",
+    (tag) => {
+      const model = buildModel([
+        { name: "svc", tags: [tag], relations: [{ to: "orders_db" }] },
+        dbSpec(),
+      ]);
+      expect(crudRule.check(model)).toEqual([]);
+    },
+  );
+
+  it("a custom repoTag matches in any case too", () => {
+    const model = buildModel([
+      { name: "svc", tags: ["DAO"], relations: [{ to: "orders_db" }] },
+      dbSpec(),
+    ]);
+    expect(crudRule.check(model, { repoTags: ["dao"] })).toEqual([]);
+  });
+});
+
+describe("crudRule — relay role follows repoTags", () => {
+  // `orders_relay` is a relay by name only while `relay` is a role tag.
+  test.prop([fc.boolean()])(
+    "a *_relay container counts as a relay iff relay is a repoTag",
+    (withRelay) => {
+      const model = buildModel([
+        { name: "orders_relay", relations: [{ to: "orders_db" }] },
+        dbSpec(),
+      ]);
+      const repoTags = withRelay ? ["repo", "relay"] : ["repo"];
+      expect(crudRule.check(model, { repoTags })).toHaveLength(
+        withRelay ? 0 : 1,
+      );
+    },
+  );
+});
+
+describe("crudRule — duplicate relations", () => {
+  it("names each database once", () => {
+    const model = buildModel([
+      {
+        name: "orders",
+        relations: [{ to: "orders_db" }, { to: "orders_db" }],
+      },
+      dbSpec(),
+    ]);
+    const [v] = crudRule.check(model);
+    expect(v.message).toBe(
+      "directly accesses database orders_db — add a repo or relay",
+    );
+    expect(v.relatedLocations).toHaveLength(1);
+  });
+
+  it("names each non-db dependency of a repo once", () => {
+    const model = buildModel([
+      {
+        name: "orders_repo",
+        relations: [{ to: "orders_db" }, { to: "pay" }, { to: "pay" }],
+      },
+      { name: "pay" },
+      dbSpec(),
+    ]);
+    const [v] = crudRule.check(model);
+    expect(v.message).toContain("dependencies: pay —");
+    expect(v.relatedLocations).toHaveLength(1);
+  });
+
+  it("describes the fix route once", async () => {
+    const { fixes } = await pumlFix(
+      [
+        "@startuml",
+        STDLIB,
+        'Container(orders, "Orders")',
+        'ContainerDb(orders_db, "DB")',
+        'Rel(orders, orders_db, "reads", "SQL")',
+        'Rel(orders, orders_db, "writes", "SQL")',
+        "@enduml",
+      ].join("\n"),
+      "orders",
+    );
+    expect(fixes[0].description).toBe(
+      "Route orders → orders_db via new repo orders_repo",
+    );
+  });
+});
+
+describe("crudRule.fix — same context across nested boundaries", () => {
+  it("creates a repo for a DB in a nested boundary of the accessor's system", async () => {
+    const { content, remaining } = await pumlFixAll([
+      'System_Boundary(shop, "Shop") {',
+      '  Container(orders, "Orders")',
+      '  Boundary(data, "Data layer") {',
+      '    ContainerDb(orders_db, "Orders DB")',
+      "  }",
+      "}",
+      'Rel(orders, orders_db, "reads", "SQL")',
+    ]);
+    expect(remaining).toEqual([]);
+    expect(content).toContain("Container(orders_repo");
+    expect(content).toContain('Rel(orders, orders_repo, "reads")');
+  });
+
+  it("systems inside one enterprise are still separate contexts", async () => {
+    vi.spyOn(consola, "warn").mockImplementation(() => {});
+    const { fixes } = await pumlFixAll([
+      'Enterprise_Boundary(ent, "Ent") {',
+      '  System_Boundary(shop, "Shop") {',
+      '    ContainerDb(orders_db, "Orders DB")',
+      "  }",
+      '  System_Boundary(fin, "Finance") {',
+      '    Container(billing, "Billing")',
+      "  }",
+      "}",
+      'Rel(billing, orders_db, "reads")',
+    ]);
+    expect(fixes).toEqual([]);
+    expect(consola.warn).toHaveBeenCalledWith(
+      expect.stringContaining("cross-boundary with no existing repo"),
+    );
+  });
+});
+
+describe("crudRule.fix — which existing repo", () => {
+  it("never routes an accessor through a relay", async () => {
+    const { content } = await pumlFixAll([
+      'Container(outbox_relay, "Relay", $tags="relay")',
+      'Container(svc, "Svc")',
+      'ContainerDb(a, "A")',
+      'ContainerQueue(events, "Events")',
+      'Rel(outbox_relay, a, "reads outbox")',
+      'Rel(outbox_relay, events, "publishes")',
+      'Rel(svc, a, "x")',
+    ]);
+    expect(content).not.toContain("Rel(svc, outbox_relay");
+    expect(content).toContain('Rel(svc, a_repo, "x")');
+  });
+
+  it("prefers a tagged repo over one recognised by name", async () => {
+    const { content } = await pumlFixAll([
+      'Container(a_store, "Cache-ish store")',
+      'Container(main, "Main", $tags="repo")',
+      'Container(svc, "Svc")',
+      'ContainerDb(a, "A")',
+      'Rel(a_store, a, "r")',
+      'Rel(main, a, "rw")',
+      'Rel(svc, a, "x")',
+    ]);
+    expect(content).toContain('Rel(svc, main, "x")');
+  });
+
+  it("falls back to a name-matched repo and tags it", async () => {
+    const { content, remaining } = await pumlFixAll([
+      'Container(a_store, "Store")',
+      'Container(svc, "Svc")',
+      'ContainerDb(a, "A")',
+      'Rel(a_store, a, "r")',
+      'Rel(svc, a, "x")',
+    ]);
+    expect(remaining).toEqual([]);
+    expect(content).toContain('Rel(svc, a_store, "x")');
+    expect(content).toContain('Container(a_store, "Store", $tags="repo")');
   });
 });

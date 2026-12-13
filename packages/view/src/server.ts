@@ -3,9 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { AnalysisReport, DiffData, Model } from "aact";
+import nodeWebSocketAdapter from "crossws/adapters/node";
 import { H3, defineWebSocketHandler, toNodeHandler } from "h3";
 import { listen, type CrossWSOptions, type Listener } from "listhen";
 
+import type { ViewCheck } from "./check.js";
 import type { ModelLoadResult } from "./load-model.js";
 
 /**
@@ -61,6 +63,9 @@ export interface ModelEnvelope {
      *  hidden. Keeping it on the envelope avoids a second round-trip
      *  to compute it from the SPA's worker. */
     readonly analysis: AnalysisReport;
+    /** Violations of the rules enabled in the config, as `aact check`
+     *  would report them. Drives the Issues layer. */
+    readonly check: ViewCheck;
     /** Diff result against the baseline loaded at boot. Present
      *  only when `aact view --diff <baseline>` is in effect. The
      *  SPA colors current graph nodes/relations and keeps removed
@@ -85,11 +90,25 @@ export interface ViewError {
   readonly configPath: string | null;
   readonly durationMs: number;
   readonly at: string;
+  /** Where the parser stopped, when it says so. */
+  readonly location?: ErrorLocation;
+}
+
+export interface ErrorLocation {
+  readonly file: string;
+  readonly line: number;
+  readonly column: number;
 }
 
 export type ServerMessage =
   | { readonly type: "model-update"; readonly envelope: ModelEnvelope }
-  | { readonly type: "model-error"; readonly error: ViewError };
+  | { readonly type: "model-error"; readonly error: ViewError }
+  | { readonly type: "waiting"; readonly dir: string };
+
+/** No config yet: the SPA shows how to create one in `dir`. */
+export interface WaitingState {
+  readonly waiting: { readonly dir: string };
+}
 
 /** Subscriber callback type — the workbench pushes a fresh envelope
  *  to every subscriber whenever chokidar reports a source change. */
@@ -118,7 +137,7 @@ export interface ServerOptions {
   readonly noOpen?: boolean;
   /** Initial envelope to serve immediately. The watcher will
    *  replace it via `setCurrent` whenever the source changes. */
-  readonly initialEnvelope: ModelEnvelope;
+  readonly initialEnvelope: ModelEnvelope | WaitingState;
   /** Per-session token protecting local JSON / WS endpoints from
    *  unrelated browser pages hitting localhost. */
   readonly authToken: string;
@@ -155,7 +174,7 @@ export const viewAuthState = (
 export const startServer = async (
   options: ServerOptions,
 ): Promise<ServerHandle> => {
-  let current: ModelEnvelope = options.initialEnvelope;
+  let current: ModelEnvelope | WaitingState = options.initialEnvelope;
   const subscribers = new Set<Subscriber>();
   const peers = new Set<{ send: (data: string) => void }>();
   const authCookie = `aact_view_token=${options.authToken}; Path=/; SameSite=Strict; HttpOnly`;
@@ -224,7 +243,13 @@ export const startServer = async (
       // Send the latest known envelope right away so a freshly
       // opened tab doesn't have to wait for the next watcher event
       // to populate.
-      peer.send(JSON.stringify({ type: "model-update", envelope: current }));
+      peer.send(
+        JSON.stringify(
+          "waiting" in current
+            ? { type: "waiting", dir: current.waiting.dir }
+            : { type: "model-update", envelope: current },
+        ),
+      );
     },
     close(peer: { send: (data: string) => void }) {
       peers.delete(peer);
@@ -322,14 +347,23 @@ export const startServer = async (
   });
 
   const listener = await listen(toNodeHandler(app), {
+    // Explicit, so listhen does not fall back to `process.env.HOST`: a
+    // stray HOST would otherwise expose the tokened URL on the LAN.
+    hostname: "localhost",
     port: options.port,
     baseURL: authBaseUrl,
     open: options.noOpen ? false : true,
     showURL: false,
     qr: false,
     public: false,
-    ws: { resolve: resolveWebSocketHooks },
   });
+
+  // WebSockets are wired here rather than through listhen's `ws` option,
+  // which prints an "experimental websocket API" warning on every start.
+  listener.server.on(
+    "upgrade",
+    nodeWebSocketAdapter({ resolve: resolveWebSocketHooks }).handleUpgrade,
+  );
 
   const url = listener.url;
 

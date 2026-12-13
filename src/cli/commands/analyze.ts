@@ -99,7 +99,9 @@ export const renderAnalyzeText: Renderer<AnalyzeData> = (envelope, sink) => {
 
   sink.write(colors.bold(`\nCycles: ${data.cycles.count}\n`));
   if (data.cycles.smallest) {
-    sink.write(colors.dim(`  shortest: ${data.cycles.smallest.join(" → ")}\n`));
+    // Close the loop so the line reads as a cycle: a → b → a.
+    const cycle = [...data.cycles.smallest, data.cycles.smallest[0]];
+    sink.write(colors.dim(`  shortest: ${cycle.join(" → ")}\n`));
   }
 };
 

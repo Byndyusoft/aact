@@ -74,15 +74,16 @@ non-fatal loader / operational notes.
 the CLI surfaces has a typed key. The taxonomy is grouped by source
 subsystem:
 
-| Prefix       | Examples                                                                                      | Where it comes from                             |
-| ------------ | --------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `model.*`    | `model.danglingRelation`, `model.boundaryCycle`, `model.parseError`, `model.loaderWarning`    | `validateModel` + loaders                       |
-| `config.*`   | `config.unknownRule`, `config.loadFailed`, `config.invalidSchema`, `config.invalidCustomRule` | `loadAndValidateConfig`                         |
-| `format.*`   | `format.unsupportedFix`, `format.missingWritePath`, `format.unknown`                          | Format dispatch + `--fix` capability checks     |
-| `fix.*`      | `fix.editConflict`                                                                            | `applyEdits` overlap detection                  |
-| `skill.*`    | `skill.unmanagedDir`, `skill.repoMismatch`                                                    | `aact skill install` safety guards              |
-| `view.*`     | `view.companionMissing`, `view.bootFailed`                                                    | `aact view` companion-package machinery         |
-| `internal.*` | `internal.unexpected`                                                                         | Catchall for bugs that should never reach users |
+| Prefix       | Examples                                                                                                               | Where it comes from                             |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `model.*`    | `model.danglingRelation`, `model.boundaryCycle`, `model.parseError`, `model.loaderWarning`                             | `validateModel` + loaders                       |
+| `config.*`   | `config.unknownRule`, `config.loadFailed`, `config.invalidSchema`, `config.invalidCustomRule`, `config.noRulesEnabled` | `loadAndValidateConfig`                         |
+| `format.*`   | `format.unsupportedFix`, `format.missingWritePath`, `format.unknown`                                                   | Format dispatch + `--fix` capability checks     |
+| `fix.*`      | `fix.editConflict`, `fix.skipped`, `fix.rolledBack`, `fix.sourceChanged`, `fix.sourceNotUtf8`                          | `applyEdits` overlap detection, `--fix` guards  |
+| `skill.*`    | `skill.unmanagedDir`, `skill.repoMismatch`                                                                             | `aact skill install` safety guards              |
+| `view.*`     | `view.companionMissing`, `view.bootFailed`                                                                             | `aact view` companion-package machinery         |
+| `cli.*`      | `cli.usage`                                                                                                            | Missing required argument, unknown subcommand   |
+| `internal.*` | `internal.unexpected`                                                                                                  | Catchall for bugs that should never reach users |
 
 Adding a new diagnostic = one literal in the `DiagnosticKind` union
 in [`output/types.ts`](./output/types.ts). Renaming an existing one

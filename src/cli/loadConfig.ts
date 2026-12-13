@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+
 import { loadConfig } from "c12";
 import { createJiti } from "jiti";
 import { basename, dirname, isAbsolute, join, resolve } from "pathe";
@@ -101,10 +103,55 @@ const inferSourceType = async (filePath: string): Promise<string> => {
   );
 };
 
+/** Dotted key path of a valibot issue (`rules.crud.repoTags`), or
+ *  `undefined` for a root-level issue. Numeric keys keep the index. */
+const issuePath = (issue: {
+  path?: readonly { key?: unknown }[];
+}): string | undefined => {
+  const keys = (issue.path ?? [])
+    .map((item) => item.key)
+    .filter((key) => typeof key === "string" || typeof key === "number");
+  return keys.length > 0 ? keys.join(".") : undefined;
+};
+
+interface IssueLike {
+  readonly message: string;
+  readonly path?: readonly { key?: unknown }[];
+  readonly issues?: readonly IssueLike[];
+}
+
+/**
+ * A union (`boolean | { …options }`) fails with one vague top-level
+ * issue — "Expected (boolean | Object) but received Object". Its
+ * sub-issues say what is actually wrong; the ones with the longest path
+ * belong to the branch that got furthest (the object form, failing on
+ * one key). Sub-issue paths are relative to the union, so they are
+ * re-rooted onto the parent's path.
+ */
+const mostSpecific = (issue: IssueLike): readonly IssueLike[] => {
+  const base = issue.path ?? [];
+  const leaves = (issue.issues ?? [])
+    .filter((sub) => (sub.path?.length ?? 0) > 0)
+    .flatMap((sub) =>
+      mostSpecific({ ...sub, path: [...base, ...(sub.path ?? [])] }),
+    );
+  if (leaves.length === 0) return [issue];
+  const depth = (i: IssueLike): number => i.path?.length ?? 0;
+  const deepest = Math.max(...leaves.map((leaf) => depth(leaf)));
+  return leaves.filter((leaf) => depth(leaf) === deepest);
+};
+
 const describeError = (error: unknown): string => {
   if (error instanceof v.ValiError) {
-    const issues = error.issues as Array<{ message: string }>;
-    return issues.map((issue) => issue.message).join("; ");
+    const issues = (error.issues as readonly IssueLike[]).flatMap((issue) =>
+      mostSpecific(issue),
+    );
+    return issues
+      .map((issue) => {
+        const at = issuePath(issue);
+        return at === undefined ? issue.message : `${at}: ${issue.message}`;
+      })
+      .join("; ");
   }
   if (error instanceof Error) return error.message;
   return String(error);
@@ -254,8 +301,41 @@ export interface LoadedConfig {
 
 export const loadAndValidateConfig = async (
   configPath?: string,
+  /**
+   * A positional SOURCE given on the command line. A config that only
+   * sets `rules` (no `source`) is valid then: the positional fills the
+   * gap before validation, so the config's rules still apply.
+   */
+  positionalSource?: string,
 ): Promise<LoadedConfig> => {
-  const { raw, configFile } = await loadRawConfig(configPath);
+  const loaded = await loadRawConfig(configPath);
+  const { configFile } = loaded;
+  const raw =
+    positionalSource !== undefined &&
+    typeof loaded.raw === "object" &&
+    loaded.raw !== null &&
+    !isAbsent(loaded.raw) &&
+    (loaded.raw as { source?: unknown }).source === undefined
+      ? { ...loaded.raw, source: resolve(positionalSource) }
+      : loaded.raw;
+
+  // An explicit `--config` that points nowhere is a typo, not "no config":
+  // name the path so it is not mistaken for the discovery fallback.
+  // c12 resolves extension-less names (`--config aact.config`), so only
+  // the case where it found nothing *and* the literal path is absent
+  // counts as missing.
+  if (
+    configPath !== undefined &&
+    isAbsent(raw) &&
+    !existsSync(resolve(configPath)) &&
+    !(configFile !== null && existsSync(configFile))
+  ) {
+    throw new ToolError(
+      "config.loadFailed",
+      `Config file not found: ${configPath}`,
+      { path: configPath },
+    );
+  }
 
   if (isAbsent(raw)) {
     throw new ToolError(
@@ -264,7 +344,37 @@ export const loadAndValidateConfig = async (
     );
   }
 
-  const parsed = parseConfig(raw, configPath);
+  try {
+    return await validateLoaded(raw, configFile, configPath);
+  } catch (error) {
+    // The file *was* found — whatever went wrong is inside it. Remember
+    // where, so the error envelope names the config (meta.configPath)
+    // even when it came from discovery rather than `--config`.
+    if (typeof error === "object" && error !== null && configFile !== null) {
+      failedConfigPaths.set(error, configFile);
+    }
+    throw error;
+  }
+};
+
+const failedConfigPaths = new WeakMap<object, string>();
+
+/**
+ * Absolute path of the config file a `loadAndValidateConfig` rejection
+ * came from, when the file was found but its content was rejected
+ * (schema, custom rules, source options). `undefined` otherwise.
+ */
+export const configPathOfFailure = (error: unknown): string | undefined =>
+  typeof error === "object" && error !== null
+    ? failedConfigPaths.get(error)
+    : undefined;
+
+const validateLoaded = async (
+  raw: unknown,
+  configFile: string | null,
+  configPath: string | undefined,
+): Promise<LoadedConfig> => {
+  const parsed = parseConfig(raw, configFile ?? configPath);
   const configBase = configFile;
 
   // Normalize source: string shorthand → object form, infer type if missing.
@@ -295,9 +405,27 @@ export const loadAndValidateConfig = async (
     ? validateCustomRules(parsed.customRules)
     : undefined;
 
+  // `generate.kubernetes.path` is a filesystem location written next to
+  // the config, like `source.path` — resolve it the same way so
+  // `aact generate` from a subdirectory does not scatter manifests.
+  const generate =
+    parsed.generate?.kubernetes?.path === undefined
+      ? parsed.generate
+      : {
+          ...parsed.generate,
+          kubernetes: {
+            ...parsed.generate.kubernetes,
+            path: resolveConfigRelativePath(
+              parsed.generate.kubernetes.path,
+              configBase,
+            ),
+          },
+        };
+
   return {
     config: {
       ...parsed,
+      ...(generate === undefined ? {} : { generate }),
       customRules,
       source: {
         path: sourcePath,

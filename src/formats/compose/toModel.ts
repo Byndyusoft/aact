@@ -155,6 +155,8 @@ interface ServiceContext {
   readonly origin: IncludedFile | undefined;
   readonly table: OffsetTable | undefined;
   readonly servicePair: ReturnType<typeof findKeyPair>;
+  /** Owning document — resolves aliases / merge keys in lookups. */
+  readonly doc: Document | undefined;
   readonly serviceLocation: ReturnType<typeof keyLocation>;
 }
 
@@ -168,14 +170,22 @@ const findServiceContext = (
   const table = origin ? lookup.tableByFile.get(origin.file) : undefined;
   const doc = origin ? lookup.docByFile.get(origin.file) : undefined;
   const servicesMap = doc?.contents
-    ? findKeyPair(doc.contents, "services")?.value
+    ? findKeyPair(doc.contents, "services", doc)?.value
     : undefined;
   const servicePair = servicesMap
-    ? findKeyPair(servicesMap as never, rawName)
+    ? findKeyPair(servicesMap as never, rawName, doc)
     : undefined;
   const serviceLocation =
     table && servicePair ? keyLocation(table, servicePair) : undefined;
-  return { rawName, service, origin, table, servicePair, serviceLocation };
+  return {
+    rawName,
+    service,
+    origin,
+    table,
+    servicePair,
+    doc,
+    serviceLocation,
+  };
 };
 
 const buildRelations = (
@@ -184,7 +194,7 @@ const buildRelations = (
 ): readonly Relation[] => {
   const dependsOnNames = normalizeDependsOn(ctx.service.depends_on);
   const dependsOnMapNode = ctx.servicePair
-    ? findKeyPair(ctx.servicePair.value as never, "depends_on")?.value
+    ? findKeyPair(ctx.servicePair.value as never, "depends_on", ctx.doc)?.value
     : undefined;
   const relations: Relation[] = dependsOnNames.map((rawTo) => {
     // Apply naming transform к target тоже — иначе depends_on
@@ -193,7 +203,7 @@ const buildRelations = (
     const to = resolved.applyNaming(rawTo);
     const relLocation =
       ctx.table && dependsOnMapNode
-        ? valueLocationFor(ctx.table, dependsOnMapNode as never, rawTo)
+        ? valueLocationFor(ctx.table, dependsOnMapNode as never, rawTo, ctx.doc)
         : undefined;
     return Object.freeze({
       to,
@@ -364,10 +374,10 @@ const processModel = (
   const table = origin ? lookup.tableByFile.get(origin.file) : undefined;
   const doc = origin ? lookup.docByFile.get(origin.file) : undefined;
   const modelsMap = doc?.contents
-    ? findKeyPair(doc.contents, "models")?.value
+    ? findKeyPair(doc.contents, "models", doc)?.value
     : undefined;
   const modelPair = modelsMap
-    ? findKeyPair(modelsMap as never, modelName)
+    ? findKeyPair(modelsMap as never, modelName, doc)
     : undefined;
   const modelLocation =
     table && modelPair ? keyLocation(table, modelPair) : undefined;

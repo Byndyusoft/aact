@@ -18,6 +18,8 @@ export interface ViewActions {
   /** Expand-mode toggle — open/close the boundary inline without
    *  hiding parent siblings. No-op outside Expand mode. */
   toggleBoundary(name: string, label: string): void;
+  /** Select a drawn edge (by its flow id) to inspect its relations. */
+  selectEdge(id: string): void;
 }
 
 export const VIEW_ACTIONS = Symbol("aact-view:actions");

@@ -37,6 +37,7 @@
 import type { IToken } from "chevrotain";
 import { CstParser } from "chevrotain";
 
+import { skipGrammarValidations } from "../../_shared/grammarValidation";
 import {
   allTokens,
   BangConst,
@@ -45,6 +46,7 @@ import {
   BangInclude,
   BangIncludeUrl,
   BangVar,
+  BareWord,
   Component,
   Container,
   Description,
@@ -73,14 +75,29 @@ import {
   This,
   Url,
   UrlLiteral,
+  Value,
   Workspace,
 } from "./tokens";
 
 class StructurizrParser extends CstParser {
+  /** Tokens that open a logical line (after `\`-continuations are
+   *  joined). Set per parse by {@link parseStructurizrDsl}. */
+  public lineStarts: ReadonlySet<IToken> = new Set();
+
+  /** Gate for an optional trailing positional. A quoted string is
+   *  taken wherever it is (historic behaviour); a bare word only on
+   *  the statement's own line — otherwise `b = container "B"` on the
+   *  next line would be read as this statement's description. */
+  private readonly positionalHere = (): boolean => {
+    const next = this.LA(1);
+    return next.tokenType === StringLiteral || !this.lineStarts.has(next);
+  };
+
   constructor() {
     super(allTokens, {
       recoveryEnabled: true,
       maxLookahead: 4,
+      skipValidations: skipGrammarValidations,
     });
     this.performSelfAnalysis();
   }
@@ -217,13 +234,23 @@ class StructurizrParser extends CstParser {
       { ALT: () => this.CONSUME(Group, { LABEL: "kind" }) },
       { ALT: () => this.CONSUME(Element, { LABEL: "kind" }) },
     ]);
-    this.CONSUME(StringLiteral, { LABEL: "name" });
-    // Up to 3 positional string args after name. Their meaning depends on
-    // `kind` (per ContainerParser.GRAMMAR / SoftwareSystemParser.GRAMMAR /
-    // etc. — see grammar.md §1.x Elements). toModel disambiguates.
-    this.OPTION1(() => this.CONSUME1(StringLiteral, { LABEL: "positional1" }));
-    this.OPTION2(() => this.CONSUME2(StringLiteral, { LABEL: "positional2" }));
-    this.OPTION3(() => this.CONSUME3(StringLiteral, { LABEL: "positional3" }));
+    this.CONSUME(Value, { LABEL: "name" });
+    // Up to 3 positional args after name — quoted or bare words. Their
+    // meaning depends on `kind` (per ContainerParser.GRAMMAR /
+    // SoftwareSystemParser.GRAMMAR / etc. — see grammar.md §1.x
+    // Elements). toModel disambiguates.
+    this.OPTION1({
+      GATE: this.positionalHere,
+      DEF: () => this.CONSUME1(Value, { LABEL: "positional1" }),
+    });
+    this.OPTION2({
+      GATE: this.positionalHere,
+      DEF: () => this.CONSUME2(Value, { LABEL: "positional2" }),
+    });
+    this.OPTION3({
+      GATE: this.positionalHere,
+      DEF: () => this.CONSUME3(Value, { LABEL: "positional3" }),
+    });
   });
 
   /**
@@ -340,14 +367,50 @@ class StructurizrParser extends CstParser {
   private perspectivesBlock = this.RULE("perspectivesBlock", () => {
     this.CONSUME(Perspectives);
     this.CONSUME(LBrace);
-    this.MANY(() => this.SUBRULE(this.perspectiveEntry));
+    this.MANY(() =>
+      this.OR([
+        {
+          // `perspective <name> {` — the block form. `perspective` is
+          // not a keyword token (it stays a plain identifier, usable as
+          // an element id or name anywhere else); the gate recognises
+          // it here, and the brace keeps a one-line entry named
+          // "perspective" on the other alternative.
+          GATE: () =>
+            this.LA(1).tokenType === Identifier &&
+            this.LA(1).image.toLowerCase() === "perspective" &&
+            this.LA(3).tokenType === LBrace,
+          ALT: () => this.SUBRULE(this.perspectiveBlockEntry),
+        },
+        { ALT: () => this.SUBRULE(this.perspectiveEntry) },
+      ]),
+    );
+    this.CONSUME(RBrace);
+  });
+
+  /**
+   * `perspective <name> { description "…"  value "…"  url "…" }` —
+   * Structurizr DSL 6.1. Each body line is a `<key> <value>` pair; the
+   * visitor maps the known keys.
+   */
+  private perspectiveBlockEntry = this.RULE("perspectiveBlockEntry", () => {
+    this.CONSUME(Identifier, { LABEL: "keyword" });
+    this.CONSUME(Value, { LABEL: "name" });
+    this.CONSUME(LBrace);
+    this.MANY(() => {
+      this.CONSUME1(Value, { LABEL: "key" });
+      this.CONSUME2(Value, { LABEL: "value" });
+    });
     this.CONSUME(RBrace);
   });
 
   private perspectiveEntry = this.RULE("perspectiveEntry", () => {
-    this.CONSUME(Identifier, { LABEL: "name" });
-    this.CONSUME1(StringLiteral, { LABEL: "description" });
-    this.OPTION(() => this.CONSUME2(StringLiteral, { LABEL: "value" }));
+    // One entry per line; any slot may be quoted (`"Technical Debt"`).
+    this.CONSUME(Value, { LABEL: "name" });
+    this.CONSUME1(Value, { LABEL: "description" });
+    this.OPTION({
+      GATE: () => !this.lineStarts.has(this.LA(1)),
+      DEF: () => this.CONSUME2(Value, { LABEL: "value" }),
+    });
   });
 
   // ── Directives ────────────────────────────────────────────────────
@@ -376,21 +439,23 @@ class StructurizrParser extends CstParser {
 
   private constDirective = this.RULE("constDirective", () => {
     this.CONSUME(BangConst);
-    this.CONSUME(Identifier, { LABEL: "name" });
+    // Any bare word names a constant — `!var name abc` is legal even
+    // though `name` is a keyword elsewhere.
+    this.CONSUME(BareWord, { LABEL: "name" });
     this.OR([
-      { ALT: () => this.CONSUME(StringLiteral, { LABEL: "value" }) },
+      { ALT: () => this.CONSUME(Value, { LABEL: "value" }) },
       { ALT: () => this.CONSUME(TextBlock, { LABEL: "valueTextBlock" }) },
-      { ALT: () => this.CONSUME1(Identifier, { LABEL: "value" }) },
     ]);
   });
 
   private varDirective = this.RULE("varDirective", () => {
     this.CONSUME(BangVar);
-    this.CONSUME(Identifier, { LABEL: "name" });
+    // Any bare word names a constant — `!var name abc` is legal even
+    // though `name` is a keyword elsewhere.
+    this.CONSUME(BareWord, { LABEL: "name" });
     this.OR([
-      { ALT: () => this.CONSUME(StringLiteral, { LABEL: "value" }) },
+      { ALT: () => this.CONSUME(Value, { LABEL: "value" }) },
       { ALT: () => this.CONSUME(TextBlock, { LABEL: "valueTextBlock" }) },
-      { ALT: () => this.CONSUME1(Identifier, { LABEL: "value" }) },
     ]);
   });
 
@@ -456,13 +521,18 @@ class StructurizrParser extends CstParser {
             },
             { ALT: () => this.CONSUME1(This, { LABEL: "destinationThis" }) },
           ]);
-          this.OPTION2(() =>
-            this.CONSUME1(StringLiteral, { LABEL: "description" }),
-          );
-          this.OPTION3(() =>
-            this.CONSUME2(StringLiteral, { LABEL: "technology" }),
-          );
-          this.OPTION4(() => this.CONSUME3(StringLiteral, { LABEL: "tags" }));
+          this.OPTION2({
+            GATE: this.positionalHere,
+            DEF: () => this.CONSUME1(Value, { LABEL: "description" }),
+          });
+          this.OPTION3({
+            GATE: this.positionalHere,
+            DEF: () => this.CONSUME2(Value, { LABEL: "technology" }),
+          });
+          this.OPTION4({
+            GATE: this.positionalHere,
+            DEF: () => this.CONSUME3(Value, { LABEL: "tags" }),
+          });
           this.OPTION8(() => this.SUBRULE(this.relationshipBody));
         },
       },
@@ -479,13 +549,18 @@ class StructurizrParser extends CstParser {
             },
             { ALT: () => this.CONSUME2(This, { LABEL: "destinationThis" }) },
           ]);
-          this.OPTION5(() =>
-            this.CONSUME4(StringLiteral, { LABEL: "description" }),
-          );
-          this.OPTION6(() =>
-            this.CONSUME5(StringLiteral, { LABEL: "technology" }),
-          );
-          this.OPTION7(() => this.CONSUME6(StringLiteral, { LABEL: "tags" }));
+          this.OPTION5({
+            GATE: this.positionalHere,
+            DEF: () => this.CONSUME4(Value, { LABEL: "description" }),
+          });
+          this.OPTION6({
+            GATE: this.positionalHere,
+            DEF: () => this.CONSUME5(Value, { LABEL: "technology" }),
+          });
+          this.OPTION7({
+            GATE: this.positionalHere,
+            DEF: () => this.CONSUME6(Value, { LABEL: "tags" }),
+          });
           this.OPTION9(() => this.SUBRULE1(this.relationshipBody));
         },
       },
@@ -514,16 +589,27 @@ class StructurizrParser extends CstParser {
 
 export const parserInstance = new StructurizrParser();
 
+/** Tokens that start a physical line — the line-start set when the
+ *  caller has no `\`-continuation information. */
+export const physicalLineStarts = (
+  tokens: readonly IToken[],
+): ReadonlySet<IToken> =>
+  new Set(
+    tokens.filter((t, i) => i === 0 || t.startLine !== tokens[i - 1].endLine),
+  );
+
 /**
  * Parse a Structurizr DSL token stream. Returns the chevrotain CST plus
  * the parser error array. The visitor + `toModel` walk the CST.
  */
 export const parseStructurizrDsl = (
   tokens: readonly IToken[],
+  lineStarts: ReadonlySet<IToken> = physicalLineStarts(tokens),
 ): {
   cst: ReturnType<typeof parserInstance.workspaceFile>;
   errors: readonly unknown[];
 } => {
+  parserInstance.lineStarts = lineStarts;
   parserInstance.input = tokens as IToken[];
   const cst = parserInstance.workspaceFile();
   return {

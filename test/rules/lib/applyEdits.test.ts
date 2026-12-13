@@ -211,3 +211,38 @@ describe("applyEdits", () => {
     expect(content.split("\n")[0]).toBe('Container(svc_a, "Service A")INLINE');
   });
 });
+
+describe("applyEdits — remove takes a statement's whole line", () => {
+  const text = ["A", "  Rel(a, b)", "C", ""].join("\n");
+  const start = text.indexOf("Rel");
+  const end = start + "Rel(a, b)".length;
+
+  it("drops indentation and the line break of a line it empties", () => {
+    const { content } = applyEdits(text, [
+      { kind: "remove", range: loc(start, end) },
+    ]);
+    expect(content).toBe("A\nC\n");
+  });
+
+  it("keeps the line when something else shares it", () => {
+    const shared = "A\nRel(a, b) ' note\n";
+    const s = shared.indexOf("Rel");
+    const { content } = applyEdits(shared, [
+      { kind: "remove", range: loc(s, s + "Rel(a, b)".length) },
+    ]);
+    expect(content).toBe("A\n ' note\n");
+  });
+
+  it("handles CRLF and a last line without a break", () => {
+    const crlf = "A\r\n  Rel(a, b)\r\nC";
+    const s = crlf.indexOf("Rel");
+    expect(
+      applyEdits(crlf, [{ kind: "remove", range: loc(s, s + 9) }]).content,
+    ).toBe("A\r\nC");
+    const last = "A\nRel(a, b)";
+    expect(
+      applyEdits(last, [{ kind: "remove", range: loc(2, last.length) }])
+        .content,
+    ).toBe("A\n");
+  });
+});

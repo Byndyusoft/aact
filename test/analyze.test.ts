@@ -210,14 +210,83 @@ describe("analyzeArchitecture", () => {
       expect(a.couplingRelations).toEqual([{ from: "svc1", to: "svc3" }]);
     });
 
-    it("counts parent cohesion for cross-sibling relations", () => {
+    it("parent cohesion counts every edge inside its transitive element set", () => {
       const { report } = analyzeArchitecture(nestedModel);
       const p = report.boundaries.find((b) => b.name === "parent")!;
-      expect(p.cohesion).toBe(1);
+      // svc1→svc2 (inside domainA) and svc1→svc3 (across siblings) both
+      // start and end inside `parent`.
+      expect(p.cohesion).toBe(2);
       expect(p.coupling).toBe(0);
     });
 
-    it("attributes out-of-parent relation to parent.coupling, not child", () => {
+    it("classifies each nesting level independently", () => {
+      // Parent P{pz, C{cx}, D{dy}}, ext outside.
+      const m = makeModel({
+        elements: [
+          {
+            name: "cx",
+            relations: [{ to: "pz" }, { to: "dy" }, { to: "ext" }],
+          },
+          { name: "pz", relations: [{ to: "cx" }] },
+          { name: "dy" },
+          { name: "ext" },
+        ],
+        boundaries: [
+          {
+            name: "P",
+            elementNames: ["pz"],
+            boundaryNames: ["C", "D"],
+          },
+          { name: "C", elementNames: ["cx"] },
+          { name: "D", elementNames: ["dy"] },
+        ],
+        rootBoundaryNames: ["P"],
+      });
+      const { report } = analyzeArchitecture(m);
+      const by = (n: string) => report.boundaries.find((b) => b.name === n)!;
+      expect(by("C")).toMatchObject({ cohesion: 0, coupling: 3 });
+      expect(by("C").couplingRelations).toEqual([
+        { from: "cx", to: "pz" },
+        { from: "cx", to: "dy" },
+        { from: "cx", to: "ext" },
+      ]);
+      expect(by("D")).toMatchObject({ cohesion: 0, coupling: 0, ratio: null });
+      expect(by("P")).toMatchObject({ cohesion: 3, coupling: 1 });
+      expect(by("P").couplingRelations).toEqual([{ from: "cx", to: "ext" }]);
+    });
+
+    it("deep nesting: grandchild elements belong to the grandparent", () => {
+      const m = makeModel({
+        elements: [{ name: "a", relations: [{ to: "b" }] }, { name: "b" }],
+        boundaries: [
+          { name: "G", elementNames: ["b"], boundaryNames: ["P"] },
+          { name: "P", boundaryNames: ["C"] },
+          { name: "C", elementNames: ["a"] },
+        ],
+        rootBoundaryNames: ["G"],
+      });
+      const { report } = analyzeArchitecture(m);
+      const by = (n: string) => report.boundaries.find((b) => b.name === n)!;
+      expect(by("G")).toMatchObject({ cohesion: 1, coupling: 0 });
+      expect(by("P")).toMatchObject({ cohesion: 0, coupling: 1 });
+      expect(by("C")).toMatchObject({ cohesion: 0, coupling: 1 });
+    });
+
+    it("tolerates cyclic boundary nesting", () => {
+      const m = makeModel({
+        elements: [{ name: "a", relations: [{ to: "b" }] }, { name: "b" }],
+        boundaries: [
+          { name: "X", elementNames: ["a"], boundaryNames: ["Y", "ghost"] },
+          { name: "Y", elementNames: ["b"], boundaryNames: ["X"] },
+        ],
+        rootBoundaryNames: ["X"],
+      });
+      const { report } = analyzeArchitecture(m);
+      const x = report.boundaries.find((b) => b.name === "X")!;
+      expect(x).toMatchObject({ cohesion: 1, coupling: 0 });
+    });
+
+    it("an out-of-parent relation is coupling for both child and parent", () => {
       const m = makeModel({
         elements: [
           { name: "svc1", relations: [{ to: "ext" }] },
@@ -232,7 +301,7 @@ describe("analyzeArchitecture", () => {
       const { report } = analyzeArchitecture(m);
       const a = report.boundaries.find((b) => b.name === "domainA")!;
       const p = report.boundaries.find((b) => b.name === "parent")!;
-      expect(a.coupling).toBe(0);
+      expect(a.coupling).toBe(1);
       expect(p.coupling).toBe(1);
     });
   });
@@ -275,6 +344,9 @@ describe("analyzeArchitecture", () => {
       const def = analyzeArchitecture(m).report;
       expect(def.fanOut).toHaveLength(5);
       const tight = analyzeArchitecture(m, { topN: 2 }).report;
+      // A negative limit from a library caller yields nothing, never
+      // "all but the last".
+      expect(analyzeArchitecture(m, { topN: -1 }).report.fanIn).toEqual([]);
       expect(tight.fanOut).toHaveLength(2);
     });
 
@@ -354,6 +426,44 @@ describe("analyzeArchitecture", () => {
       const { report } = analyzeArchitecture(m);
       expect(report.cycles.count).toBe(2);
       expect(report.cycles.smallest).toHaveLength(2);
+    });
+
+    it("lists the cycle in edge direction", () => {
+      const m = makeModel({
+        elements: [
+          { name: "a", relations: [{ to: "b" }] },
+          { name: "b", relations: [{ to: "c" }] },
+          { name: "c", relations: [{ to: "a" }] },
+        ],
+      });
+      expect(analyzeArchitecture(m).report.cycles.smallest).toEqual([
+        "a",
+        "b",
+        "c",
+      ]);
+    });
+
+    it("finds the shortest cycle inside a larger SCC, not the whole SCC", () => {
+      // One SCC {a,b,c,d,e}: long loop a→b→c→d→e→a plus chord c→a,
+      // and a self-loop on b that must not count as a 1-cycle.
+      const m = makeModel({
+        elements: [
+          { name: "a", relations: [{ to: "b" }] },
+          { name: "b", relations: [{ to: "b" }, { to: "c" }] },
+          { name: "c", relations: [{ to: "d" }, { to: "a" }] },
+          { name: "d", relations: [{ to: "e" }] },
+          { name: "e", relations: [{ to: "a" }] },
+          { name: "x", relations: [{ to: "y" }] },
+          { name: "y", relations: [{ to: "z" }] },
+          { name: "z", relations: [{ to: "w" }] },
+          { name: "w", relations: [{ to: "x" }] },
+        ],
+      });
+      const { cycles } = analyzeArchitecture(m).report;
+      // Two SCCs: {a..e} (size 5) and {x,y,z,w} (size 4). The smallest
+      // SCC is the 4-cycle, but the shortest cycle is a→b→c→a.
+      expect(cycles.count).toBe(2);
+      expect(cycles.smallest).toEqual(["a", "b", "c"]);
     });
 
     it("returns count=0 / smallest=null when no cycles", () => {

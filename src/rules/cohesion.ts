@@ -12,50 +12,59 @@ export type CohesionOptions = Record<string, never>;
  * связаны между собой (cohesion) чем с внешними (coupling). Иначе
  * boundary плохо определён.
  *
- * v3: external определяется через `target.external === true` (orthogonal flag).
+ * Every boundary is measured over its *transitive* element set — its own
+ * elements plus those of nested sub-boundaries at any depth:
+ *   - cohesion = edges with both ends inside the set;
+ *   - coupling = edges from inside the set to a non-external element
+ *     outside it (external systems and dangling targets are ignored).
+ * An edge is a distinct (from, to) pair — duplicate relations count once
+ * — and self-relations are ignored.
+ * The cascade check compares a parent's *own-level* cohesion (edges
+ * inside the parent that are not internal to a single child) with the
+ * sum of its children's cohesion.
  */
 
-const getBoundaryCohesion = (model: Model, boundary: Boundary): number => {
-  const names = new Set(boundary.elementNames);
-  let result = 0;
-  for (const containerName of boundary.elementNames) {
-    const element = getElement(model, containerName);
-    if (!element) continue;
-    result += element.relations.filter((r) => names.has(r.to)).length;
+const collectMembers = (
+  model: Model,
+  boundary: Boundary,
+  into: Set<string>,
+  visited: Set<string>,
+): Set<string> => {
+  if (visited.has(boundary.name)) return into;
+  visited.add(boundary.name);
+  for (const name of boundary.elementNames) into.add(name);
+  for (const childName of boundary.boundaryNames) {
+    const child = getBoundary(model, childName);
+    if (child) collectMembers(model, child, into, visited);
   }
-  for (const innerName of boundary.boundaryNames) {
-    const inner = getBoundary(model, innerName);
-    if (inner) result += getBoundaryCoupling(model, inner);
-  }
-  return result;
+  return into;
 };
 
-const getBoundaryCoupling = (model: Model, boundary: Boundary): number => {
-  const names = new Set(boundary.elementNames);
-  let result = 0;
+interface BoundaryMetrics {
+  readonly cohesion: number;
+  readonly coupling: number;
+}
 
-  for (const containerName of boundary.elementNames) {
-    const element = getElement(model, containerName);
+const measure = (model: Model, boundary: Boundary): BoundaryMetrics => {
+  const members = collectMembers(model, boundary, new Set(), new Set());
+  let cohesion = 0;
+  let coupling = 0;
+  for (const name of members) {
+    const element = getElement(model, name);
     if (!element) continue;
-    result += element.relations.filter((r) => {
-      const target = getElement(model, r.to);
-      return target && !target.external && !names.has(r.to);
-    }).length;
-  }
-
-  for (const innerName of boundary.boundaryNames) {
-    const inner = getBoundary(model, innerName);
-    if (!inner) continue;
-    for (const containerName of inner.elementNames) {
-      const element = getElement(model, containerName);
-      if (!element) continue;
-      result += element.relations.filter(
-        (r) => getElement(model, r.to)?.external === true,
-      ).length;
+    // Distinct targets: two `Rel`s between the same pair (reads + writes)
+    // are one connection, and a self-relation connects nothing.
+    for (const to of new Set(element.relations.map((r) => r.to))) {
+      if (to === name) continue;
+      if (members.has(to)) {
+        cohesion++;
+        continue;
+      }
+      const target = getElement(model, to);
+      if (target && !target.external) coupling++;
     }
   }
-
-  return result;
+  return { cohesion, coupling };
 };
 
 export const cohesionRule: RuleDefinition<CohesionOptions> = {
@@ -89,39 +98,51 @@ Rel(orders, billing, "settles via")`,
 
   check(model) {
     const violations: Violation[] = [];
+    const metrics = new Map<string, BoundaryMetrics>();
+    const metricsOf = (b: Boundary): BoundaryMetrics => {
+      let m = metrics.get(b.name);
+      if (!m) {
+        m = measure(model, b);
+        metrics.set(b.name, m);
+      }
+      return m;
+    };
 
     for (const boundary of Object.values(model.boundaries)) {
-      const cohesion = getBoundaryCohesion(model, boundary);
-      const coupling = getBoundaryCoupling(model, boundary);
+      const { cohesion, coupling } = metricsOf(boundary);
 
       // Cohesion violations live on the boundary — anchor on its
-      // declaration line. The `container` field carries the boundary
-      // name (legacy field name from when the Violation type didn't
-      // distinguish; the CLI envelope renders it identically).
+      // declaration line.
       const loc = boundary.sourceLocation;
 
-      if (cohesion <= coupling) {
+      // Strict: a boundary with nothing to measure (0/0) or a tie is fine.
+      if (coupling > cohesion) {
         violations.push({
           target: boundary.name,
           targetKind: "boundary" as const,
-          message: `coupling (${coupling}) ≥ cohesion (${cohesion}) — more cross-boundary dependencies than internal connections`,
+          message: `coupling (${coupling}) > cohesion (${cohesion}) — more cross-boundary dependencies than internal connections`,
           ...(loc ? { sourceLocation: loc } : {}),
         });
       }
 
-      if (boundary.boundaryNames.length > 0) {
-        const innerCohesionSum = boundary.boundaryNames.reduce<number>(
-          (sum, innerName) => {
-            const inner = getBoundary(model, innerName);
-            return sum + (inner ? getBoundaryCohesion(model, inner) : 0);
-          },
+      const inner = boundary.boundaryNames
+        .filter((n) => n !== boundary.name)
+        .map((n) => getBoundary(model, n))
+        .filter((b): b is Boundary => b !== undefined);
+      if (inner.length > 0) {
+        const innerCohesionSum = inner.reduce(
+          (sum, b) => sum + metricsOf(b).cohesion,
           0,
         );
-        if (cohesion >= innerCohesionSum) {
+        // Own-level cohesion: edges inside the parent that no single
+        // child already accounts for (child-to-child, parent's own
+        // elements, and between the two).
+        const ownCohesion = cohesion - innerCohesionSum;
+        if (ownCohesion > innerCohesionSum) {
           violations.push({
             target: boundary.name,
             targetKind: "boundary" as const,
-            message: `parent cohesion (${cohesion}) ≥ sum of inner cohesions (${innerCohesionSum}) — parent boundary should be less cohesive than its sub-boundaries`,
+            message: `parent cohesion (${ownCohesion}) > sum of inner cohesions (${innerCohesionSum}) — parent boundary should be less cohesive than its sub-boundaries`,
             ...(loc ? { sourceLocation: loc } : {}),
           });
         }

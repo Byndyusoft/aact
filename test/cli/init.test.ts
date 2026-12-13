@@ -73,6 +73,35 @@ describe("executeInit", () => {
     expect(mockWriteFile).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    "aact.config.mjs",
+    "aact.config.js",
+    "aact.config.json",
+    ".aactrc",
+    ".config/aact.ts",
+  ])(
+    "skips the config when %s already exists (c12 would load it instead)",
+    async (existing) => {
+      mockAccess.mockImplementation((target: unknown) =>
+        typeof target === "string" && target.endsWith(`/${existing}`)
+          ? Promise.resolve()
+          : Promise.reject(new Error("ENOENT")),
+      );
+      mockWriteFile.mockResolvedValue();
+
+      const result = await executeInit();
+
+      expect(result.data.skipped).toHaveLength(1);
+      expect(result.data.skipped[0]).toMatchObject({
+        kind: "config",
+        reason: "exists",
+      });
+      expect(result.data.skipped[0].path.endsWith(`/${existing}`)).toBe(true);
+      expect(findWrite("aact.config.ts")).toBeUndefined();
+      expect(findWrite("architecture.puml")).toBeDefined();
+    },
+  );
+
   it("config template uses type-only import (no runtime require of 'aact')", async () => {
     mockAccess.mockRejectedValue(new Error("ENOENT"));
     mockWriteFile.mockResolvedValue();

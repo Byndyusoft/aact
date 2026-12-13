@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+
+import { parseSource } from "../../../../src/formats/structurizr/parser";
+
+const parse = (src: string) => parseSource(src, "w.dsl");
+
+describe("Structurizr DSL — unquoted positional arguments", () => {
+  it("accepts bare words in element headers and relationships", () => {
+    const src = `workspace {
+  !var name abc
+  model {
+    a = softwareSystem "A" "d" Future
+    s = softwareSystem S {
+      c = container "C" "d" Java {
+        -> a "calls" HTTPS
+      }
+    }
+    a -> c "uses" gRPC Async
+    p = person ${"${name}"}
+  }
+}`;
+    const { model, parseErrors } = parse(src);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a?.tags).toEqual(["Future"]);
+    expect(model.boundaries.s?.label).toBe("S");
+    expect(model.elements.c).toMatchObject({
+      technology: "Java",
+      relations: [expect.objectContaining({ to: "a", technology: "HTTPS" })],
+    });
+    expect(model.elements.a?.relations).toEqual([
+      expect.objectContaining({
+        to: "c",
+        description: "uses",
+        technology: "gRPC",
+        tags: ["Async"],
+      }),
+    ]);
+    expect(model.elements.p?.label).toBe("abc");
+  });
+
+  it("does not read the next line's identifier as a positional", () => {
+    const src = `workspace {
+  model {
+    a = softwareSystem "A"
+    b = softwareSystem "B"
+    a -> b
+    b -> a "back"
+    x = softwareSystem X
+    y = softwareSystem Y
+  }
+}`;
+    const { model, parseErrors } = parse(src);
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["a", "b", "x", "y"]);
+    expect(model.elements.a?.relations).toEqual([
+      expect.objectContaining({ to: "b" }),
+    ]);
+    expect(model.elements.x?.description).toBe("");
+  });
+
+  it("continues a statement across a `\\` line break", () => {
+    const src = String.raw`workspace {
+  model {
+    a = softwareSystem "A"
+    b = softwareSystem "B"
+    a -> b "uses" \
+      HTTPS
+  }
+}`;
+    const { model, parseErrors } = parse(src);
+    expect(parseErrors).toEqual([]);
+    const rel = model.elements.a?.relations[0];
+    expect(rel?.technology).toBe("HTTPS");
+    // The range still ends on the original physical line of `HTTPS`.
+    expect(rel?.sourceLocation?.end).toEqual({
+      line: 6,
+      col: 12,
+      offset: src.indexOf("HTTPS") + "HTTPS".length,
+    });
+  });
+
+  it("never continues a comment line ending in a backslash", () => {
+    // Reference test.dsl: the comment must not swallow `properties {`.
+    const src = String.raw`workspace {
+  model {
+    // a comment with a split character \
+    a = softwareSystem "A"
+  }
+}`;
+    const { model, parseErrors } = parse(src);
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["a"]);
+  });
+
+  it("accepts quoted perspective names, one entry per line", () => {
+    const src = `workspace {
+  model {
+    a = softwareSystem "A" {
+      perspectives {
+        "Technical Debt" "High debt" "High"
+        Security "Fine"
+        "Ops" "OK"
+      }
+    }
+  }
+}`;
+    const { model, parseErrors } = parse(src);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a?.properties).toMatchObject({
+      "perspective.Technical Debt": "High debt",
+      "perspective.Technical Debt.value": "High",
+      "perspective.Security": "Fine",
+      "perspective.Ops": "OK",
+    });
+  });
+
+  it("substitutes a bare !const value", () => {
+    const src = `!const TECH Kotlin
+workspace {
+  model {
+    s = softwareSystem "S" {
+      c = container "C" "" \${TECH}
+    }
+  }
+}`;
+    const { model, parseErrors } = parse(src);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.c?.technology).toBe("Kotlin");
+  });
+});

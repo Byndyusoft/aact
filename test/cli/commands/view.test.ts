@@ -15,6 +15,16 @@ vi.mock("node:fs", () => ({
 
 vi.mock("../../../src/cli/loadConfig", () => ({
   loadAndValidateConfig: vi.fn(),
+  configPathOfFailure: vi.fn(() => {}),
+}));
+
+// Real port probing is covered in portProbe.test.ts; here a fixed answer
+// keeps the forwarded options deterministic.
+const portState = vi.hoisted((): { free: number | undefined } => ({
+  free: 3000,
+}));
+vi.mock("../../../src/cli/portProbe", () => ({
+  findFreePort: vi.fn(() => Promise.resolve(portState.free)),
 }));
 
 // Per-test toggle for what `@aact/view` looks like to the SUT.
@@ -133,8 +143,21 @@ describe("executeView — happy path", () => {
     expect(runWorkbench).toHaveBeenCalledWith({
       config: baseConfig,
       configPath: "/abs/aact.config.ts",
+      port: 3000,
       noOpen: false,
     });
+  });
+
+  it("lets the companion pick when no port in the probe range is free", async () => {
+    portState.free = undefined;
+    const runWorkbench = vi.fn().mockResolvedValue({ exitCode: 0, url: "u" });
+    companionState.runWorkbench = runWorkbench;
+    const { executeView } = await loadView();
+
+    await executeView(baseConfig, {}, null);
+
+    expect(runWorkbench.mock.calls[0][0]).not.toHaveProperty("port");
+    portState.free = 3000;
   });
 
   it("forwards --port as integer to runWorkbench", async () => {
@@ -149,12 +172,12 @@ describe("executeView — happy path", () => {
     );
   });
 
-  it("forwards --no-open: true when flag is set", async () => {
+  it("forwards noOpen: true when open is false (--no-open)", async () => {
     const runWorkbench = vi.fn().mockResolvedValue({ exitCode: 0, url: "u" });
     companionState.runWorkbench = runWorkbench;
     const { executeView } = await loadView();
 
-    await executeView(baseConfig, { "no-open": true }, null);
+    await executeView(baseConfig, { open: false }, null);
 
     expect(runWorkbench).toHaveBeenCalledWith(
       expect.objectContaining({ noOpen: true }),
@@ -209,6 +232,28 @@ describe("executeView — happy path", () => {
     const result = await executeView(baseConfig, {}, null);
     expect(result.exitCode).toBe(2);
     expect(result.data.url).toBe("http://localhost:7314");
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        kind: "view.bootFailed",
+        message: "aact view failed to start",
+      }),
+    ]);
+  });
+
+  it("puts the companion's boot error into a view.bootFailed diagnostic", async () => {
+    companionState.runWorkbench = vi.fn().mockResolvedValue({
+      exitCode: 2,
+      url: null,
+      error: "baseline file not found: nope.puml",
+    });
+    const { executeView } = await loadView();
+
+    const result = await executeView(baseConfig, {}, null);
+    expect(result.diagnostics?.[0]).toMatchObject({
+      kind: "view.bootFailed",
+      message: "baseline file not found: nope.puml",
+      severity: "error",
+    });
   });
 });
 
@@ -316,6 +361,51 @@ describe("view (citty CommandDef) — renderViewText path", () => {
     expect(exitSpy).toHaveBeenCalledWith(0);
   });
 
+  // These go through citty's real arg parsing: `--no-open` is folded
+  // into `open: false`, so only a positively declared `open` flag sees it.
+  it("--no-open reaches the companion as noOpen: true", async () => {
+    const runWorkbench = vi.fn().mockResolvedValue({ exitCode: 0, url: null });
+    companionState.runWorkbench = runWorkbench;
+
+    const { view } = await loadView();
+    await runCommand(view, { rawArgs: ["--no-open"] });
+
+    expect(runWorkbench).toHaveBeenCalledWith(
+      expect.objectContaining({ noOpen: true }),
+    );
+  });
+
+  it("a positional SOURCE replaces the config source, like model / check", async () => {
+    const runWorkbench = vi.fn().mockResolvedValue({ exitCode: 0, url: null });
+    companionState.runWorkbench = runWorkbench;
+
+    const { view } = await loadView();
+    await runCommand(view, { rawArgs: ["other.puml", "--no-open"] });
+
+    expect(runWorkbench).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({
+          source: expect.objectContaining({
+            path: "other.puml",
+            type: "plantuml",
+          }),
+        }),
+      }),
+    );
+  });
+
+  it("opens the browser by default (noOpen: false)", async () => {
+    const runWorkbench = vi.fn().mockResolvedValue({ exitCode: 0, url: null });
+    companionState.runWorkbench = runWorkbench;
+
+    const { view } = await loadView();
+    await runCommand(view, { rawArgs: [] });
+
+    expect(runWorkbench).toHaveBeenCalledWith(
+      expect.objectContaining({ noOpen: false }),
+    );
+  });
+
   it("renders bare session-end banner when url is null", async () => {
     companionState.runWorkbench = vi
       .fn()
@@ -328,5 +418,98 @@ describe("view (citty CommandDef) — renderViewText path", () => {
     expect(out).toContain("aact view session ended");
     // No URL substring on the bare line.
     expect(out).not.toMatch(/https?:\/\//);
+  });
+});
+
+describe("view (citty CommandDef) — no config yet", () => {
+  let exitSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
+  });
+
+  // `loadView` resets the module graph, so the ToolError class and the
+  // mocked loader must come from the same fresh graph as the command.
+  const setup = async (error: (T: ToolErrorType) => unknown) => {
+    const mod = await loadView();
+    const { ToolError } = await import("../../../src/cli/output");
+    const { loadAndValidateConfig } =
+      await import("../../../src/cli/loadConfig");
+    vi.mocked(loadAndValidateConfig).mockReset();
+    vi.mocked(loadAndValidateConfig).mockRejectedValue(error(ToolError));
+    return { ...mod, loadAndValidateConfig: vi.mocked(loadAndValidateConfig) };
+  };
+  type ToolErrorType = typeof import("../../../src/cli/output").ToolError;
+
+  it("opens the workbench without a config and hands it a loader", async () => {
+    const runWorkbench = vi.fn().mockResolvedValue({ exitCode: 0, url: null });
+    companionState.runWorkbench = runWorkbench;
+    const { view, loadAndValidateConfig } = await setup(
+      (T) => new T("config.missingSource", "No aact config found."),
+    );
+
+    await runCommand(view, { rawArgs: ["--no-open"] });
+
+    expect(runWorkbench).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: null,
+        configPath: null,
+        cwd: process.cwd(),
+        noOpen: true,
+      }),
+    );
+    expect(exitSpy).toHaveBeenCalledWith(0);
+
+    // The loader it gets is the CLI's own config discovery.
+    const { loadConfig } = runWorkbench.mock.calls[0][0] as {
+      loadConfig: () => Promise<unknown>;
+    };
+    loadAndValidateConfig.mockResolvedValueOnce({
+      config: baseConfig,
+      configPath: "/abs/aact.config.ts",
+    });
+    await expect(loadConfig()).resolves.toEqual({
+      config: baseConfig,
+      configPath: "/abs/aact.config.ts",
+    });
+  });
+
+  it("still fails with a tool error when the config exists but is invalid", async () => {
+    const runWorkbench = vi.fn();
+    companionState.runWorkbench = runWorkbench;
+    const { view } = await setup(
+      (T) => new T("config.invalidSchema", "rules.crud: expected boolean"),
+    );
+
+    await runCommand(view, { rawArgs: [] });
+
+    expect(runWorkbench).not.toHaveBeenCalled();
+    expect(exitSpy).toHaveBeenCalledWith(2);
+  });
+
+  it("does not wait for a config named by --config", async () => {
+    const runWorkbench = vi.fn();
+    companionState.runWorkbench = runWorkbench;
+    const { view } = await setup(
+      (T) => new T("config.missingSource", "No aact config found."),
+    );
+
+    await runCommand(view, { rawArgs: ["--config", "nope.ts"] });
+
+    expect(runWorkbench).not.toHaveBeenCalled();
+    expect(exitSpy).toHaveBeenCalledWith(2);
+  });
+
+  it("reports a companion that cannot wait as view.bootFailed", async () => {
+    companionState.behaviour = "no-runWorkbench";
+    const { view } = await setup(
+      (T) => new T("config.missingSource", "No aact config found."),
+    );
+
+    await runCommand(view, { rawArgs: [] });
+
+    expect(exitSpy).toHaveBeenCalledWith(2);
   });
 });

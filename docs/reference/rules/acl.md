@@ -8,7 +8,7 @@
 
 ## Why
 
-An external system has its own model — vocabulary, error codes, serialisation, evolution cadence — that you don't control. When a domain service talks to it directly, that external model leaks: a schema change upstream forces ripple edits across every consumer. An Anti-corruption Layer is a translation boundary: one adapter container per external system, owning protocol/parsing concerns, exposing a domain-friendly API inward. The rest of the architecture stays oblivious of the foreign shape.
+An external system has its own model — vocabulary, error codes, serialisation, evolution cadence — that you don't control. When a domain service talks to it directly, that external model leaks: a schema change upstream forces ripple edits across every consumer. An Anti-corruption Layer is a translation boundary: one adapter container per external system, owning protocol/parsing concerns, exposing a domain-friendly API inward. The rest of the architecture stays oblivious of the foreign shape. Note for `--fix`: it routes every caller of an external system through one ACL for that system — the ACL that already calls it if there is one, otherwise a new `<external>_acl` — and leaves an element that looks like an API gateway (`gateway` / `gw` in its name, label or tags) for you to resolve. The ACL keeps the original technology on its edge to the external system, so with `apiGateway` enabled (as `aact init` configures) a new ACL is reported by `apiGateway` next — route it through your gateway by hand.
 
 ## Examples
 

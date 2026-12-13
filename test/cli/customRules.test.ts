@@ -19,6 +19,11 @@ vi.mock("c12", () => ({
 vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(),
   writeFile: vi.fn(),
+  access: vi.fn(),
+  realpath: vi.fn(),
+  rename: vi.fn(),
+  stat: vi.fn(),
+  unlink: vi.fn(),
 }));
 
 vi.mock("../../src/cli/loadModel", async () => {

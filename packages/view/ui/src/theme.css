@@ -1,0 +1,187 @@
+/*
+ * aact view design tokens — see DESIGN.md.
+ *
+ * Neutrals are tinted towards the C4 blue so chrome and diagram read
+ * as one palette. Element identity colours follow the Simon Brown C4
+ * progression (Person → System → Container → Component, darkest to
+ * lightest); every node is a light tint of its stroke so the type
+ * reads from the outline and the text, not from a saturated block.
+ * All pairs used for text clear 4.5:1, strokes and icons 3:1.
+ */
+:root {
+  color-scheme: light;
+  --canvas: #f5f7f9;
+  --panel: #ffffff;
+  --hover: #eef1f4;
+  --active: #e5e9ed;
+  --line: #e1e5e9;
+  --strong: #c4c9d0;
+  --dim: #828a94;
+  --muted: #5d6570;
+  --text2: #424a54;
+  --text: #161b21;
+  --accent: #015fd6;
+  --on-status: #ffffff;
+  --err: #bd3933;
+  --warn: #996305;
+  --add: #1a813f;
+  --mod: #7c54b6;
+
+  --person-stroke: #00386b;
+  --person-text: #00386b;
+  --person-tint: 9%;
+  --system-stroke: #015398;
+  --system-text: #015093;
+  --system-tint: 7%;
+  --container-stroke: #2a71b4;
+  --container-text: #10558f;
+  --container-tint: 5%;
+  --component-stroke: #5592c9;
+  --component-text: #1f598a;
+  --component-tint: 4%;
+  --external-stroke: #717881;
+  --external-text: #515962;
+  --external-tint: 3%;
+  --boundary-stroke: var(--system-text);
+
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
+    Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --r-ctrl: 4px;
+  --r-node: 8px;
+  --r-bound: 12px;
+  --ctrl-h: 28px;
+  --shadow-pop: 0 4px 16px rgb(22 27 33 / 12%), 0 0 0 1px var(--line);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #181b1f;
+  --panel: #1e2226;
+  --hover: #272b31;
+  --active: #2f343a;
+  --line: #2c3136;
+  --strong: #464c54;
+  --dim: #767e88;
+  --muted: #9ca4ae;
+  --text2: #c0c6cf;
+  --text: #e6eaee;
+  --accent: #62a7fa;
+  --on-status: #181b1f;
+  --err: #f2857d;
+  --warn: #e3af59;
+  --add: #6ac781;
+  --mod: #b699eb;
+
+  --person-stroke: #4a78b0;
+  --person-text: #abcaf1;
+  --person-tint: 11%;
+  --system-stroke: #6699d1;
+  --system-text: #bbd7f8;
+  --system-tint: 10%;
+  --container-stroke: #92beeb;
+  --container-text: #cce2fa;
+  --container-tint: 8%;
+  --component-stroke: #cee7ff;
+  --component-text: #e6f2fd;
+  --component-tint: 6%;
+  --external-stroke: #808790;
+  --external-text: #bfc5cc;
+  --external-tint: 7%;
+  --boundary-stroke: color-mix(in srgb, var(--system-text) 70%, var(--canvas));
+  --shadow-pop: 0 4px 16px rgb(0 0 0 / 40%), 0 0 0 1px var(--line);
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  overflow: hidden;
+}
+
+button {
+  font: inherit;
+}
+
+/* Identity of one C4 node kind; nodes and legend swatches share it. */
+.c4-person {
+  --stroke: var(--person-stroke);
+  --ink: var(--person-text);
+  --fill: color-mix(in srgb, var(--person-stroke) var(--person-tint), var(--panel));
+}
+.c4-system {
+  --stroke: var(--system-stroke);
+  --ink: var(--system-text);
+  --fill: color-mix(in srgb, var(--system-stroke) var(--system-tint), var(--panel));
+}
+.c4-container {
+  --stroke: var(--container-stroke);
+  --ink: var(--container-text);
+  --fill: color-mix(in srgb, var(--container-stroke) var(--container-tint), var(--panel));
+}
+.c4-component {
+  --stroke: var(--component-stroke);
+  --ink: var(--component-text);
+  --fill: color-mix(in srgb, var(--component-stroke) var(--component-tint), var(--panel));
+}
+.c4-external {
+  --stroke: var(--external-stroke);
+  --ink: var(--external-text);
+  --fill: color-mix(in srgb, var(--external-stroke) var(--external-tint), var(--panel));
+}
+/* Removed in the Changes layer: the one place opacity is allowed. */
+.c4-removed {
+  opacity: 0.45;
+}
+.c4-removed .name {
+  text-decoration: line-through;
+}
+/* Second hop of a focus: keeps its outline, loses its tint. */
+.c4-near {
+  --fill: var(--panel);
+}
+.c4-near.c4-person {
+  --stroke: color-mix(in oklab, var(--person-stroke) 60%, var(--dim));
+}
+.c4-near.c4-system {
+  --stroke: color-mix(in oklab, var(--system-stroke) 60%, var(--dim));
+}
+.c4-near.c4-container {
+  --stroke: color-mix(in oklab, var(--container-stroke) 60%, var(--dim));
+}
+.c4-near.c4-component {
+  --stroke: color-mix(in oklab, var(--component-stroke) 60%, var(--dim));
+}
+.c4-near.c4-external {
+  --stroke: color-mix(in oklab, var(--external-stroke) 60%, var(--dim));
+}
+/* Out of focus: same shape, quiet colour (never opacity). */
+.c4-dim {
+  --stroke: var(--strong);
+  --ink: var(--muted);
+  --fill: var(--panel);
+}
+.ring-err {
+  --ring: var(--err);
+}
+.ring-warn {
+  --ring: var(--warn);
+}
+.ring-add {
+  --ring: var(--add);
+}
+.ring-mod {
+  --ring: var(--mod);
+}
+.ring-accent {
+  --ring: var(--accent);
+}

@@ -1,9 +1,20 @@
 # Настройка правил в конфиге
 
-Встроенные правила — **opt-in**: `aact check` запускает только те, что вы явно
-перечислили в `aact.config.ts`. Пустой или отсутствующий `rules` — ничего не
-проверяется. Так конфиг всегда показывает, что именно применяется, без невидимых
-дефолтов.
+Встроенные правила — **opt-in**: если есть `aact.config.ts`, `aact check`
+запускает только те, что вы явно в нём перечислили. Конфиг без ключа `rules` или
+с пустым `rules: {}` не включает ни одного встроенного правила — `check`
+завершается с `No violations found.` и кодом `0`, но предупреждает
+`config.noRulesEnabled`: ничего не проверено. Так конфиг всегда показывает,
+что именно применяется, без невидимых дефолтов.
+
+Что запускается в зависимости от того, есть ли конфиг:
+
+| Запуск                                              | Какие правила работают                                  |
+| --------------------------------------------------- | ------------------------------------------------------- |
+| `aact check` с `aact.config.ts`                     | перечисленные в `rules` + `customRules` (кроме `false`) |
+| `aact check architecture.puml` с `aact.config.ts`   | то же; позиционный аргумент заменяет только `source`    |
+| `aact check architecture.puml` без `aact.config.ts` | все встроенные правила с опциями по умолчанию           |
+| `aact check` без `aact.config.ts` и без аргумента   | ничего: ошибка `No aact config found`, код `2`          |
 
 ## Включить, выключить, посмотреть
 
@@ -31,7 +42,7 @@ export default defineConfig({
 ```text
 Built-in
   ●  acl                 Containers calling external systems must be tagged as ACL (Anti-corruption Layer) [fix]
-  ○  acyclic             Dependency graph between containers must be acyclic (no cycles)
+  ○  acyclic             Dependency graph between our containers must be acyclic (no cycles); async relations and people / external systems don't count
   ○  apiGateway          ACL containers calling external systems must route through an API Gateway
   ●  crud                Direct database access only through repo/relay containers; repos must access databases only [fix]
   ●  dbPerService        Each database container must have a single owner (one repo/relay per DB) [fix]
@@ -53,7 +64,7 @@ Built-in
 | Правило                                                    | Опции (дефолт)                                                                                                               |
 | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `crud`                                                     | `repoTags` (`["repo","relay"]`), `repoNamePatterns` (по умолчанию ловит `*Repository`/`*Storage`/`*DAO`/`*Store` — см. ниже) |
-| `acl`                                                      | `tag` (`"acl"`), `namePatterns` (по умолчанию `*Adapter`/`*Wrapper`/`*Client`/… — см. ниже)                                  |
+| `acl`                                                      | `tag` (`"acl"`), `namePatterns` (по умолчанию `*Adapter`/`*Wrapper`/`*Connector`/… — см. ниже)                               |
 | `apiGateway`                                               | `aclTag` (`"acl"`), `gatewayPattern` (`/gateway/i`), `aclNamePatterns` (дефолты как у `acl`)                                 |
 | `dbPerService`                                             | `ownerTags` (`["repo","relay"]`), `ownerNamePatterns` (дефолты как у `crud`)                                                 |
 | `acyclic`, `cohesion`, `stableDependencies`, `commonReuse` | без опций                                                                                                                    |
@@ -80,17 +91,24 @@ rules: {
 1. **тег** (`repoTags` / `acl.tag` / `ownerTags`), либо
 2. **имя** контейнера (его alias, не label) по `*NamePatterns`.
 
-Имя-паттерны — это **picomatch-globs с brace-expansion**, матч
-**регистронезависимый**:
+Теги ролей сравниваются **без учёта регистра** во всех правилах (`$tags="Repo"` = `repo`, `$tags="ACL"` = `acl`).
+Имя-паттерны — это **picomatch-globs с brace-expansion** и «умным» регистром:
+паттерн в нижнем регистре матчится **регистронезависимо**, а паттерн с
+заглавной буквой — **с учётом регистра** (заглавная отмечает границу слова в
+camelCase):
 
-- `*_{repo,repository,dao,store}` → `user_repo`, `order_repository`
-- `*{Repository,Storage,DAO}` → `UserRepository`, `OrderStorage`
+- `*_{repo,repository,dao,store}` → `user_repo`, `Order_Repository`
+- `*{Repository,Storage,DAO}` → `UserRepository`, `OrderStorage`, но не `userrepository`
 
 **Дефолты уже включены** — даже без тегов и без конфига `crud` / `dbPerService`
-распознают `*Repository` / `*Storage` / `*DAO` / `*Store` (и snake_case-варианты),
-а `acl` / `apiGateway` — `*Adapter` / `*Wrapper` / `*Client` / `*Connector` /
-`*Integration`. Так роли видны в legacy- и AI-сгенерённых диаграммах без явной
-разметки тегами.
+распознают `*Repo` / `*Repository` / `*Storage` / `*DAO` / `*Store` (и
+snake_case / kebab-case-варианты: `*_store`, `*-store`; `restore` репозиторием
+не считается), а `acl` / `apiGateway` — `*Adapter` / `*Wrapper` / `*Connector` /
+`*Integration`. `*Client` в дефолтах нет: `web_client` и `mobile-client` в C4
+обычно фронтенды, а не ACL — добавьте паттерн явно, если ваши ACL так
+называются. Relay распознаётся по `*_relay` / `*-relay` / `*Relay`, пока
+`relay` есть среди `repoTags` / `ownerTags`. Так роли видны в legacy- и
+AI-сгенерённых диаграммах без явной разметки тегами.
 
 Под свои конвенции — **переопределите** (значение **заменяет дефолт целиком**,
 не дополняет; включите нужные паттерны явно):
@@ -108,7 +126,7 @@ acl:  { namePatterns: ["*_ext", "*{Acl,Facade}"] },
 
 ## Метрики: блок `analyze`
 
-`aact analyze` (и правило `cohesion`) настраиваются отдельным блоком:
+`aact analyze` настраивается отдельным блоком (на правила он не влияет):
 
 ```ts
 analyze: {

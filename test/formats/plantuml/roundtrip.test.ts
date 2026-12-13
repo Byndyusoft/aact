@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 
 import path from "pathe";
 
+import { generate as generateModelJson } from "../../../src/formats/model-json/generate";
+import { load as loadModelJson } from "../../../src/formats/model-json/load";
 import { generate } from "../../../src/formats/plantuml/generate";
 import { load } from "../../../src/formats/plantuml/load";
 import type { Element, Model, Relation } from "../../../src/model";
@@ -120,6 +122,69 @@ describe("PlantUML round-trip integrity (F3)", () => {
     expect(rebuilt.elements["orders_api"].relations.map((r) => r.to)).toEqual([
       "orders_db",
     ]);
+  });
+
+  it("keeps colliding and non-ASCII names apart through model-json → PlantUML → load", async () => {
+    // `\W → _` used to map `orders-api` and `orders_api` onto one alias
+    // and every Cyrillic name onto underscores only — elements vanished
+    // on reload. Aliases must stay unique, Unicode-aware and stable.
+    const original = makeModel({
+      elements: [
+        { name: "orders-api", relations: [{ to: "orders_api" }] },
+        { name: "orders_api", relations: [{ to: "заказы" }] },
+        { name: "orders.api" },
+        { name: "заказы", relations: [{ to: "платежи" }] },
+        { name: "платежи" },
+        { name: "1st-service" },
+        { name: "project" },
+      ],
+      boundaries: [
+        { name: "orders api", elementNames: ["orders-api", "orders.api"] },
+      ],
+    });
+    const jsonFile = path.join(tmpDir, "aliases.aact.json");
+    await writeFile(jsonFile, generateModelJson(original).files[0].content);
+    const fromJson = (await loadModelJson(jsonFile)).model;
+
+    const { content } = generate(fromJson, { boundaryLabel: "All" }).files[0];
+    const file = path.join(tmpDir, "aliases.puml");
+    await writeFile(file, content, "utf8");
+    const result = await load(file);
+    const reloaded = result.model;
+
+    expect(result.issues).toEqual([]);
+    expect(Object.keys(reloaded.elements).toSorted()).toEqual(
+      [
+        "_1st_service",
+        "orders_api",
+        "orders_api_3",
+        "orders_api_4",
+        "project_2",
+        "заказы",
+        "платежи",
+      ].toSorted(),
+    );
+    // Suffixes follow sorted-name order: `orders api` (boundary) → _2,
+    // `orders-api` → _3, `orders.api` → _4.
+    expect(Object.keys(reloaded.boundaries).toSorted()).toEqual([
+      "orders_api_2",
+      "project",
+    ]);
+    expect(reloaded.boundaries.orders_api_2?.elementNames).toEqual([
+      "orders_api_3",
+      "orders_api_4",
+    ]);
+    // `orders-api`'s relation still hits the real `orders_api`.
+    expect(reloaded.elements.orders_api_3?.relations.map((r) => r.to)).toEqual([
+      "orders_api",
+    ]);
+    expect(reloaded.elements.заказы?.relations.map((r) => r.to)).toEqual([
+      "платежи",
+    ]);
+    // Stable: generating twice yields the same text.
+    expect(generate(fromJson, { boundaryLabel: "All" }).files[0].content).toBe(
+      content,
+    );
   });
 
   it("preserves a container with all fields populated", async () => {

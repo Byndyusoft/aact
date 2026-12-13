@@ -30,16 +30,17 @@ describe("executeRuleList", () => {
     vi.clearAllMocks();
   });
 
-  it("returns all built-ins as disabled (opt-in) when no config", async () => {
+  it("returns every built-in as enabled when no config — what `check <source>` runs", async () => {
     mockNoConfig();
     const result = await executeRuleList({});
 
     expect(result.exitCode).toBe(0);
     expect(result.data.rules.length).toBeGreaterThan(0);
     expect(result.data.rules.every((r) => r.source === "built-in")).toBe(true);
-    // Built-in rules are opt-in: silent until named in config.rules.
-    expect(result.data.rules.every((r) => !r.enabled)).toBe(true);
-    expect(result.data.summary.enabled).toBe(0);
+    // With no config `aact check <source>` synthesises every built-in as
+    // enabled; `rule list` must report the same set.
+    expect(result.data.rules.every((r) => r.enabled)).toBe(true);
+    expect(result.data.summary.enabled).toBe(result.data.summary.total);
   });
 
   it("marks a built-in enabled when config opts it in", async () => {
@@ -207,9 +208,8 @@ describe("executeRuleExplain", () => {
     expect(result.exitCode).toBe(0);
     expect(result.data.ruleId).toBe("crud");
     expect(result.data.source).toBe("built-in");
-    // Built-in rules are opt-in — with no config crud is disabled, but
-    // `rule explain` still surfaces its rationale/examples/ADR.
-    expect(result.data.enabled).toBe(false);
+    // No config — `check <source>` would run crud, so it is enabled.
+    expect(result.data.enabled).toBe(true);
     expect(result.data.hasFix).toBe(true);
     expect(result.data.rationale).toMatch(/repo/i);
     expect(result.data.examples?.length).toBeGreaterThanOrEqual(2);

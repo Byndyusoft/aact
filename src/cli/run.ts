@@ -3,7 +3,7 @@ import { defineCommand } from "citty";
 import path from "pathe";
 
 import type { AactConfig } from "../config";
-import { loadAndValidateConfig } from "./loadConfig";
+import { configPathOfFailure, loadAndValidateConfig } from "./loadConfig";
 import type {
   CommandResult,
   Diagnostic,
@@ -21,6 +21,7 @@ import {
   JsonReporter,
   resolveOutputMode,
   SarifReporter,
+  ToolError,
 } from "./output";
 import { applyPositionalSource } from "./sourceArg";
 
@@ -72,6 +73,15 @@ export interface ConfigCommandOpts<
     ctx: CommandContext<TArgs>,
     config: AactConfig,
     execContext: ConfigExecutionContext,
+  ) => Promise<ExecuteResult<TData>>;
+  /**
+   * Runs instead of the missing-config error when no config exists
+   * anywhere and no `--config` / positional source was given. Only
+   * `aact view` uses it: it opens the workbench and waits for one.
+   * A config that exists but fails to load still errors.
+   */
+  readonly executeWithoutConfig?: (
+    ctx: CommandContext<TArgs>,
   ) => Promise<ExecuteResult<TData>>;
 }
 
@@ -211,14 +221,33 @@ export const cliCommandWithConfig = <TArgs extends ArgsDef, TData>(
       let loadError: unknown = null;
 
       try {
-        const loaded = await loadAndValidateConfig(explicitConfigPath);
+        const positional =
+          typeof ctx.args.source === "string" && ctx.args.source.length > 0
+            ? ctx.args.source
+            : undefined;
+        const loaded = await loadAndValidateConfig(
+          explicitConfigPath,
+          positional,
+        );
         config = loaded.config;
         // Prefer the path c12 actually resolved (covers both explicit
         // `--config <path>` and default discovery in cwd / parents).
         resolvedConfigPath = loaded.configPath ?? explicitConfigPath ?? null;
       } catch (error) {
         loadError = error;
+        resolvedConfigPath =
+          configPathOfFailure(error) ?? explicitConfigPath ?? null;
       }
+
+      // Only "no config anywhere" may be papered over by a positional
+      // source. A config that exists but is broken, or an explicit
+      // `--config` that points nowhere, is the user's real intent failing
+      // — dropping it would silently lint with defaults instead.
+      const mayFallBack =
+        loadError === null ||
+        (explicitConfigPath === undefined &&
+          loadError instanceof ToolError &&
+          loadError.kind === "config.missingSource");
 
       // A positional `source` arg (model / check / analyze) overrides
       // config.source, or stands in for the config entirely when none was
@@ -226,20 +255,53 @@ export const cliCommandWithConfig = <TArgs extends ArgsDef, TData>(
       // matching `aact diff`. `applyPositionalSource` returns the same
       // reference when no positional was given, so the missing-config
       // error below still fires for `aact model` with neither.
-      try {
-        const withSource = await applyPositionalSource(config, ctx.args);
-        if (withSource !== config) {
-          config = withSource;
-          loadError = null;
-          resolvedConfigPath = null;
+      if (mayFallBack) {
+        try {
+          const withSource = await applyPositionalSource(config, ctx.args);
+          if (withSource !== config) {
+            if (loadError !== null) resolvedConfigPath = null;
+            config = withSource;
+            loadError = null;
+          }
+        } catch (error) {
+          config = null;
+          loadError = error;
         }
-      } catch (error) {
-        config = null;
-        loadError = error;
       }
 
       const mode = resolveOutputMode({ cliJson, cliSarif, config });
       const reporter = pickReporter(mode, opts.renderText, opts.sarifAdapter);
+
+      if (
+        opts.executeWithoutConfig &&
+        explicitConfigPath === undefined &&
+        loadError instanceof ToolError &&
+        loadError.kind === "config.missingSource"
+      ) {
+        try {
+          const exec = await opts.executeWithoutConfig(ctx);
+          const result = assembleResult({
+            name: opts.name,
+            exec,
+            startedAt,
+            configPath: null,
+            source: null,
+          });
+          await reporter.emit(result);
+          await exitWith(result.envelope.exitCode);
+        } catch (error) {
+          const envelope = buildErrorEnvelope({
+            command: opts.name,
+            error,
+            startedAt,
+            configPath: null,
+            source: null,
+          });
+          await reporter.emit({ envelope } as CommandResult<TData>);
+          await exitWith(envelope.exitCode);
+        }
+        return;
+      }
 
       if (loadError !== null || config === null) {
         const envelope = buildErrorEnvelope({

@@ -1,99 +1,178 @@
 <script lang="ts">
-  import { setContext } from "svelte";
+  import { setContext, untrack, type Snippet } from "svelte";
 
-  import {
-    SvelteFlow,
-    SvelteFlowProvider,
-    Background,
-    Controls,
-    MiniMap,
-    MarkerType,
-    type Node,
-    type Edge,
-  } from "@xyflow/svelte";
+  import { SvelteFlow, SvelteFlowProvider, type Node, type Edge } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
 
   import BoundaryNode from "./BoundaryNode.svelte";
-  import DatabaseNode from "./DatabaseNode.svelte";
-  import ElementNode from "./ElementNode.svelte";
-  import PersonNode from "./PersonNode.svelte";
-  import QueueNode from "./QueueNode.svelte";
+  import C4Edge from "./C4Edge.svelte";
+  import C4Node from "./C4Node.svelte";
+  import Icon from "./Icon.svelte";
+  import Legend from "./Legend.svelte";
+  import ZoomBar from "./ZoomBar.svelte";
   import {
+    decorateEdges,
+    decorateNodes,
+    hiddenElements,
+    hopDistances,
+    issueCountsByNode,
+    locationKey,
+    legendRows,
+    relationKey,
+    viewCounts,
+    viewTitle,
+    type EdgeFilter,
+    type FocusDepth,
+    type ViewMode,
+  } from "./decorate.ts";
+  import {
+    boundaryTypeLine,
+    childCountLabel,
+    elementTypeLine,
+    ancestorsOf,
+    layoutDrill,
     layoutFlat,
     layoutNested,
-    layoutScope,
-    sliceModel,
+    withoutTechnology,
+    type EdgeData,
+    type RelationRef,
   } from "./layout.ts";
+  import type { IconName } from "./icons.ts";
   import type {
     BreadcrumbEntry,
     ChangeAction,
+    ChangeSeverity,
     DiffChange,
-    DiffChangeGroup,
     Element,
     Boundary,
-    ModelIssue,
+    Model,
     ModelEnvelope,
-    Relation,
     ServerMessage,
+    WaitingState,
+    SourceLocation,
     ViewError,
   } from "./types.ts";
+  import { unionModel } from "./union.ts";
+  import CanvasBridge from "./CanvasBridge.svelte";
+  import Search from "./Search.svelte";
+  import type { SearchHit } from "./search.ts";
+  import { exportSvg, type ExportPalette } from "./exportSvg.ts";
   import { VIEW_ACTIONS, type ViewActions } from "./actions.ts";
 
-  type ViewMode = "drill" | "expand" | "flat";
-  type EdgeStyle = "bezier" | "smoothstep" | "step";
-  type EdgeFilter = "all" | "cross-boundary";
-  interface IncomingRelation {
-    readonly from: string;
-    readonly relation: Relation;
+  type EdgeStyle = "routed" | "curved";
+  interface IssueItem {
+    readonly severity: "error" | "warning";
+    readonly text: string;
+    /** Rule id or loader issue kind. */
+    readonly code: string;
+    readonly target?: { readonly kind: "element" | "boundary"; readonly name: string };
+    readonly location?: SourceLocation;
+    readonly related?: readonly { readonly sourceLocation: SourceLocation; readonly message?: string }[];
   }
+  type ThemePref = "system" | "light" | "dark";
+  type Popover = "view" | "help" | "export" | null;
 
-  // Persist edge-style + edge-filter + analyze-overlay choices across
-  // page reloads — all three are personal preferences with no model
-  // coupling, so we bring them back next session instead of resetting.
-  const EDGE_STYLE_KEY = "aact-view:edge-style";
-  const EDGE_FILTER_KEY = "aact-view:edge-filter";
-  const ANALYZE_KEY = "aact-view:analyze";
-  const initialEdgeStyle =
-    (typeof localStorage !== "undefined" &&
-      (localStorage.getItem(EDGE_STYLE_KEY) as EdgeStyle | null)) ||
-    "bezier";
-  const initialEdgeFilter =
-    (typeof localStorage !== "undefined" &&
-      (localStorage.getItem(EDGE_FILTER_KEY) as EdgeFilter | null)) ||
-    "all";
-  const initialAnalyzeOn =
-    typeof localStorage !== "undefined" &&
-    localStorage.getItem(ANALYZE_KEY) === "on";
+  // Personal preferences with no model coupling survive reloads.
+  const store = {
+    get: (key: string): string | null =>
+      typeof localStorage === "undefined" ? null : localStorage.getItem(`aact-view:${key}`),
+    set: (key: string, value: string): void => {
+      if (typeof localStorage !== "undefined") localStorage.setItem(`aact-view:${key}`, value);
+    },
+  };
+  // "bezier" is the pre-redesign name of the curved style.
+  const initialEdgeStyle: EdgeStyle = ["curved", "bezier"].includes(store.get("edge-style") ?? "")
+    ? "curved"
+    : "routed";
+  const initialTheme = (store.get("theme") as ThemePref | null) ?? "system";
 
   let envelope = $state<ModelEnvelope | null>(null);
+  let updatedAt = $state<Date | null>(null);
   let mode = $state<ViewMode>("drill");
   let edgeStyle = $state<EdgeStyle>(initialEdgeStyle);
-  let edgeFilter = $state<EdgeFilter>(initialEdgeFilter);
-  let analyzeOn = $state<boolean>(initialAnalyzeOn);
+  let edgeFilter = $state<EdgeFilter>(store.get("edge-filter") === "cross-boundary" ? "cross-boundary" : "all");
+  let layerOn = $state<boolean>(store.get("analyze") === "on");
+  let legendOpen = $state<boolean>(store.get("legend") !== "closed");
+  let showDesc = $state<boolean>(store.get("show-desc") !== "off");
+  let showTech = $state<boolean>(store.get("show-tech") !== "off");
+  /** Canvas zoom, for the level of detail (see `farOut`). */
+  let zoom = $state(1);
+  let themePref = $state<ThemePref>(initialTheme);
+  let systemDark = $state<boolean>(
+    typeof matchMedia !== "undefined" && matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  let popover = $state<Popover>(null);
   let breadcrumb = $state<BreadcrumbEntry[]>([{ kind: "landscape" }]);
   let expanded = $state<Set<string>>(new Set());
   let selected = $state<
     | { kind: "element"; name: string }
     | { kind: "boundary"; name: string }
+    | { kind: "edge"; id: string }
     | null
   >(null);
+  /** Issues layer: dim everything outside the smallest cycle. */
+  let cycleFocus = $state(false);
+  /** Focus depth around the selected node: 0 off, 1 or 2 hops. */
+  let focus = $state<FocusDepth>(0);
+  let lastFocus: 1 | 2 = 1;
+  const setFocus = (depth: FocusDepth): void => {
+    if (depth) lastFocus = depth;
+    focus = depth;
+  };
+  /** H: off → 1 hop → 2 hops → off. */
+  const stepFocus = (): void => setFocus(focus === 0 ? 1 : focus === 1 ? 2 : 0);
+  let searchOpen = $state(false);
+  /** Node to bring into view once it is on the canvas. */
+  let pendingFocus: string | null = null;
+  let focusTarget = $state<{ id: string; seq: number } | null>(null);
+  const requestFocus = (id: string): void => {
+    focusTarget = { id, seq: (focusTarget?.seq ?? 0) + 1 };
+  };
   let hoveredNodeId = $state<string | null>(null);
   let nodes = $state<Node[]>([]);
   let edges = $state<Edge[]>([]);
-  let status = $state<"connecting" | "live" | "lost" | "error">(
-    "connecting",
-  );
+  let status = $state<"connecting" | "live" | "lost" | "error">("connecting");
   let loadError = $state<ViewError | null>(null);
   let layoutError = $state<ViewError | null>(null);
+  let viewportWidth = $state<number>(typeof innerWidth === "undefined" ? 1440 : innerWidth);
+  const wide = $derived(viewportWidth >= 900);
 
   const nodeTypes = {
-    element: ElementNode,
-    person: PersonNode,
-    database: DatabaseNode,
-    queue: QueueNode,
+    element: C4Node,
+    person: C4Node,
+    database: C4Node,
+    queue: C4Node,
     boundary: BoundaryNode,
   } as const;
+  const edgeTypes = { c4: C4Edge } as const;
 
+  // ---------------------------------------------------------------- theme
+  const theme = $derived<"light" | "dark">(
+    themePref === "system" ? (systemDark ? "dark" : "light") : themePref,
+  );
+  $effect(() => {
+    document.documentElement.dataset.theme = theme;
+  });
+  $effect(() => {
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (event: MediaQueryListEvent): void => {
+      systemDark = event.matches;
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  });
+  const NEXT_THEME: Record<ThemePref, ThemePref> = { system: "light", light: "dark", dark: "system" };
+  const THEME_ICON: Record<ThemePref, IconName> = { system: "monitor", light: "sun", dark: "moon" };
+  const cycleTheme = (): void => {
+    themePref = NEXT_THEME[themePref];
+    store.set("theme", themePref);
+  };
+
+  // ---------------------------------------------------------------- data
+  const scopeName = (crumbs: readonly BreadcrumbEntry[]): string | null => {
+    const top = crumbs[crumbs.length - 1];
+    return top?.kind === "boundary" ? top.name : null;
+  };
   const clientError = (error: unknown): ViewError => ({
     message: error instanceof Error ? error.message : String(error),
     source: envelope?.meta.source ?? null,
@@ -102,29 +181,38 @@
     at: new Date().toISOString(),
   });
 
-  // Re-layout whenever model, mode, breadcrumb, or expanded set
-  // changes. Each branch hands a different ELK invocation back the
-  // same `{nodes, edges}` shape so the render code stays uniform.
+  /** With the Changes layer on, removed items are drawn too. */
+  const displayModel = $derived.by<Model | null>(() => {
+    if (!envelope) return null;
+    const diff = envelope.data.diff;
+    return diff && layerOn
+      ? unionModel(envelope.data.model, diff.baselineModel, diff.data.changes)
+      : envelope.data.model;
+  });
+
+  // Re-layout whenever model, mode, breadcrumb, or expanded set changes.
   $effect(() => {
-    if (!envelope) return;
+    const model = displayModel;
+    if (!model) return;
+    // Read once per layout: resizing the window shouldn't re-run ELK.
+    const canvasAspect = untrack(() =>
+      Math.max(viewportWidth - (wide ? 384 : 64), 320) /
+        Math.max(innerHeight - (viewportWidth >= 1280 ? 160 : 352), 240),
+    );
     let cancelled = false;
     const run = async (): Promise<void> => {
-      if (mode === "drill") {
-        const scope = sliceModel(envelope!.data.model, breadcrumb);
-        const result = await layoutScope(scope);
-        if (cancelled) return;
-        nodes = result.nodes;
-        edges = result.edges;
-      } else if (mode === "expand") {
-        const result = await layoutNested(envelope!.data.model, expanded);
-        if (cancelled) return;
-        nodes = result.nodes;
-        edges = result.edges;
-      } else {
-        const result = await layoutFlat(envelope!.data.model);
-        if (cancelled) return;
-        nodes = result.nodes;
-        edges = result.edges;
+      const result =
+        mode === "drill"
+          ? await layoutDrill(model, scopeName(breadcrumb), canvasAspect)
+          : mode === "expand"
+            ? await layoutNested(model, expanded, canvasAspect)
+            : await layoutFlat(model, canvasAspect);
+      if (cancelled) return;
+      nodes = result.nodes;
+      edges = result.edges;
+      if (pendingFocus && result.nodes.some((n) => n.id === pendingFocus)) {
+        requestFocus(pendingFocus);
+        pendingFocus = null;
       }
       layoutError = null;
       if (!loadError && status === "error") status = "live";
@@ -145,33 +233,45 @@
     const token = url.searchParams.get("token");
     if (token) {
       url.searchParams.delete("token");
-      history.replaceState(
-        history.state,
-        "",
-        `${url.pathname}${url.search}${url.hash}`,
-      );
+      history.replaceState(history.state, "", `${url.pathname}${url.search}${url.hash}`);
     }
     return token;
   };
-
   const sessionToken = readSessionToken();
-
   const withSessionToken = (path: string): string =>
     sessionToken ? `${path}?token=${encodeURIComponent(sessionToken)}` : path;
 
-  const fetchModel = async (): Promise<ModelEnvelope> => {
+  const fetchModel = async (): Promise<ModelEnvelope | WaitingState> => {
     const res = await fetch(withSessionToken("/api/model"));
     if (!res.ok) throw new Error(`/api/model returned ${res.status}`);
-    return (await res.json()) as ModelEnvelope;
+    return (await res.json()) as ModelEnvelope | WaitingState;
+  };
+  /** No config yet: the directory the server waits in. */
+  let waitingDir = $state<string | null>(null);
+  /** `/a/b/c/d` → `…/c/d`: enough to recognise, short enough to fit. */
+  const shortDir = (dir: string): string => {
+    const parts = dir.split(/[\\/]/).filter(Boolean);
+    return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : dir;
+  };
+  const waiting = $derived(Boolean(waitingDir && !envelope));
+  let copied = $state(false);
+  const copyInit = (): void => {
+    void navigator.clipboard?.writeText("npx aact init").then(() => {
+      copied = true;
+      setTimeout(() => (copied = false), 1500);
+    });
   };
 
-  let diffAutoModeApplied = $state(false);
+  let diffAutoModeApplied = false;
   const acceptEnvelope = (env: ModelEnvelope): void => {
+    waitingDir = null;
     envelope = env;
+    updatedAt = new Date();
     if (!diffAutoModeApplied && env.data.diff) {
       mode = "flat";
       selected = null;
       breadcrumb = [{ kind: "landscape" }];
+      layerOn = true;
       diffAutoModeApplied = true;
     }
   };
@@ -194,6 +294,10 @@
           loadError = null;
           if (!layoutError) status = "live";
         }
+        if (payload.type === "waiting") {
+          waitingDir = payload.dir;
+          if (!layoutError) status = "live";
+        }
         if (payload.type === "model-error") {
           loadError = payload.error;
           status = "error";
@@ -209,48 +313,43 @@
     ws.addEventListener("error", () => ws.close());
   };
 
-  void fetchModel().then((env) => {
-    acceptEnvelope(env);
-    loadError = null;
-    connect();
-  }).catch((error: unknown) => {
-    loadError = clientError(error);
-    status = "error";
-    connect();
-  });
+  void fetchModel()
+    .then((env) => {
+      if ("waiting" in env) waitingDir = env.waiting.dir;
+      else acceptEnvelope(env);
+      loadError = null;
+      connect();
+    })
+    .catch((error: unknown) => {
+      loadError = clientError(error);
+      status = "error";
+      connect();
+    });
 
-  const onnodeclick = ({ node }: { node: Node }): void => {
-    if (node.type === "boundary") {
-      selected = { kind: "boundary", name: String(node.data.name) };
-    } else {
-      selected = { kind: "element", name: String(node.data.name) };
-    }
+  // ---------------------------------------------------------------- actions
+  const selectElement = (name: string): void => {
+    selected = { kind: "element", name };
   };
-
-  // @xyflow/svelte 1.x exposes pointer events on the SvelteFlow
-  // component as callback props. Pointer events fire for both mouse
-  // and touch, so they cover the "trace a relation" UX better than
-  // the deprecated mouse-only equivalents.
-  const onnodepointerenter = ({ node }: { node: Node }): void => {
-    hoveredNodeId = node.id;
-  };
-  const onnodepointerleave = (): void => {
-    hoveredNodeId = null;
+  const clearSelection = (): void => {
+    selected = null;
+    focus = 0;
   };
 
   const actions: ViewActions = {
-    selectElement: (name) => {
-      selected = { kind: "element", name };
-    },
+    selectElement,
     selectBoundary: (name) => {
       selected = { kind: "boundary", name };
     },
-    enterBoundary: (name, label) => {
-      // Drill-down only makes sense in Drill mode; in Expand mode
-      // this is mapped to "toggle" by the BoundaryNode itself.
-      if (mode !== "drill") return;
-      breadcrumb = [...breadcrumb, { kind: "boundary", name, label }];
-      selected = null;
+    enterBoundary: (name) => {
+      if (mode !== "drill" || !model) return;
+      if (scopeName(breadcrumb) === name) return;
+      // A neighbour may sit anywhere in the tree: rebuild the whole path.
+      const path = ancestorsOf(model, name).reverse();
+      breadcrumb = [
+        { kind: "landscape" },
+        ...path.map((n) => ({ kind: "boundary" as const, name: n, label: model?.boundaries[n]?.label ?? n })),
+      ];
+      clearSelection();
     },
     toggleBoundary: (name) => {
       if (mode !== "expand") return;
@@ -259,1616 +358,1881 @@
       else next.add(name);
       expanded = next;
     },
+    selectEdge: (id) => {
+      selected = { kind: "edge", id };
+    },
   };
   setContext(VIEW_ACTIONS, actions);
 
+  const onnodeclick = ({ node }: { node: Node }): void => {
+    const name = String(node.data.name);
+    if (node.type === "boundary") actions.selectBoundary(name);
+    else selectElement(name);
+  };
+  const onedgeclick = ({ edge }: { edge: Edge }): void => actions.selectEdge(edge.id);
+  const onpaneclick = (): void => {
+    clearSelection();
+    popover = null;
+  };
+  const onnodepointerenter = ({ node }: { node: Node }): void => {
+    hoveredNodeId = node.id;
+  };
+  const onnodepointerleave = (): void => {
+    hoveredNodeId = null;
+  };
+
   const breadcrumbClick = (index: number): void => {
     breadcrumb = breadcrumb.slice(0, index + 1);
-    selected = null;
+    clearSelection();
+  };
+  const upOneLevel = (): void => {
+    if (breadcrumb.length > 1) breadcrumbClick(breadcrumb.length - 2);
   };
 
   const setMode = (next: ViewMode): void => {
     mode = next;
     // Mode change resets selection / breadcrumb so users don't
     // chase the wrong context when switching strategies.
-    selected = null;
-    if (next === "drill") {
-      breadcrumb = [{ kind: "landscape" }];
-    }
-    if (next === "expand") {
-      expanded = new Set();
-    }
+    clearSelection();
+    if (next === "drill") breadcrumb = [{ kind: "landscape" }];
+    if (next === "expand") expanded = new Set();
+  };
+  const collapseAll = (): void => {
+    expanded = new Set();
+  };
+  const expandAll = (): void => {
+    if (envelope) expanded = new Set(Object.keys(envelope.data.model.boundaries));
+  };
+
+  const setShow = (what: "desc" | "tech", on: boolean): void => {
+    if (what === "desc") showDesc = on;
+    else showTech = on;
+    store.set(`show-${what}`, on ? "on" : "off");
+  };
+  const setEdgeStyle = (next: EdgeStyle): void => {
+    edgeStyle = next;
+    store.set("edge-style", next);
+  };
+  const setEdgeFilter = (next: EdgeFilter): void => {
+    edgeFilter = next;
+    store.set("edge-filter", next);
+  };
+  const setLayer = (next: boolean): void => {
+    layerOn = next;
+    if (!next) cycleFocus = false;
+    store.set("analyze", next ? "on" : "off");
+  };
+  const toggleLegend = (): void => {
+    legendOpen = !legendOpen;
+    store.set("legend", legendOpen ? "open" : "closed");
+  };
+  const togglePopover = (which: Exclude<Popover, null>): void => {
+    popover = popover === which ? null : which;
   };
 
   /**
-   * Global keyboard shortcuts — Zed-style, single-letter, no chord.
-   *   1 / 2 / 3 — switch view mode (Drill / Expand / Flat)
-   *   A         — toggle the Analyze overlay
-   *   Esc       — clear selection (closes the element / boundary panel)
-   *
-   * Shortcuts no-op when the user is typing into a form control or a
-   * contenteditable surface so the keys don't fight the page.
+   * Global keyboard shortcuts — single key, no chord. Zoom keys live
+   * in ZoomBar.svelte. Shortcuts no-op while typing into a control.
    */
   const isEditableTarget = (event: KeyboardEvent): boolean => {
     const target = event.target as HTMLElement | null;
     if (!target) return false;
     if (target.isContentEditable) return true;
-    const tag = target.tagName;
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    return ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
   };
   const onGlobalKeyDown = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented) return;
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
-    if (isEditableTarget(event)) return;
-    switch (event.key) {
-      case "1": {
-        setMode("drill");
-        event.preventDefault();
-        return;
-      }
-      case "2": {
-        setMode("expand");
-        event.preventDefault();
-        return;
-      }
-      case "3": {
-        setMode("flat");
-        event.preventDefault();
-        return;
-      }
-      case "a":
-      case "A": {
-        setAnalyze(!analyzeOn);
-        event.preventDefault();
-        return;
-      }
-      case "Escape": {
-        if (selected) {
-          selected = null;
-          event.preventDefault();
-        }
-        return;
-      }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      searchOpen = !searchOpen;
+      return;
     }
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (isEditableTarget(event)) return;
+    const handled = ((): boolean => {
+      switch (event.key) {
+        case "1":
+          setMode("drill");
+          return true;
+        case "2":
+          setMode("expand");
+          return true;
+        case "3":
+          setMode("flat");
+          return true;
+        case "a":
+        case "A":
+          setLayer(!layerOn);
+          return true;
+        case "h":
+        case "H":
+          if (!selectedNodeId) return false;
+          stepFocus();
+          return true;
+        case "?":
+          togglePopover("help");
+          return true;
+        case "/":
+          searchOpen = true;
+          return true;
+        case "Backspace":
+          if (mode !== "drill" || breadcrumb.length < 2) return false;
+          upOneLevel();
+          return true;
+        case "Escape":
+          if (popover) popover = null;
+          else if (selected) clearSelection();
+          else if (layerOn) setLayer(false);
+          else return false;
+          return true;
+        default:
+          return false;
+      }
+    })();
+    if (handled) event.preventDefault();
   };
 
-  const collapseAll = (): void => {
-    expanded = new Set();
-  };
-  const expandAll = (): void => {
-    if (!envelope) return;
-    expanded = new Set(Object.keys(envelope.data.model.boundaries));
+  /** Search pick: bring the hit onto the canvas, select it, zoom to it. */
+  const pickSearchHit = (picked: SearchHit, isolate: boolean): void => {
+    searchOpen = false;
+    if (!model) return;
+    // A relationship opens at its source element.
+    const hit =
+      picked.kind === "relation"
+        ? { kind: "element" as const, name: picked.from }
+        : picked;
+    const id = (hit.kind === "element" ? "e:" : "b:") + hit.name;
+    // Boundaries that must be open for the hit to be drawn.
+    const parentName = parentOf.get(hit.name)?.name ?? null;
+    const chain = parentName ? ancestorsOf(model, parentName) : [];
+    let relayout = false;
+    if (mode === "drill") {
+      const want = [...chain].reverse();
+      const have = breadcrumb.flatMap((c) => (c.kind === "boundary" ? [c.name] : []));
+      if (want.join("/") !== have.join("/")) {
+        breadcrumb = [
+          { kind: "landscape" },
+          ...want.map((n) => ({ kind: "boundary" as const, name: n, label: model?.boundaries[n]?.label ?? n })),
+        ];
+        relayout = true;
+      }
+    } else if (mode === "expand" && chain.some((n) => !expanded.has(n))) {
+      expanded = new Set([...expanded, ...chain]);
+      relayout = true;
+    }
+    selected = { kind: hit.kind, name: hit.name };
+    setFocus(isolate ? 1 : 0);
+    if (relayout || !nodes.some((n) => n.id === id)) pendingFocus = id;
+    else requestFocus(id);
   };
 
+  /** A CSS colour expression → `#rrggbb`, resolved against the theme. */
+  const resolveColour = (expr: string, className = ""): string => {
+    const el = document.createElement("span");
+    el.className = className;
+    el.style.color = expr;
+    document.body.append(el);
+    const computed = getComputedStyle(el).color;
+    el.remove();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return computed;
+    ctx.fillStyle = computed;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r = 0, g = 0, b = 0] = ctx.getImageData(0, 0, 1, 1).data;
+    return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+  };
+
+  const exportPalette = (): ExportPalette => {
+    const v = (name: string): string => resolveColour(`var(--${name})`);
+    const shape = (identity: string) => ({
+      stroke: resolveColour("var(--stroke)", `c4-${identity}`),
+      ink: resolveColour("var(--ink)", `c4-${identity}`),
+      fill: resolveColour("var(--fill)", `c4-${identity}`),
+    });
+    const [dim, strong, muted, text2, accent, err, warn, add, mod] = [
+      "dim", "strong", "muted", "text2", "accent", "err", "warn", "add", "mod",
+    ].map(v) as [string, string, string, string, string, string, string, string, string];
+    return {
+      canvas: v("canvas"),
+      text2,
+      muted,
+      boundary: v("boundary-stroke"),
+      identity: {
+        person: shape("person"),
+        system: shape("system"),
+        container: shape("container"),
+        component: shape("component"),
+        external: shape("external"),
+      },
+      edge: { faint: strong, normal: dim, strong: text2, accent, err, add, mod, removed: dim },
+      edgeText: { faint: muted, normal: muted, strong: text2, accent, err, add, mod, removed: muted },
+      ring: { err, warn, add, mod, accent },
+    };
+  };
+
+  const fileStem = (): string =>
+    (title || "aact-view").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+  const download = (blob: Blob, name: string): void => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  /** What is on the canvas, minus transient hover/selection state. */
+  const exportDocument = () =>
+    exportSvg(
+      decoratedNodes.map((n) => ({ ...n, data: { ...n.data, selected: false } })),
+      decoratedEdges.map((e) => (e.data?.tone === "accent" || e.data?.tone === "strong" ? { ...e, data: { ...e.data, tone: "normal" } } : e)),
+      exportPalette(),
+      title,
+    );
+
+  const exportImage = async (format: "svg" | "png"): Promise<void> => {
+    popover = null;
+    const { svg, width, height } = exportDocument();
+    if (format === "svg") {
+      download(new Blob([svg], { type: "image/svg+xml" }), `${fileStem()}.svg`);
+      return;
+    }
+    const image = new Image();
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    await image.decode();
+    const scale = 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.scale(scale, scale);
+    ctx.drawImage(image, 0, 0);
+    canvas.toBlob((blob) => {
+      if (blob) download(blob, `${fileStem()}.png`);
+    }, "image/png");
+  };
+
+  // ---------------------------------------------------------------- derived
+  const model = $derived(displayModel);
   const selectedElement = $derived<Element | null>(
-    selected?.kind === "element" && envelope
-      ? (envelope.data.model.elements[selected.name] ?? null)
-      : null,
+    selected?.kind === "element" && model ? (model.elements[selected.name] ?? null) : null,
   );
   const selectedBoundary = $derived<Boundary | null>(
-    selected?.kind === "boundary" && envelope
-      ? (envelope.data.model.boundaries[selected.name] ?? null)
-      : null,
+    selected?.kind === "boundary" && model ? (model.boundaries[selected.name] ?? null) : null,
   );
-  const incomingRelations = $derived<readonly IncomingRelation[]>(
-    selectedElement && envelope
-      ? Object.values(envelope.data.model.elements).flatMap((el) =>
+  const selectedEdge = $derived.by<Edge | null>(() => {
+    const sel = selected;
+    return sel?.kind === "edge" ? (edges.find((e) => e.id === sel.id) ?? null) : null;
+  });
+  const selectedNodeId = $derived<string | null>(
+    selected?.kind === "element"
+      ? `e:${selected.name}`
+      : selected?.kind === "boundary"
+        ? `b:${selected.name}`
+        : null,
+  );
+
+  /** Labels of what is one and two relationships from the selection. */
+  const hood = $derived.by<{ one: string[]; two: string[] }>(() => {
+    if (!selectedNodeId) return { one: [], two: [] };
+    const dist = hopDistances(edges, selectedNodeId, 2);
+    const label = (id: string): string =>
+      String((nodes.find((n) => n.id === id)?.data as { label?: string } | undefined)?.label ?? id.slice(2));
+    const at = (d: number): string[] =>
+      [...dist].filter(([, v]) => v === d).map(([id]) => label(id)).sort((a, b) => a.localeCompare(b));
+    return { one: at(1), two: at(2) };
+  });
+
+  const parentOf = $derived.by<Map<string, Boundary>>(() => {
+    const out = new Map<string, Boundary>();
+    for (const b of Object.values(model?.boundaries ?? {})) {
+      for (const n of b.elementNames) out.set(n, b);
+      for (const n of b.boundaryNames) out.set(n, b);
+    }
+    return out;
+  });
+
+  interface RelationRow {
+    readonly other: string;
+    readonly description?: string;
+    readonly technology?: string;
+  }
+  const outgoing = $derived<readonly RelationRow[]>(
+    selectedElement
+      ? selectedElement.relations.map((r) => ({
+          other: r.to,
+          description: r.description,
+          technology: r.technology,
+        }))
+      : [],
+  );
+  const incoming = $derived<readonly RelationRow[]>(
+    selectedElement && model
+      ? Object.values(model.elements).flatMap((el) =>
           el.relations
-            .filter((rel) => rel.to === selectedElement.name)
-            .map((relation) => ({ from: el.name, relation })),
+            .filter((r) => r.to === selectedElement.name)
+            .map((r) => ({ other: el.name, description: r.description, technology: r.technology })),
         )
       : [],
   );
-  const selectedIssues = $derived<readonly ModelIssue[]>(
-    selected && envelope
-      ? envelope.data.issues.filter((issue) =>
-          selected.kind === "element"
-            ? issue.element === selected.name
-            : issue.boundary === selected.name,
-        )
-      : [],
-  );
-
-  const setEdgeStyle = (next: EdgeStyle): void => {
-    edgeStyle = next;
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(EDGE_STYLE_KEY, next);
+  /** Rule violations (errors) and loader issues (warnings) in one list. */
+  const allIssues = $derived.by<IssueItem[]>(() => {
+    if (!envelope) return [];
+    const out: IssueItem[] = [];
+    for (const v of envelope.data.check?.violations ?? []) {
+      out.push({
+        severity: "error",
+        text: v.message,
+        code: v.ruleId,
+        target: { kind: v.targetKind, name: v.target },
+        location: v.sourceLocation,
+        related: v.relatedLocations,
+      });
     }
-  };
-  const setEdgeFilter = (next: EdgeFilter): void => {
-    edgeFilter = next;
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(EDGE_FILTER_KEY, next);
+    for (const f of envelope.data.check?.failures ?? []) {
+      out.push({ severity: "error", text: `Rule failed: ${f.message}`, code: f.ruleId });
     }
-  };
-  const setAnalyze = (next: boolean): void => {
-    analyzeOn = next;
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(ANALYZE_KEY, next ? "on" : "off");
+    for (const i of envelope.data.issues) {
+      const target = i.element
+        ? { kind: "element" as const, name: i.element }
+        : i.boundary
+          ? { kind: "boundary" as const, name: i.boundary }
+          : undefined;
+      out.push({ severity: "warning", text: issueText(i), code: i.kind, target });
     }
-  };
+    return out;
+  });
+  const plural = (n: number, one: string, many: string): string => `${n}\u00a0${n === 1 ? one : many}`;
+  const issuesFor = (kind: "element" | "boundary", name: string): readonly IssueItem[] =>
+    allIssues.filter((i) => i.target?.kind === kind && i.target.name === name);
+  const errorCount = $derived(allIssues.filter((i) => i.severity === "error").length);
+  const warningCount = $derived(allIssues.length - errorCount);
+  /** Violations grouped by rule, in the order the rules ran. */
+  const issueGroups = $derived.by(() => {
+    const groups = new Map<string, IssueItem[]>();
+    for (const i of allIssues) {
+      if (i.severity !== "error") continue;
+      groups.set(i.code, [...(groups.get(i.code) ?? []), i]);
+    }
+    return [...groups.entries()];
+  });
+  const rulesRun = $derived(envelope?.data.check?.rules.length ?? null);
 
-  /** Set of element names participating in the smallest detected
-   *  cycle, used by the cycles-overlay to outline nodes + thicken
-   *  edges. Empty when analyze is off, no cycles exist, or the
-   *  envelope hasn't loaded yet. */
-  const cycleMembers = $derived<Set<string>>(
-    analyzeOn && envelope?.data.analysis.cycles.smallest
-      ? new Set(envelope.data.analysis.cycles.smallest)
-      : new Set(),
-  );
-
+  const analysis = $derived(envelope?.data.analysis ?? null);
   const diffData = $derived(envelope?.data.diff?.data ?? null);
-  const diffGroups = $derived<readonly DiffChangeGroup[]>(
-    diffData?.groups ?? [],
-  );
-  const topDiffChanges = $derived<readonly DiffChange[]>(
-    (diffData?.changes ?? []).slice(0, 10),
-  );
-
-  /** Whether we're in diff mode — set by the server when the
-   *  workbench was booted with `aact view --diff <baseline>`. */
   const diffMode = $derived<boolean>(diffData !== null);
-
-  /** Element-name → diff status. Only entries for elements that
-   *  changed; unchanged elements are not in the map. Both `added` and
-   *  `renamed` keys land here under the *current* name (so the graph
-   *  node renders coloured); `removed` keys carry the baseline name
-   *  and stay visible in the sidebar list. */
-  const elementDiffStatus = $derived.by<Map<string, ChangeAction>>(() => {
-    const out = new Map<string, ChangeAction>();
-    for (const change of diffData?.changes ?? []) {
-      if (change.entity !== "element") continue;
-      out.set(change.name, change.action);
-    }
-    return out;
-  });
-
-  /** Boundary-name → diff status. Same pattern as `elementDiffStatus`
-   *  but for boundary nodes (Bounded Contexts). */
-  const boundaryDiffStatus = $derived.by<Map<string, ChangeAction>>(() => {
-    const out = new Map<string, ChangeAction>();
-    for (const change of diffData?.changes ?? []) {
-      if (change.entity !== "boundary") continue;
-      out.set(change.name, change.action);
-    }
-    return out;
-  });
-
-  const relationDiffKey = (from: string, to: string): string => `${from}->${to}`;
-
-  /** Relation address (`from->to`) → diff status. Edges use this to
-   *  pick up the status colour without re-walking the diff every
-   *  render. Address includes technology only when relations are
-   *  multiset-distinguished by it; we drop the tech qualifier here
-   *  because the edge model in the graph already collapses by
-   *  `(from, to)`. */
-  const relationDiffStatus = $derived.by<Map<string, ChangeAction>>(() => {
-    const out = new Map<string, ChangeAction>();
-    for (const change of diffData?.changes ?? []) {
-      if (change.entity !== "relation") continue;
-      out.set(relationDiffKey(change.from, change.to), change.action);
-    }
-    return out;
-  });
-
-  /** Colour mapping for diff status overlays. Tied to the bordering
-   *  style in `decoratedNodes` / `decoratedEdges` below — keep in
-   *  sync with the visual key shown next to the diff banner. */
-  // Desaturated diff palette derived from Zed's One Dark token set —
-  // each hue is paired with a glyph (see diffGlyph) so the signal
-  // survives colour-blindness and dark-mode shifts.
-  const DIFF_COLOR: Readonly<Record<ChangeAction, string>> = {
-    added: "#a1c181",
-    removed: "#d07277",
-    modified: "#dec184",
-    renamed: "#7dd3fc",
-    moved: "#b6a4d7",
-  };
-
-  const diffGlyph = (action: ChangeAction): string => {
-    switch (action) {
-      case "added":
-        return "+";
-      case "removed":
-        return "−";
-      case "modified":
-        return "~";
-      case "renamed":
-        return "↦";
-      case "moved":
-        return "⇄";
-    }
-  };
-
-  const nodeDiffStatus = (node: Node): ChangeAction | undefined => {
-    const name = node.id.slice(2);
-    if (node.id.startsWith("e:")) return elementDiffStatus.get(name);
-    if (node.id.startsWith("b:")) return boundaryDiffStatus.get(name);
-    return undefined;
-  };
-
-  const edgeDiffStatus = (edge: Edge): ChangeAction | undefined => {
-    if (!edge.source.startsWith("e:") || !edge.target.startsWith("e:")) {
-      return undefined;
-    }
-    return relationDiffStatus.get(
-      relationDiffKey(edge.source.slice(2), edge.target.slice(2)),
-    );
-  };
-
-  const elementNameFromNodeId = (id: string): string | null =>
-    id.startsWith("e:") ? id.slice(2) : null;
-
-  const evidenceString = (value: unknown): string | null =>
-    typeof value === "string" && value.length > 0 ? value : null;
-
-  const groupSubtitle = (group: DiffChangeGroup): string => {
-    const ev = group.evidence ?? {};
-    const service = evidenceString(ev.service);
-    const repository = evidenceString(ev.repository);
-    const database = evidenceString(ev.database);
-    if (service && repository && database) {
-      return `${service} → ${repository} → ${database}`;
-    }
-    const from = evidenceString(ev.from);
-    const to = evidenceString(ev.to);
-    const before = evidenceString(ev.before);
-    const after = evidenceString(ev.after);
-    if (from && to && before && after) {
-      return `${from} → ${to}: ${before} → ${after}`;
-    }
-    return `${group.changeAddresses.length} change${group.changeAddresses.length === 1 ? "" : "s"}`;
-  };
-
-  const changeTitle = (change: DiffChange): string => {
-    switch (change.entity) {
-      case "element":
-        return `${change.name}${change.previousName ? ` ← ${change.previousName}` : ""}`;
-      case "boundary":
-        return `${change.name}${change.previousName ? ` ← ${change.previousName}` : ""}`;
-      case "relation":
-        return `${change.from} → ${change.to}`;
-      case "workspace":
-        return "workspace";
-    }
-  };
-
-  const changeSubtitle = (change: DiffChange): string =>
-    change.fields.length
-      ? change.fields.map((f) => f.field).join(", ")
-      : change.severity;
-
-  // Dim edges that aren't incident to the hovered node so the user
-  // can trace a single dependency through a crowded canvas. Strip
-  // labels from non-incident edges as well — at 30+ relations the
-  // label chips pile up faster than the lines do. Re-write
-  // markerEnd color explicitly because SVG markers don't inherit
-  // `stroke` from the referencing path. Override `type` so the
-  // topbar style toggle applies to every edge without re-running
-  // ELK.
-  const isCross = (e: Edge): boolean =>
-    Boolean((e.data as { crossBoundary?: boolean } | undefined)?.crossBoundary);
-
-  /** Decorate nodes with overlays. Diff-mode status wins over cycle
-   *  highlight when both apply (diff is the user's primary signal —
-   *  they booted with `--diff`); analyze-mode cycle highlight applies
-   *  when the node isn't already diff-coloured. Reactive Flow's node
-   *  `style` field accepts CSS as a string. */
-  const decoratedNodes = $derived<Node[]>(
-    nodes.map((n) => {
-      const existingStyle = typeof n.style === "string" ? n.style : "";
-      const diffStatus = nodeDiffStatus(n);
-      if (diffStatus) {
-        const color = DIFF_COLOR[diffStatus];
-        return {
-          ...n,
-          data: {
-            ...(n.data as Record<string, unknown> | undefined),
-            diffAction: diffStatus,
-          },
-          style: `${existingStyle} outline: 3px solid ${color}; outline-offset: 5px; border-radius: 8px;`,
-        };
-      }
-      const nodeName = elementNameFromNodeId(n.id);
-      if (nodeName && cycleMembers.has(nodeName)) {
-        return {
-          ...n,
-          style: `${existingStyle} box-shadow: 0 0 0 3px #ef4444; border-radius: 8px;`,
-        };
-      }
-      return n;
-    }),
+  const cycleMembers = $derived<Set<string>>(
+    layerOn && !diffMode && analysis?.cycles.smallest ? new Set(analysis.cycles.smallest) : new Set(),
   );
+  const diffMaps = $derived.by(() => {
+    const element = new Map<string, ChangeAction>();
+    const boundary = new Map<string, ChangeAction>();
+    const relation = new Map<string, ChangeAction>();
+    if (layerOn) {
+      for (const c of diffData?.changes ?? []) {
+        if (c.entity === "element") element.set(c.name, c.action);
+        else if (c.entity === "boundary") boundary.set(c.name, c.action);
+        else if (c.entity === "relation") relation.set(relationKey(c.from, c.to), c.action);
+      }
+    }
+    return { element, boundary, relation };
+  });
 
+  const issueCounts = $derived(
+    layerOn && !diffMode && model
+      ? issueCountsByNode(
+          nodes,
+          model,
+          allIssues.flatMap((i) => (i.target ? [{ ...i.target, severity: i.severity }] : [])),
+        )
+      : new Map(),
+  );
+  /** Where violations point; relationships there are drawn red. */
+  const violationSpots = $derived.by<Set<string>>(() => {
+    const out = new Set<string>();
+    if (!layerOn || diffMode) return out;
+    for (const i of allIssues) {
+      if (i.severity !== "error") continue;
+      if (i.location) out.add(locationKey(i.location));
+      for (const r of i.related ?? []) out.add(locationKey(r.sourceLocation));
+    }
+    return out;
+  });
+  /** The smallest cycle as hops, each with the relationship that makes it. */
+  const cyclePath = $derived.by(() => {
+    const names = analysis?.cycles.smallest ?? [];
+    return names.map((from, i) => {
+      const to = names[(i + 1) % names.length]!;
+      const rel = model?.elements[from]?.relations.find((r) => r.to === to);
+      return { from, to, rel };
+    });
+  });
+  const violatedRules = $derived(new Set(allIssues.filter((i) => i.severity === "error" && i.target).map((i) => i.code)).size);
+  const decorationState = $derived({
+    selectedNodeId,
+    selectedEdgeId: selected?.kind === "edge" ? selected.id : null,
+    hoveredNodeId,
+    focus,
+    edgeFilter,
+    cycleMembers,
+    cycleFocus: cycleFocus && layerOn && !diffMode && cycleMembers.size > 0,
+    violationSpots,
+    issueCounts,
+    elementDiff: diffMaps.element,
+    boundaryDiff: diffMaps.boundary,
+    relationDiff: diffMaps.relation,
+  });
+  const decoratedNodes = $derived.by<Node[]>(() => {
+    const out = decorateNodes(nodes, edges, decorationState);
+    if (showDesc && showTech) return out;
+    return out.map((n) => {
+      const d = n.data as { description?: string; typeLine?: string };
+      return {
+        ...n,
+        data: {
+          ...n.data,
+          description: showDesc ? d.description : undefined,
+          typeLine: showTech || !d.typeLine ? d.typeLine : withoutTechnology(d.typeLine),
+        },
+      };
+    });
+  });
   const decoratedEdges = $derived<Edge[]>(
-    edges.map((e) => {
-      const incident =
-        hoveredNodeId !== null &&
-        (e.source === hoveredNodeId || e.target === hoveredNodeId);
-      const filterActive = edgeFilter === "cross-boundary";
-      const cross = isCross(e);
-      const intraInFilter = filterActive && !cross;
-      const crossInFilter = filterActive && cross;
-      const sourceName = elementNameFromNodeId(e.source);
-      const targetName = elementNameFromNodeId(e.target);
-      const inCycle =
-        sourceName !== null &&
-        targetName !== null &&
-        cycleMembers.has(sourceName) &&
-        cycleMembers.has(targetName);
-      const diffStatus = edgeDiffStatus(e);
-
-      // Diff status wins when present — the user booted with `--diff`
-      // explicitly to spot architecture deltas. Hover/filter still
-      // takes over for incident edges so dependency tracing keeps
-      // working when the user wants to inspect a specific node.
-      if (diffStatus && !incident) {
-        const color = DIFF_COLOR[diffStatus];
-        return {
-          ...e,
-          type: edgeStyle,
-          animated: diffStatus !== "removed",
-          data: {
-            ...(e.data as Record<string, unknown> | undefined),
-            diffAction: diffStatus,
-          },
-          style: `stroke: ${color}; stroke-width: 2.8; opacity: 1;`,
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            width: 26,
-            height: 26,
-            color,
-          },
-        };
-      }
-
-      // Cycle edges win over filter/hover decoration — distributed
-      // monolith is the top signal the user toggled Analyze to spot.
-      if (inCycle && !incident) {
-        return {
-          ...e,
-          type: edgeStyle,
-          animated: false,
-          style: "stroke: #ef4444; stroke-width: 2.4; opacity: 1;",
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            width: 24,
-            height: 24,
-            color: "#ef4444",
-          },
-        };
-      }
-
-      // Filter overrides default rendering: intra disappears almost
-      // entirely, cross gets thicker bright stroke so it visibly
-      // "lights up" as the interesting subgraph. Hover still wins
-      // for incident edges so dependency tracing keeps working.
-      if (intraInFilter && !incident) {
-        return {
-          ...e,
-          type: edgeStyle,
-          animated: false,
-          label: undefined,
-          style: "stroke: #1e293b; stroke-width: 0.8; opacity: 0.12;",
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            width: 16,
-            height: 16,
-            color: "#1e293b",
-          },
-        };
-      }
-      if (crossInFilter && !hoveredNodeId) {
-        return {
-          ...e,
-          type: edgeStyle,
-          animated: false,
-          style: "stroke: #38bdf8; stroke-width: 2.2; opacity: 1;",
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            width: 26,
-            height: 26,
-            color: "#38bdf8",
-          },
-        };
-      }
-      if (!hoveredNodeId) {
-        return { ...e, type: edgeStyle };
-      }
-      const color = incident ? "#38bdf8" : "#475569";
+    decorateEdges(edges, decorationState).map((e) => {
+      const lines = (e.data as { lines?: readonly string[] } | undefined)?.lines ?? [];
+      const isTech = (l: string): boolean => l.startsWith("[");
       return {
         ...e,
-        type: edgeStyle,
-        animated: incident,
-        label: incident ? e.label : undefined,
-        style: incident
-          ? "stroke: #38bdf8; stroke-width: 2.4; opacity: 1;"
-          : "stroke: #475569; stroke-width: 1.2; opacity: 0.35;",
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          width: 24,
-          height: 24,
-          color,
+        data: {
+          ...e.data,
+          curved: edgeStyle === "curved",
+          lines: lines.filter((l) => (isTech(l) ? showTech : showDesc)),
         },
       };
     }),
   );
+  /** Zoomed far out, descriptions and edge labels are unreadable
+   *  anyway: drop them so the structure reads (level of detail). */
+  const farOut = $derived(zoom < 0.55);
 
-  const summary = $derived<{
-    elements: number;
-    boundaries: number;
-    relations: number;
-    issues: number;
-  } | null>(
-    envelope
-      ? {
-          elements: Object.keys(envelope.data.model.elements).length,
-          boundaries: Object.keys(envelope.data.model.boundaries).length,
-          relations: Object.values(envelope.data.model.elements).reduce(
-            (acc, el) => acc + el.relations.length,
-            0,
-          ),
-          issues: envelope.data.issues.length,
-        }
-      : null,
+  const title = $derived(viewTitle(mode, breadcrumb, model));
+  const counts = $derived.by(() => {
+    const scope = mode === "drill" ? scopeName(breadcrumb) : null;
+    const b = scope ? model?.boundaries[scope] : undefined;
+    return viewCounts(
+      nodes,
+      edges,
+      b ? { name: b.name, kind: b.kind } : undefined,
+      model ? hiddenElements(nodes, model) : null,
+    );
+  });
+  const legend = $derived(legendRows(decoratedNodes, decoratedEdges));
+
+  const issueCount = $derived(
+    allIssues.length + (analysis?.cycles.count ?? 0),
   );
+  const changeCount = $derived(diffData?.changes.length ?? 0);
+  const layerBadge = $derived(diffMode ? changeCount : issueCount);
+  const inspectorOpen = $derived(Boolean(selected) || layerOn);
+  const fitKey = $derived(
+    `${mode}|${breadcrumb.map((b) => (b.kind === "boundary" ? b.name : "")).join("/")}|${[...expanded].sort().join(",")}|${Boolean(envelope)}`,
+  );
+  // The view card sits bottom-left; most diagrams are wider than
+  // tall, so reserve its width only when the window is narrow enough
+  // for the two to collide.
+  const fitPadding = $derived({
+    top: "64px",
+    right: "32px",
+    bottom: viewportWidth >= 1280 ? "48px" : legendOpen ? "240px" : "96px",
+    left: "32px",
+  });
+
   const activeError = $derived<ViewError | null>(loadError ?? layoutError);
-  const activeErrorTitle = $derived<string>(
-    loadError ? "Reload failed" : "Layout failed",
-  );
+  const activeErrorTitle = $derived<string>(loadError ? "Reload failed" : "Layout failed");
+
+  // ---------------------------------------------------------------- formatting
+  const labelOf = (name: string): string =>
+    model?.elements[name]?.label ?? model?.boundaries[name]?.label ?? name;
+  const typeOf = (name: string): string => {
+    const el = model?.elements[name];
+    if (el) return elementTypeLine(el);
+    const b = model?.boundaries[name];
+    return b ? boundaryTypeLine(b.kind) : "";
+  };
+  const endpointLabel = (id: string): string => labelOf(id.slice(2));
+  const endpointType = (id: string): string => typeOf(id.slice(2));
+
+  const fileName = (file: string): string => file.split("/").pop() ?? file;
+  /** Parser messages lead with the absolute path; the banner already
+   *  names the file, so shorten it to the file name. */
+  const errorMessage = (error: ViewError): string =>
+    error.source ? error.message.replaceAll(error.source, fileName(error.source)) : error.message;
+  const locText = (loc: SourceLocation): string =>
+    `${fileName(loc.file)}:${loc.start.line}:${loc.start.col}`;
 
   // Translate a SourceLocation into a deep link the OS knows. Vendor
   // schemes match aact's CLI link format so the IDE the user already
   // configured for `aact check` handles the click here too.
-  const sourceUrl = (
-    file: string,
-    line: number,
-    col: number,
-  ): string => {
+  const sourceUrl = (loc: SourceLocation): string => {
     const opener =
       (typeof window !== "undefined" &&
         (window as { __AACT_OPENER__?: string }).__AACT_OPENER__) ||
       "vscode";
-    const encodedFile = file
+    const encodedFile = loc.file
       .split("/")
       .map((segment) => encodeURIComponent(segment))
       .join("/");
-    return `${opener}://file/${encodedFile}:${line}:${col}`;
+    return `${opener}://file/${encodedFile}:${loc.start.line}:${loc.start.col}`;
   };
+
+  const sentence = (text: string): string =>
+    text ? text[0]!.toUpperCase() + text.slice(1) : text;
+  const issueText = (issue: ModelIssue): string =>
+    issue.message ? sentence(issue.message) : issue.kind;
 
   const propertyEntries = (
     properties: Readonly<Record<string, string>> | undefined,
   ): readonly (readonly [string, string])[] => Object.entries(properties ?? {});
 
-  const issueMessage = (issue: ModelIssue): string =>
-    issue.message ? `${issue.kind}: ${issue.message}` : issue.kind;
+  const edgeRelations = (edge: Edge): readonly RelationRef[] =>
+    (edge.data as EdgeData | undefined)?.relations ?? [];
+  const oppositeEdge = $derived<Edge | null>(
+    selectedEdge
+      ? (edges.find((e) => e.source === selectedEdge.target && e.target === selectedEdge.source) ?? null)
+      : null,
+  );
+  const isDerived = (edge: Edge): boolean =>
+    edgeRelations(edge).length > 1 || edge.source.startsWith("b:") || edge.target.startsWith("b:");
 
-  const minimapNodeColor = (node: Node): string => {
-    const diffAction = (node.data as { diffAction?: ChangeAction } | undefined)
-      ?.diffAction;
-    if (diffAction) return DIFF_COLOR[diffAction];
-    const kind = String((node.data as { kind?: string } | undefined)?.kind);
-    const external = Boolean(
-      (node.data as { external?: boolean } | undefined)?.external,
-    );
-    if (node.type === "person") return "#08427b";
-    if (external) return "#475569";
-    if (kind === "System") return "#1168bd";
-    if (kind === "Container") return "#438dd5";
-    if (kind === "Component") return "#85bbf0";
-    return "#64748b";
+  const CHANGE_ICON: Record<ChangeAction, IconName> = {
+    added: "plus",
+    removed: "minus",
+    modified: "tilde",
+    renamed: "tilde",
+    moved: "tilde",
   };
+  const CHANGE_TONE: Record<ChangeAction, string> = {
+    added: "add",
+    removed: "removed",
+    modified: "mod",
+    renamed: "mod",
+    moved: "mod",
+  };
+  const changeTitle = (c: DiffChange): string => {
+    switch (c.entity) {
+      case "element":
+      case "boundary":
+        return labelOf(c.name);
+      case "relation":
+        return `${labelOf(c.from)} → ${labelOf(c.to)}`;
+      case "workspace":
+        return "Workspace";
+    }
+  };
+  const changeSubtitle = (c: DiffChange): string => {
+    const what =
+      c.entity === "relation" ? "Relationship" : c.entity === "workspace" ? "Workspace" : sentence(c.entity === "boundary" ? "boundary" : "element");
+    if (c.action === "renamed" && "previousName" in c && c.previousName) {
+      return `Renamed from ${c.previousName}`;
+    }
+    if (c.action === "modified" && c.fields.length) {
+      return `${sentence([...new Set(c.fields.map((f) => fieldName(f.field)))].join(", "))} changed`;
+    }
+    return `${what} ${c.action}`;
+  };
+  /** `workspace.description` → "description", `elementNames` → "element names". */
+  const fieldName = (field: string): string =>
+    (field.split(".").pop() ?? field).replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+  const SEVERITIES: readonly ChangeSeverity[] = ["structural", "semantic", "cosmetic"];
+  const changesBySeverity = $derived(
+    SEVERITIES.map((severity) => ({
+      severity,
+      changes: (diffData?.changes ?? []).filter((c) => c.severity === severity),
+    })).filter((g) => g.changes.length),
+  );
+
+  const statusText = $derived.by(() => {
+    if (status === "lost") return "Reconnecting…";
+    if (status === "connecting") return "Connecting…";
+    if (status === "error") return activeErrorTitle;
+    if (waitingDir && !envelope) return "Waiting for a model";
+    return updatedAt ? `Updated ${updatedAt.toLocaleTimeString([], { hour12: false })}` : "";
+  });
+
+  const SHORTCUTS: readonly (readonly [string, string])[] = [
+    ["⌘K /", "Find element"],
+    ["1 2 3", "Drill, Expand, Flat"],
+    ["A", "Toggle the layer panel"],
+    ["F", "Fit view"],
+    ["+ −", "Zoom in, out"],
+    ["Backspace", "Up one level"],
+    ["H", "Focus: 1 hop, 2 hops, off"],
+    ["Esc", "Clear selection"],
+    ["?", "This list"],
+  ];
 </script>
 
-<svelte:window onkeydown={onGlobalKeyDown} />
+<svelte:window onkeydown={onGlobalKeyDown} bind:innerWidth={viewportWidth} />
 
 <svelte:head>
-  <title>aact view</title>
+  <title>{model?.workspace?.name ? `${model.workspace.name} — aact view` : "aact view"}</title>
 </svelte:head>
+
+{#snippet iconButton(icon: IconName, label: string, onclick: () => void, options: { active?: boolean; badge?: number; pressed?: boolean; expanded?: boolean } = {})}
+  <button
+    type="button"
+    class="icon-btn"
+    class:active={options.active}
+    title={label}
+    aria-label={label}
+    aria-pressed={options.pressed}
+    aria-expanded={options.expanded}
+    {onclick}
+  >
+    <Icon name={icon} />
+    {#if options.badge}<span class="count" class:tone-mod={diffMode}>{options.badge}</span>{/if}
+  </button>
+{/snippet}
+
+{#snippet relationList(rows: readonly RelationRow[])}
+  <ul class="rows">
+    {#each rows as row, i (i)}
+      <li>
+        <button type="button" class="row-btn" onclick={() => selectElement(row.other)}>
+          <span class="row-head"><span class="row-name">{labelOf(row.other)}</span><span class="row-type">[{typeOf(row.other)}]</span></span>
+          {#if row.description || row.technology}
+            <span class="row-sub">{row.description ?? ""}{row.technology ? ` [${row.technology}]` : ""}</span>
+          {/if}
+        </button>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
+{#snippet issueList(issues: readonly IssueItem[], showTarget = false)}
+  <ul class="rows">
+    {#each issues as issue, i (i)}
+      <li class="issue" class:warning={issue.severity === "warning"}>
+        <span class="issue-icon"><Icon name="err" /></span>
+        <span>
+          {#if showTarget && issue.target}
+            {@const t = issue.target}
+            <button type="button" class="link-btn row-name" onclick={() => (t.kind === "element" ? selectElement(t.name) : actions.selectBoundary(t.name))}>{t.kind === "element" ? labelOf(t.name) : (model?.boundaries[t.name]?.label ?? t.name)}</button>
+          {/if}
+          <span class="issue-text">{issue.text}</span>
+          <span class="row-sub mono">{issue.code}{#if issue.location}{" · "}{@render sourceLink(issue.location)}{/if}</span>
+          {#if issue.related?.length}
+            <ul class="related">
+              {#each issue.related as r, j (j)}
+                <li class="row-sub">{@render sourceLink(r.sourceLocation)}{#if r.message}{" "}{r.message}{/if}</li>
+              {/each}
+            </ul>
+          {/if}
+        </span>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
+{#snippet sourceLink(loc: SourceLocation | undefined)}
+  {#if loc}<a class="mono link" href={sourceUrl(loc)} title="Open in editor">{locText(loc)}</a>{/if}
+{/snippet}
+
+{#snippet inspectorHead(kicker: string, heading: string, extra?: Snippet)}
+  <div class="insp-head">
+    <div class="insp-titles">
+      <div class="kicker">{kicker}</div>
+      <h2>{heading}</h2>
+    </div>
+    <div class="insp-actions">
+      {@render extra?.()}
+      {@render iconButton("x", "Close (Esc)", () => (selected ? clearSelection() : setLayer(false)))}
+    </div>
+  </div>
+{/snippet}
 
 <div class="app">
   <header class="topbar">
     <div class="brand">
-      <span class="logo">aact</span>
-      <span class="subcmd">view</span>
-      {#if envelope?.data.model.workspace?.name}
-        <span class="workspace" title={envelope.data.model.workspace.description ?? ""}>
-          {envelope.data.model.workspace.name}
-        </span>
+      <span class="logo"><Icon name="logo" /></span>
+      <span class="product">aact</span>
+      {#if waitingDir && !envelope}
+        <span class="slash" aria-hidden="true">/</span>
+        <span class="workspace" title={waitingDir}>{shortDir(waitingDir)}</span>
+      {:else if model?.workspace?.name}
+        <span class="slash" aria-hidden="true">/</span>
+        <span class="workspace" title={model.workspace.description ?? ""}>{model.workspace.name}</span>
       {/if}
-      <span class="status">
-        <span class="status-dot dot-{status}" aria-hidden="true"></span>
-        <span class="status-label">
-          {#if status === "live"}live
-          {:else if status === "error"}reload failed
-          {:else if status === "lost"}reconnecting
-          {:else}connecting
-          {/if}
-        </span>
+      <span class="status status-{status}" role="status">
+        {#if status !== "live"}<span class="dot" aria-hidden="true"></span>{/if}
+        {statusText}
       </span>
-      {#if diffMode && envelope?.data.diff}
-        <span class="diff-chip" title={envelope.data.diff.data.summary.headline}>
-          diff {envelope.data.diff.data.summary.headline}
-        </span>
-      {/if}
     </div>
 
-    <div class="topbar-controls">
-      <div class="modes" role="tablist" aria-label="View mode">
+    {#if waiting}<span></span>{:else}
+    <div class="modes" role="radiogroup" aria-label="View mode">
+      {#each [["drill", "Drill", "1", "Open one boundary at a time"], ["expand", "Expand", "2", "Open boundaries in place"], ["flat", "Flat", "3", "Every level at once"]] as [key, text, hotkey, hint] (key)}
         <button
-          role="tab"
-          class:active={mode === "drill"}
-          aria-selected={mode === "drill"}
-          onclick={() => setMode("drill")}
-          title="Replace the canvas with the boundary you double-click"
-        >Drill</button>
-        <button
-          role="tab"
-          class:active={mode === "expand"}
-          aria-selected={mode === "expand"}
-          onclick={() => setMode("expand")}
-          title="Open boundaries inline — parents stay visible"
-        >Expand</button>
-        <button
-          role="tab"
-          class:active={mode === "flat"}
-          aria-selected={mode === "flat"}
-          onclick={() => setMode("flat")}
-          title="Render every level of the hierarchy at once"
-        >Flat</button>
-      </div>
-      <div class="modes edge-modes" role="tablist" aria-label="Edge style">
-        <button
-          role="tab"
-          class:active={edgeStyle === "bezier"}
-          aria-selected={edgeStyle === "bezier"}
-          onclick={() => setEdgeStyle("bezier")}
-          title="Smooth bezier curves"
-        >Curve</button>
-        <button
-          role="tab"
-          class:active={edgeStyle === "smoothstep"}
-          aria-selected={edgeStyle === "smoothstep"}
-          onclick={() => setEdgeStyle("smoothstep")}
-          title="Rounded 90° corners — Structurizr-style"
-        >Smooth</button>
-        <button
-          role="tab"
-          class:active={edgeStyle === "step"}
-          aria-selected={edgeStyle === "step"}
-          onclick={() => setEdgeStyle("step")}
-          title="Sharp 90° corners"
-        >Step</button>
-      </div>
-      <div class="modes edge-modes" role="tablist" aria-label="Edge filter">
-        <button
-          role="tab"
-          class:active={edgeFilter === "all"}
-          aria-selected={edgeFilter === "all"}
-          onclick={() => setEdgeFilter("all")}
-          title="Show every relation"
-        >All</button>
-        <button
-          role="tab"
-          class:active={edgeFilter === "cross-boundary"}
-          aria-selected={edgeFilter === "cross-boundary"}
-          onclick={() => setEdgeFilter("cross-boundary")}
-          title="Highlight relations that cross a Bounded Context; intra-boundary stays faint"
-        >Cross-BC</button>
-      </div>
-      <div class="modes analyze-toggle" role="tablist" aria-label="Analyze overlay">
-        <button
-          role="tab"
-          class:active={analyzeOn}
-          aria-selected={analyzeOn}
-          onclick={() => setAnalyze(!analyzeOn)}
-          title="Highlight cycles on the graph and show architecture metrics in the sidebar"
-        >Analyze</button>
-      </div>
+          type="button"
+          role="radio"
+          aria-checked={mode === key}
+          class:on={mode === key}
+          title="{hint} ({hotkey})"
+          onclick={() => setMode(key as ViewMode)}
+        >{text}</button>
+      {/each}
     </div>
+    {/if}
 
-    <div class="context">
-      {#if mode === "drill"}
-        <nav class="breadcrumb" aria-label="Drill path">
-          {#each breadcrumb as crumb, i (i)}
-            {#if i > 0}<span class="bsep" aria-hidden="true">/</span>{/if}
-            <button class="bcrumb" onclick={() => breadcrumbClick(i)}>
-              {crumb.kind === "landscape" ? "Landscape" : crumb.label}
-            </button>
-          {/each}
-        </nav>
-      {:else if mode === "expand"}
-        <div class="expand-controls">
-          <button class="ghost" onclick={expandAll}>Expand all</button>
-          <button class="ghost" onclick={collapseAll}>Collapse all</button>
-          <span class="hint">double-click a boundary to toggle</span>
-        </div>
-      {:else}
-        <span class="hint">full hierarchy — read-only overview</span>
+    <div class="tools">
+      {#if !waiting}
+      {@render iconButton("search", "Find element (⌘K)", () => (searchOpen = true), { active: searchOpen })}
+      {@render iconButton("layers", diffMode ? "Changes (A)" : "Issues (A)", () => setLayer(!layerOn), { active: layerOn, pressed: layerOn, badge: layerBadge })}
+      <div class="pop-anchor">
+        {@render iconButton("sliders", "View options", () => togglePopover("view"), { active: popover === "view", expanded: popover === "view" })}
+        {#if popover === "view"}
+          <div class="popover" role="dialog" aria-label="View options">
+            <div class="pop-group" role="radiogroup" aria-label="Relationship lines">
+              <div class="pop-title">Relationship lines</div>
+              {#each [["routed", "Routed"], ["curved", "Curved"]] as [key, text] (key)}
+                <label class="pop-row"><input type="radio" name="edge-style" checked={edgeStyle === key} onchange={() => setEdgeStyle(key as EdgeStyle)} />{text}</label>
+              {/each}
+            </div>
+            <div class="pop-group" role="group" aria-label="Show">
+              <div class="pop-title">Show</div>
+              <label class="pop-row"><input type="checkbox" checked={showDesc} onchange={(e) => setShow("desc", e.currentTarget.checked)} />Descriptions</label>
+              <label class="pop-row"><input type="checkbox" checked={showTech} onchange={(e) => setShow("tech", e.currentTarget.checked)} />Technology</label>
+              <label class="pop-row"><input type="checkbox" checked={legendOpen} onchange={toggleLegend} />Legend</label>
+            </div>
+            <div class="pop-group" role="radiogroup" aria-label="Relationships shown">
+              <div class="pop-title">Emphasis</div>
+              {#each [["all", "All relationships"], ["cross-boundary", "Cross-boundary only"]] as [key, text] (key)}
+                <label class="pop-row"><input type="radio" name="edge-filter" checked={edgeFilter === key} onchange={() => setEdgeFilter(key as EdgeFilter)} />{text}</label>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+      <div class="pop-anchor">
+        {@render iconButton("download", "Export", () => togglePopover("export"), { active: popover === "export", expanded: popover === "export" })}
+        {#if popover === "export"}
+          <div class="popover" role="menu" aria-label="Export">
+            <div class="pop-title">Export view</div>
+            <button type="button" class="pop-item" role="menuitem" onclick={() => exportImage("svg")}>SVG</button>
+            <button type="button" class="pop-item" role="menuitem" onclick={() => exportImage("png")}>PNG</button>
+          </div>
+        {/if}
+      </div>
       {/if}
+      {@render iconButton(THEME_ICON[themePref], `Theme: ${themePref} (click for ${NEXT_THEME[themePref]})`, cycleTheme)}
+      <div class="pop-anchor">
+        {@render iconButton("help", "Shortcuts (?)", () => togglePopover("help"), { active: popover === "help", expanded: popover === "help" })}
+        {#if popover === "help"}
+          <div class="popover" role="dialog" aria-label="Keyboard shortcuts">
+            <div class="pop-title">Keyboard</div>
+            <dl class="keys">
+              {#each SHORTCUTS as [keys, what] (keys)}
+                <dt>{#each keys.split(" ") as k (k)}<kbd>{k}</kbd>{/each}</dt>
+                <dd>{what}</dd>
+              {/each}
+            </dl>
+            <div class="pop-note">Double-click a boundary to open it.</div>
+          </div>
+        {/if}
+      </div>
     </div>
   </header>
 
-  <main>
-    <div class="graph">
+  {#if searchOpen && model}
+    <Search {model} onpick={pickSearchHit} onclose={() => (searchOpen = false)} />
+  {/if}
+
+  {#if waiting}
+    <div class="waiting">
+      <div class="waiting-card">
+        <h1>No aact config found in <span class="mono" title={waitingDir}>{shortDir(waitingDir)}</span></h1>
+        <p>Scaffold a config and a starter model, then this page loads it.</p>
+        <div class="cmd">
+          <span class="prompt" aria-hidden="true">$</span>
+          <code>npx aact init</code>
+          {@render iconButton(copied ? "check" : "copy", copied ? "Copied" : "Copy command", copyInit)}
+        </div>
+        <p class="note">Writes <span class="mono">aact.config.ts</span> and <span class="mono">architecture.puml</span>.</p>
+      </div>
+    </div>
+  {/if}
+  <main class:with-inspector={inspectorOpen} class:hidden={waiting}>
+    <div class="canvas" class:stale={Boolean(loadError)} class:far-out={farOut}>
       <SvelteFlowProvider>
         <SvelteFlow
           nodes={decoratedNodes}
           edges={decoratedEdges}
           {nodeTypes}
+          {edgeTypes}
           {onnodeclick}
+          {onedgeclick}
+          {onpaneclick}
           {onnodepointerenter}
           {onnodepointerleave}
-          fitView
-          fitViewOptions={{ padding: 0.18, duration: 400 }}
+          colorMode={theme}
           nodesDraggable={false}
           nodesConnectable={false}
-          elementsSelectable
+          elementsSelectable={false}
           panOnDrag
           zoomOnDoubleClick={false}
           minZoom={0.1}
           maxZoom={2}
-          defaultEdgeOptions={{ type: edgeStyle, animated: false }}
+          proOptions={{ hideAttribution: true }}
         >
-          <Background />
-          <Controls />
-          <MiniMap
-            pannable
-            zoomable
-            nodeColor={minimapNodeColor}
-            maskColor="rgba(15, 23, 42, 0.7)"
-            style="background: #0b1220;"
-          />
+          <ZoomBar {fitKey} padding={fitPadding} />
+          <CanvasBridge target={focusTarget} padding={fitPadding} onzoom={(z) => (zoom = z)} />
         </SvelteFlow>
       </SvelteFlowProvider>
 
-      <div class="kbd-floater" aria-label="Keyboard shortcuts">
-        <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><span class="kbd-label">modes</span>
-        <kbd>A</kbd><span class="kbd-label">analyze</span>
-        <kbd>Esc</kbd><span class="kbd-label">clear</span>
+      <div class="canvas-top">
+        {#if mode === "drill" && breadcrumb.length > 1}
+          <nav class="crumbs" aria-label="Breadcrumb">
+            {@render iconButton("back", "Up one level (Backspace)", upOneLevel)}
+            {#each breadcrumb as crumb, i (i)}
+              {#if i > 0}<Icon name="chevright" size={12} />{/if}
+              {#if i === breadcrumb.length - 1}
+                <span class="crumb current" aria-current="page">{crumb.kind === "landscape" ? "Landscape" : crumb.label}</span>
+              {:else}
+                <button type="button" class="crumb" onclick={() => breadcrumbClick(i)}>{crumb.kind === "landscape" ? "Landscape" : crumb.label}</button>
+              {/if}
+            {/each}
+          </nav>
+        {:else if mode === "expand"}
+          <div class="crumbs">
+            {@render iconButton("expand", "Expand all", expandAll)}
+            {@render iconButton("shrink", "Collapse all", collapseAll)}
+          </div>
+        {/if}
       </div>
 
-      <aside class="legend" aria-label="C4 element palette">
-        <span class="legend-row"><span class="swatch" style="background: #08427b;"></span>Person</span>
-        <span class="legend-row"><span class="swatch" style="background: #1168bd;"></span>System</span>
-        <span class="legend-row"><span class="swatch" style="background: #438dd5;"></span>Container</span>
-        <span class="legend-row"><span class="swatch" style="background: #85bbf0;"></span>Component</span>
-        <span class="legend-row"><span class="swatch" style="background: #475569;"></span>External</span>
-        {#if diffMode}
-          <span class="legend-rule"></span>
-          <span class="legend-row"><span class="swatch" style="background: #a1c181;"></span>Added</span>
-          <span class="legend-row"><span class="swatch" style="background: #dec184;"></span>Modified</span>
-          <span class="legend-row"><span class="swatch" style="background: #d07277;"></span>Removed</span>
-          <span class="legend-row"><span class="swatch" style="background: #7dd3fc;"></span>Renamed</span>
-          <span class="legend-row"><span class="swatch" style="background: #b6a4d7;"></span>Moved</span>
-        {/if}
-      </aside>
-
       {#if activeError}
-        <aside class="error-overlay" role="status" aria-live="polite">
-          <span class="error-kicker">{activeErrorTitle}</span>
-          <p>{activeError.message}</p>
-          <div class="error-meta">
-            {#if activeError.source}<span>{activeError.source}</span>{/if}
-            <span>{new Date(activeError.at).toLocaleTimeString()}</span>
-            {#if activeError.durationMs > 0}<span>{activeError.durationMs} ms</span>{/if}
+        {@const at = activeError.location}
+        <div class="banner" role="alert">
+          <span class="banner-icon"><Icon name="err" /></span>
+          <div class="banner-body">
+            <div class="banner-title">
+              {activeErrorTitle}
+              {#if at}
+                {@render sourceLink({ file: at.file, start: { line: at.line, col: at.column }, end: { line: at.line, col: at.column } })}
+              {:else if activeError.source}<span class="mono banner-file">{fileName(activeError.source)}</span>{/if}
+            </div>
+            <p class="banner-msg">{errorMessage(activeError)}</p>
+            <div class="banner-hint">{loadError ? "The diagram shows the last model that loaded. Fix the file and save; the view reloads on its own." : "The model loaded but could not be laid out."}</div>
           </div>
-        </aside>
+        </div>
       {/if}
+
+      <section class="viewcard" aria-label="View and legend">
+        <div class="vc-head">
+          <div class="vc-titles">
+            <h1>{title}</h1>
+            <div class="vc-counts">{counts}</div>
+          </div>
+          {@render iconButton(legendOpen ? "chevdown" : "chevup", legendOpen ? "Hide legend" : "Show legend", toggleLegend, { expanded: legendOpen })}
+        </div>
+        {#if legendOpen && legend.length}
+          <Legend rows={legend} />
+        {/if}
+      </section>
     </div>
 
-    <aside class="details">
-      {#if selectedElement}
-        <h2>{selectedElement.kind}{selectedElement.external ? " · external" : ""}</h2>
-        <h3 class="title">{selectedElement.label}</h3>
-        {#if selectedElement.technology}
-          <p class="tech">[{selectedElement.technology}]</p>
-        {/if}
-        {#if selectedElement.description}
-          <p class="desc">{selectedElement.description}</p>
-        {/if}
-        {#if selectedElement.tags.length}
-          <div class="field">
-            <span class="k">tags</span>
-            <span class="v">
-              {#each selectedElement.tags as t (t)}
-                <span class="tag">{t}</span>
-              {/each}
-            </span>
-          </div>
-        {/if}
-        {#if propertyEntries(selectedElement.properties).length}
-          <div class="field">
-            <span class="k">props</span>
-            <span class="v props">
-              {#each propertyEntries(selectedElement.properties) as [key, value] (key)}
-                <span class="prop"><span class="prop-key">{key}</span>{value}</span>
-              {/each}
-            </span>
-          </div>
-        {/if}
-        {#if selectedElement.sourceLocation}
-          <div class="field">
-            <span class="k">source</span>
-            <span class="v">
-              <a href={sourceUrl(selectedElement.sourceLocation.file, selectedElement.sourceLocation.start.line, selectedElement.sourceLocation.start.col)}>
-                {selectedElement.sourceLocation.file.split("/").pop()}:{selectedElement.sourceLocation.start.line}:{selectedElement.sourceLocation.start.col}
-              </a>
-            </span>
-          </div>
-        {/if}
-        {#if selectedIssues.length}
-          <h4>Issues</h4>
-          <ul class="issues">
-            {#each selectedIssues as issue, i (i)}
-              <li>{issueMessage(issue)}</li>
-            {/each}
-          </ul>
-        {/if}
-        {#if selectedElement.relations.length}
-          <h4>Outgoing relations</h4>
-          <ul class="relations">
-            {#each selectedElement.relations as rel, i (i)}
-              <li>
-                <span class="arrow">→</span>
-                <span class="to">{rel.to}</span>
-                {#if rel.description}<span class="rdesc">{rel.description}</span>{/if}
-                {#if rel.technology}<span class="rmeta">[{rel.technology}]</span>{/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-        {#if incomingRelations.length}
-          <h4>Incoming relations</h4>
-          <ul class="relations">
-            {#each incomingRelations as item, i (i)}
-              <li>
-                <span class="arrow">←</span>
-                <span class="to">{item.from}</span>
-                {#if item.relation.description}<span class="rdesc">{item.relation.description}</span>{/if}
-                {#if item.relation.technology}<span class="rmeta">[{item.relation.technology}]</span>{/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      {:else if selectedBoundary}
-        <h2>{selectedBoundary.kind} boundary</h2>
-        <h3 class="title">{selectedBoundary.label}</h3>
-        {#if selectedBoundary.description}
-          <p class="desc">{selectedBoundary.description}</p>
-        {/if}
-        <div class="field">
-          <span class="k">children</span>
-          <span class="v">{selectedBoundary.elementNames.length} elements · {selectedBoundary.boundaryNames.length} boundaries</span>
-        </div>
-        {#if selectedBoundary.tags.length}
-          <div class="field">
-            <span class="k">tags</span>
-            <span class="v">
-              {#each selectedBoundary.tags as t (t)}
-                <span class="tag">{t}</span>
-              {/each}
-            </span>
-          </div>
-        {/if}
-        {#if propertyEntries(selectedBoundary.properties).length}
-          <div class="field">
-            <span class="k">props</span>
-            <span class="v props">
-              {#each propertyEntries(selectedBoundary.properties) as [key, value] (key)}
-                <span class="prop"><span class="prop-key">{key}</span>{value}</span>
-              {/each}
-            </span>
-          </div>
-        {/if}
-        {#if selectedBoundary.sourceLocation}
-          <div class="field">
-            <span class="k">source</span>
-            <span class="v">
-              <a href={sourceUrl(selectedBoundary.sourceLocation.file, selectedBoundary.sourceLocation.start.line, selectedBoundary.sourceLocation.start.col)}>
-                {selectedBoundary.sourceLocation.file.split("/").pop()}:{selectedBoundary.sourceLocation.start.line}:{selectedBoundary.sourceLocation.start.col}
-              </a>
-            </span>
-          </div>
-        {/if}
-        {#if selectedIssues.length}
-          <h4>Issues</h4>
-          <ul class="issues">
-            {#each selectedIssues as issue, i (i)}
-              <li>{issueMessage(issue)}</li>
-            {/each}
-          </ul>
-        {/if}
-        <p class="hint">
-          {#if mode === "drill"}Double-click to enter this boundary.
-          {:else if mode === "expand"}Double-click to {expanded.has(selectedBoundary.name) ? "collapse" : "expand"} this boundary.
-          {:else}This boundary is part of the full hierarchy.
-          {/if}
-        </p>
-      {:else if diffData}
-        <h4>Diff</h4>
-        <p class="diff-headline">{diffData.summary.headline}</p>
-        <dl class="info-line">
-          <div><dt>structural</dt><dd>{diffData.summary.bySeverity.structural}</dd></div>
-          <div><dt>semantic</dt><dd>{diffData.summary.bySeverity.semantic}</dd></div>
-          <div><dt>cosmetic</dt><dd>{diffData.summary.bySeverity.cosmetic}</dd></div>
-          <div><dt>total</dt><dd>{diffData.changes.length}</dd></div>
-        </dl>
-        {#if diffGroups.length}
-          <h4>Groups</h4>
-          <ul class="change-list">
-            {#each diffGroups as group (group.id)}
-              <li class="change-row" style="border-left-color: #38bdf8;">
-                <span class="change-title">{group.title}</span>
-                <span class="change-subtitle">{groupSubtitle(group)} · {Math.round(group.confidence * 100)}% confidence</span>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-        {#if topDiffChanges.length}
-          <h4>Changes</h4>
-          <ul class="change-list">
-            {#each topDiffChanges as change (change.address)}
-              <li class="change-row" style={`border-left-color: ${DIFF_COLOR[change.action]};`}>
-                <span class="change-title"><span class="change-glyph" style={`color: ${DIFF_COLOR[change.action]};`}>{diffGlyph(change.action)}</span> {changeTitle(change)}</span>
-                <span class="change-subtitle">{change.entity} · {changeSubtitle(change)}</span>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      {:else if analyzeOn && envelope}
-        {@const a = envelope.data.analysis}
-        <h4>Metrics</h4>
-        <dl class="info-line">
-          <div><dt>elements</dt><dd>{a.elementsCount}</dd></div>
-          <div><dt>databases</dt><dd>{a.databases.count}</dd></div>
-          <div><dt>relations</dt><dd>{a.relationsByStyle.sync + a.relationsByStyle.async + a.relationsByStyle.unspecified}</dd></div>
-          {#if a.cycles.count > 0}
-            <div class="warn"><dt>cycles</dt><dd>{a.cycles.count}</dd></div>
-          {/if}
-        </dl>
-        {#if Object.keys(a.elementsByKind).length}
-          <h4>By kind</h4>
-          <ul class="metrics">
-            {#each Object.entries(a.elementsByKind).sort((x, y) => x[0].localeCompare(y[0])) as [kind, count] (kind)}
-              <li><span class="k">{kind}</span><span class="v">{count}</span></li>
-            {/each}
-          </ul>
-        {/if}
-        <h4>Relations by style</h4>
-        <ul class="metrics">
-          <li><span class="k">sync</span><span class="v">{a.relationsByStyle.sync}</span></li>
-          <li><span class="k">async</span><span class="v">{a.relationsByStyle.async}</span></li>
-          <li><span class="k">unspecified</span><span class="v">{a.relationsByStyle.unspecified}</span></li>
-        </ul>
-        {#if a.cycles.count > 0 && a.cycles.smallest}
-          <h4 class="warn-h">Cycles</h4>
-          <p class="cycle-list">
-            <span class="cycle-trail">{a.cycles.smallest.join(" → ")}</span>
-          </p>
-        {/if}
-        {#if a.fanOut.length}
-          <h4>Top fan-out</h4>
-          <ul class="metrics">
-            {#each a.fanOut as it (it.name)}
-              <li><span class="k">{it.name}</span><span class="v">{it.count}</span></li>
-            {/each}
-          </ul>
-        {/if}
-        {#if a.fanIn.length}
-          <h4>Top fan-in</h4>
-          <ul class="metrics">
-            {#each a.fanIn as it (it.name)}
-              <li><span class="k">{it.name}</span><span class="v">{it.count}</span></li>
-            {/each}
-          </ul>
-        {/if}
-      {:else if envelope?.data.model.workspace}
-        <h4>Workspace</h4>
-        <h3 class="title">{envelope.data.model.workspace.name ?? "(unnamed)"}</h3>
-        {#if envelope.data.model.workspace.description}
-          <p class="desc">{envelope.data.model.workspace.description}</p>
-        {/if}
-        {#if summary}
-          <dl class="info-line">
-            <div><dt>elements</dt><dd>{summary.elements}</dd></div>
-            <div><dt>boundaries</dt><dd>{summary.boundaries}</dd></div>
-            <div><dt>relations</dt><dd>{summary.relations}</dd></div>
-            {#if summary.issues > 0}
-              <div class="warn"><dt>issues</dt><dd>{summary.issues}</dd></div>
+    {#if inspectorOpen}
+      <aside class="inspector" aria-label="Inspector">
+        {#if selectedElement}
+          {@const el = selectedElement}
+          {@const parent = parentOf.get(el.name)}
+          {@const issues = issuesFor("element", el.name)}
+          {#snippet elementActions()}
+            {@render iconButton("focus", focus ? "Show everything" : "Focus on neighbours", () => setFocus(focus ? 0 : lastFocus), { active: focus > 0, pressed: focus > 0 })}
+            {#if el.sourceLocation}
+              <a class="icon-btn" href={sourceUrl(el.sourceLocation)} title="Open in editor" aria-label="Open in editor"><Icon name="ext" /></a>
             {/if}
+          {/snippet}
+          {@render inspectorHead(elementTypeLine(el), el.label, elementActions)}
+          {#if el.description}<p class="desc">{el.description}</p>{/if}
+          <dl class="fields">
+            {#if parent}
+              <dt>Boundary</dt>
+              <dd><button type="button" class="link-btn" onclick={() => actions.selectBoundary(parent.name)}>{parent.label}</button></dd>
+            {/if}
+            {#if el.sourceLocation}
+              <dt>Source</dt>
+              <dd>{@render sourceLink(el.sourceLocation)}</dd>
+            {/if}
+            {#if el.tags.length}
+              <dt>Tags</dt>
+              <dd>{el.tags.join(", ")}</dd>
+            {/if}
+            {#each propertyEntries(el.properties) as [key, value] (key)}
+              <dt class="mono">{key}</dt>
+              <dd>{value}</dd>
+            {/each}
+          </dl>
+          {#if hood.one.length}
+            <div class="h3-row">
+              <h3>Neighbourhood</h3>
+              <div class="seg" role="radiogroup" aria-label="Neighbourhood depth">
+                {#each [[1, "hop1", "Highlight 1 hop (H)"], [2, "hop2", "Highlight 2 hops (H)"]] as const as [depth, icon, label] (depth)}
+                  <button type="button" role="radio" aria-checked={focus === depth} title={label} aria-label={label} onclick={() => setFocus(focus === depth ? 0 : depth)}><Icon name={icon} /></button>
+                {/each}
+              </div>
+            </div>
+            <div class="hop-label">1 hop · {hood.one.length}</div>
+            <p class="hop-names">{hood.one.join(", ")}</p>
+            {#if hood.two.length}
+              <div class="hop-label">2 hops · {hood.two.length}</div>
+              <p class="hop-names quiet">{hood.two.join(", ")}</p>
+            {/if}
+          {/if}
+          {#if outgoing.length}
+            <h3>Outgoing <span class="n">{outgoing.length}</span></h3>
+            {@render relationList(outgoing)}
+          {/if}
+          {#if incoming.length}
+            <h3>Incoming <span class="n">{incoming.length}</span></h3>
+            {@render relationList(incoming)}
+          {/if}
+          {#if issues.length}
+            <h3>Issues <span class="n">{issues.length}</span></h3>
+            {@render issueList(issues)}
+          {/if}
+        {:else if selectedBoundary}
+          {@const b = selectedBoundary}
+          {@const issues = issuesFor("boundary", b.name)}
+          {#snippet boundaryActions()}
+            {#if mode === "drill" && nodes.some((n) => n.id === `b:${b.name}`)}
+              {@render iconButton("enter", "Open (double-click)", () => actions.enterBoundary(b.name, b.label))}
+            {:else if mode === "expand"}
+              {@render iconButton(expanded.has(b.name) ? "shrink" : "expand", expanded.has(b.name) ? "Collapse" : "Expand", () => actions.toggleBoundary(b.name, b.label))}
+            {/if}
+            {#if b.sourceLocation}
+              <a class="icon-btn" href={sourceUrl(b.sourceLocation)} title="Open in editor" aria-label="Open in editor"><Icon name="ext" /></a>
+            {/if}
+          {/snippet}
+          {@render inspectorHead(`${boundaryTypeLine(b.kind)} boundary`, b.label, boundaryActions)}
+          {#if b.description}<p class="desc">{b.description}</p>{/if}
+          <dl class="fields">
+            <dt>Contains</dt>
+            <dd>{childCountLabel(b.kind, b.elementNames.length + b.boundaryNames.length)}</dd>
+            {#if b.sourceLocation}
+              <dt>Source</dt>
+              <dd>{@render sourceLink(b.sourceLocation)}</dd>
+            {/if}
+            {#if b.tags.length}
+              <dt>Tags</dt>
+              <dd>{b.tags.join(", ")}</dd>
+            {/if}
+            {#each propertyEntries(b.properties) as [key, value] (key)}
+              <dt class="mono">{key}</dt>
+              <dd>{value}</dd>
+            {/each}
+          </dl>
+          {#if b.elementNames.length}
+            <h3>Elements <span class="n">{b.elementNames.length}</span></h3>
+            {@render relationList(b.elementNames.map((n) => ({ other: n })))}
+          {/if}
+          {#if issues.length}
+            <h3>Issues <span class="n">{issues.length}</span></h3>
+            {@render issueList(issues)}
+          {/if}
+        {:else if selectedEdge}
+          {@const e = selectedEdge}
+          {@const rels = edgeRelations(e)}
+          {@render inspectorHead(isDerived(e) ? "Relationship, derived" : "Relationship", `${endpointLabel(e.source)} → ${endpointLabel(e.target)}`)}
+          <dl class="fields">
+            <dt>From</dt>
+            <dd>{endpointLabel(e.source)} <span class="row-type">[{endpointType(e.source)}]</span></dd>
+            <dt>To</dt>
+            <dd>{endpointLabel(e.target)} <span class="row-type">[{endpointType(e.target)}]</span></dd>
+          </dl>
+          <h3>{isDerived(e) ? "Underlying relationships" : "Relationship"} <span class="n">{rels.length}</span></h3>
+          <ul class="rows">
+            {#each rels as r, i (i)}
+              <li class="rel">
+                <span class="row-head"><span class="row-name">{labelOf(r.from)} → {labelOf(r.to)}</span></span>
+                <span class="row-sub rel-sub">
+                  <span>{r.description ?? ""}{r.technology ? ` [${r.technology}]` : ""}</span>
+                  {@render sourceLink(r.sourceLocation)}
+                </span>
+              </li>
+            {/each}
+          </ul>
+          {#if oppositeEdge}
+            <h3>Opposite direction <span class="n">{edgeRelations(oppositeEdge).length}</span></h3>
+            <ul class="rows">
+              {#each edgeRelations(oppositeEdge) as r, i (i)}
+                <li class="rel">
+                  <span class="row-head"><span class="row-name">{labelOf(r.from)} → {labelOf(r.to)}</span></span>
+                  <span class="row-sub rel-sub">
+                    <span>{r.description ?? ""}{r.technology ? ` [${r.technology}]` : ""}</span>
+                    {@render sourceLink(r.sourceLocation)}
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        {:else if diffData}
+          {@render inspectorHead("Layer", "Changes")}
+          <p class="summary">{diffData.summary.headline}</p>
+          {#each changesBySeverity as group (group.severity)}
+            <h3>{sentence(group.severity)} <span class="n">{group.changes.length}</span></h3>
+            <ul class="rows">
+              {#each group.changes as c (c.address)}
+                <li class="change">
+                  <span class="change-icon tone-{CHANGE_TONE[c.action]}"><Icon name={CHANGE_ICON[c.action]} /></span>
+                  <span>
+                    {#if c.entity === "element"}
+                      <button type="button" class="link-btn row-name" onclick={() => selectElement(c.name)}>{changeTitle(c)}</button>
+                    {:else}
+                      <span class="row-name">{changeTitle(c)}</span>
+                    {/if}
+                    <span class="row-sub">{changeSubtitle(c)}</span>
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {/each}
+        {:else if analysis}
+          {@const warnings = allIssues.filter((i) => i.severity === "warning")}
+          {@render inspectorHead("Layer", "Issues")}
+          <p class="summary">
+            {plural(errorCount, "error", "errors")}{#if rulesRun}{" "}from {violatedRules} of {plural(rulesRun, "rule", "rules")}{/if}, {plural(warningCount, "warning", "warnings")}.
+            {analysis.cycles.count ? `${plural(analysis.cycles.count, "dependency cycle", "dependency cycles")}.` : "No cycles."}
+          </p>
+          {#if rulesRun === 0}
+            <p class="hint">No rules are enabled. Turn rules on in <span class="mono">aact.config.ts</span>; <span class="mono">aact rule list</span> shows them.</p>
+          {/if}
+          {#each issueGroups as [ruleId, items] (ruleId)}
+            <h3><span class="mono">{ruleId}</span> <span class="n">{items.length}</span></h3>
+            {@render issueList(items, true)}
+          {/each}
+          {#if cyclePath.length}
+            <div class="h3-row">
+              <h3>Dependency cycle <span class="n">{cyclePath.length}</span></h3>
+              {@render iconButton("focus", cycleFocus ? "Show everything" : "Show only the cycle", () => (cycleFocus = !cycleFocus), { active: cycleFocus, pressed: cycleFocus })}
+            </div>
+            <p class="cycle-chain">{[...cyclePath.map((h) => labelOf(h.from)), labelOf(cyclePath[0]!.from)].join(" → ")}</p>
+            <ul class="rows">
+              {#each cyclePath as hop, i (i)}
+                <li class="issue">
+                  <span class="issue-icon"><Icon name="cycle" /></span>
+                  <span>
+                    <span class="row-name">
+                      <button type="button" class="link-btn" onclick={() => selectElement(hop.from)}>{labelOf(hop.from)}</button>
+                      →
+                      <button type="button" class="link-btn" onclick={() => selectElement(hop.to)}>{labelOf(hop.to)}</button>
+                    </span>
+                    {#if hop.rel?.description || hop.rel?.technology}
+                      <span class="issue-text">{hop.rel.description ?? ""}{hop.rel.technology ? ` [${hop.rel.technology}]` : ""}</span>
+                    {/if}
+                    {#if hop.rel?.sourceLocation}<span class="row-sub">{@render sourceLink(hop.rel.sourceLocation)}</span>{/if}
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#if warnings.length}
+            <h3>Model warnings <span class="n">{warnings.length}</span></h3>
+            {@render issueList(warnings, true)}
+          {/if}
+          {#if analysis.fanIn.length}
+            <h3>Most depended on</h3>
+            <dl class="metrics">
+              {#each analysis.fanIn as it (it.name)}<dt>{labelOf(it.name)}</dt><dd>{it.count}</dd>{/each}
+            </dl>
+          {/if}
+          {#if analysis.fanOut.length}
+            <h3>Most dependencies</h3>
+            <dl class="metrics">
+              {#each analysis.fanOut as it (it.name)}<dt>{labelOf(it.name)}</dt><dd>{it.count}</dd>{/each}
+            </dl>
+          {/if}
+          <h3>Relationship style</h3>
+          <dl class="metrics">
+            <dt>Synchronous</dt><dd>{analysis.relationsByStyle.sync}</dd>
+            <dt>Asynchronous</dt><dd>{analysis.relationsByStyle.async}</dd>
+            <dt>Not specified</dt><dd>{analysis.relationsByStyle.unspecified}</dd>
           </dl>
         {/if}
-        {#if envelope.data.issues.length}
-          <h4>Loader issues</h4>
-          <ul class="issues">
-            {#each envelope.data.issues as issue, i (i)}
-              <li>{issueMessage(issue)}</li>
-            {/each}
-          </ul>
-        {/if}
-      {:else}
-        <p class="hint">Loading model…</p>
-      {/if}
-    </aside>
+      </aside>
+    {/if}
   </main>
+
+  <!-- Arrowheads per edge tone; markers don't inherit stroke. -->
+  <svg class="defs" aria-hidden="true" width="0" height="0">
+    <defs>
+      {#each ["faint", "normal", "strong", "accent", "err", "add", "mod", "removed"] as tone (tone)}
+        <marker id="aact-arrow-{tone}" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="8" refX="9" refY="4" orient="auto">
+          <path d="M0 0 L9 4 L0 8 Z" class="arrow arrow-{tone}" />
+        </marker>
+      {/each}
+    </defs>
+  </svg>
 </div>
 
 <style>
-  :global(html, body) {
-    margin: 0;
-    height: 100%;
-    background: #0b1220;
-    color: #e2e8f0;
-    font-family:
-      -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-  }
-  :global(body) {
-    overflow: hidden;
-  }
   .app {
     display: grid;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: 48px 1fr;
     height: 100vh;
   }
+
+  /* ------------------------------------------------ top bar */
   .topbar {
     display: grid;
     grid-template-columns: 1fr auto 1fr;
     align-items: center;
     gap: 16px;
-    padding: 8px 14px;
-    background: #0d1424;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.10);
+    padding: 0 12px 0 16px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    min-width: 0;
   }
-  /* Zed-style title bar left cluster: no middot separators, slot
-     siblings sit on a small gap. Project name reads as the main
-     identity (regular weight, default text); subcommand and status
-     are muted breadcrumb-like. Status indicator is a 6×6 rounded dot
-     followed by a muted label — matches Zed's `Indicator::dot()` +
-     `LabelSize::Small Color::Muted` pattern. */
   .brand {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     min-width: 0;
   }
   .logo {
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: -0.005em;
-    color: #f8fafc;
+    color: var(--text);
   }
-  .subcmd {
-    font-size: 12px;
-    color: #64748b;
-    font-weight: 400;
+  .product {
+    font-weight: 600;
+  }
+  .slash {
+    color: var(--strong);
   }
   .workspace {
-    font-size: 12px;
-    color: #e2e8f0;
-    font-weight: 400;
+    font-weight: 500;
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 340px;
   }
   .status {
+    margin-left: 8px;
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
-  .status-dot {
-    display: inline-block;
+  .status .dot {
     width: 6px;
     height: 6px;
-    border-radius: 999px;
-    flex-shrink: 0;
+    border-radius: 50%;
+    background: currentColor;
   }
-  .dot-live {
-    background: #34d399;
+  .status-lost,
+  .status-connecting {
+    color: var(--warn);
   }
-  .dot-lost {
-    background: #f87171;
-  }
-  .dot-error {
-    background: #fbbf24;
-  }
-  .dot-connecting {
-    background: #64748b;
-  }
-  .status-label {
-    font-size: 12px;
-    color: #94a3b8;
-    font-weight: 400;
-  }
-  .diff-chip {
-    display: inline-block;
-    max-width: 360px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 12px;
-    font-weight: 400;
-    color: #fbbf24;
-  }
-  .topbar-controls {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  .status-error {
+    color: var(--err);
   }
   .modes {
-    display: inline-flex;
-    background: transparent;
-    border: 1px solid rgba(148, 163, 184, 0.14);
-    border-radius: 5px;
-    padding: 0;
-    overflow: hidden;
-  }
-  .modes button + button {
-    border-left: 1px solid rgba(148, 163, 184, 0.10);
-  }
-  .edge-modes button {
-    padding: 5px 10px;
-    font-size: 11px;
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    height: var(--ctrl-h);
+    box-sizing: border-box;
+    background: var(--hover);
+    border-radius: 6px;
   }
   .modes button {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: #94a3b8;
-    padding: 5px 12px;
-    font-size: 11.5px;
-    font-weight: 500;
-    border-radius: 0;
+    all: unset;
+    box-sizing: border-box;
+    height: 24px;
+    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: var(--r-ctrl);
+    color: var(--text2);
     cursor: pointer;
-    letter-spacing: 0.01em;
-    transition: background 80ms ease, color 80ms ease;
   }
   .modes button:hover {
-    background: rgba(255, 255, 255, 0.03);
-    color: #e2e8f0;
+    color: var(--text);
   }
-  .modes button.active {
-    background: rgba(56, 189, 248, 0.12);
-    color: #7dd3fc;
+  .modes button.on {
+    background: var(--panel);
+    color: var(--text);
+    font-weight: 500;
+    box-shadow: 0 0 0 1px var(--line);
   }
-  .context {
+  .modes button:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  .tools {
     justify-self: end;
     display: flex;
     align-items: center;
-    gap: 10px;
-    font-size: 12px;
-    min-width: 0;
-  }
-  /* Single-line keyboard cheat-sheet — pinned to the bottom-left,
-     directly right of the Legend so the two help surfaces read as
-     one row. Chip-only, no panel chrome. */
-  .kbd-floater {
-    position: absolute;
-    bottom: 14px;
-    left: 130px;
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    z-index: 4;
-    pointer-events: none;
-  }
-  .kbd-floater kbd {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 18px;
-    padding: 2px 5px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10.5px;
-    line-height: 1.2;
-    color: #cbd5e1;
-    background: rgba(148, 163, 184, 0.08);
-    border: 1px solid rgba(148, 163, 184, 0.18);
-    border-radius: 3px;
-  }
-  .kbd-floater .kbd-label {
-    font-size: 11px;
-    color: #64748b;
-    letter-spacing: 0.01em;
-    margin: 0 8px 0 2px;
-  }
-  .kbd-floater .kbd-label:last-child {
-    margin-right: 0;
-  }
-  .breadcrumb {
-    display: flex;
-    align-items: center;
     gap: 4px;
-    flex-wrap: wrap;
-  }
-  .bcrumb {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: #7dd3fc;
-    cursor: pointer;
-    font-size: 11.5px;
-    padding: 2px 5px;
-    border-radius: 3px;
-    letter-spacing: 0.01em;
-  }
-  .bcrumb:hover {
-    background: rgba(56, 189, 248, 0.08);
-  }
-  .bsep {
-    color: #334155;
-  }
-  .expand-controls {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .ghost {
-    appearance: none;
-    border: 1px solid rgba(148, 163, 184, 0.14);
-    background: transparent;
-    color: #cbd5e1;
-    padding: 4px 10px;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 500;
-    cursor: pointer;
-    letter-spacing: 0.01em;
-    transition: background 80ms ease, color 80ms ease;
-  }
-  .ghost:hover {
-    background: rgba(255, 255, 255, 0.04);
-    color: #f8fafc;
-  }
-  .hint {
-    color: #64748b;
-    font-size: 10.5px;
-    letter-spacing: 0.01em;
   }
 
-  main {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 360px;
-    background: #0b1220;
-    overflow: hidden;
-  }
-  .graph {
-    background: #0b1220;
-    overflow: hidden;
+  /* ------------------------------------------------ shared controls */
+  .icon-btn {
+    all: unset;
     position: relative;
+    box-sizing: border-box;
+    width: var(--ctrl-h);
+    height: var(--ctrl-h);
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    border-radius: var(--r-ctrl);
+    color: var(--text2);
+    cursor: pointer;
   }
-  .details {
-    overflow: auto;
+  .icon-btn:hover {
+    background: var(--hover);
+    color: var(--text);
   }
-
-  .legend {
+  .icon-btn.active {
+    background: var(--active);
+    color: var(--text);
+  }
+  .icon-btn:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  .count {
     position: absolute;
-    bottom: 14px;
-    left: 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding: 8px 10px;
-    background: #0d1424;
-    border: 1px solid rgba(148, 163, 184, 0.14);
-    border-radius: 4px;
-    font-size: 11px;
-    color: #cbd5e1;
-    z-index: 4;
-    letter-spacing: 0.01em;
-  }
-  .legend-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .swatch {
-    width: 10px;
-    height: 10px;
-    border-radius: 2px;
-  }
-  .legend-rule {
-    display: block;
-    height: 1px;
-    margin: 4px 0;
-    background: rgba(148, 163, 184, 0.10);
-  }
-  .error-overlay {
-    position: absolute;
-    top: 18px;
-    left: 18px;
-    z-index: 5;
-    max-width: min(520px, calc(100% - 36px));
-    padding: 14px 16px;
+    right: -2px;
+    top: -2px;
+    min-width: 16px;
+    height: 16px;
+    box-sizing: border-box;
+    padding: 0 4px;
     border-radius: 8px;
-    border: 1px solid #b45309;
-    background: rgba(69, 26, 3, 0.92);
-    box-shadow: 0 18px 50px -28px rgba(0, 0, 0, 0.8);
-    backdrop-filter: blur(6px);
-  }
-  .error-kicker {
-    display: block;
-    margin-bottom: 6px;
-    font-size: 10px;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: #fbbf24;
-  }
-  .error-overlay p {
-    margin: 0;
-    color: #fff7ed;
-    font-size: 13px;
-    line-height: 1.4;
-    overflow-wrap: anywhere;
-  }
-  .error-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 8px;
-    font-size: 10px;
-    color: #fed7aa;
-  }
-
-  .details {
-    padding: 16px 18px 20px;
-    overflow: auto;
-    background: #0d1424;
-    border-left: 1px solid rgba(148, 163, 184, 0.10);
-  }
-  .details h2 {
-    margin: 0 0 6px;
-    font-size: 10.5px;
-    font-weight: 500;
-    letter-spacing: 0.10em;
-    text-transform: uppercase;
-    color: #64748b;
-  }
-  .details h3 {
-    margin: 2px 0 12px;
-    font-size: 15px;
+    background: var(--err);
+    color: var(--on-status);
+    font-size: 11px;
+    line-height: 16px;
     font-weight: 600;
-    line-height: 1.25;
-    color: #f8fafc;
-    letter-spacing: -0.005em;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
   }
-  .details h4 {
-    margin: 16px 0 6px;
-    font-size: 10.5px;
-    font-weight: 500;
-    letter-spacing: 0.10em;
-    text-transform: uppercase;
-    color: #64748b;
+  .count.tone-mod {
+    background: var(--mod);
   }
-  .tech {
-    margin: 0 0 10px;
+  .mono {
+    font-family: var(--mono);
     font-size: 12px;
-    font-style: italic;
-    color: #94a3b8;
+    line-height: 16px;
   }
-  .desc {
-    margin: 0 0 14px;
-    font-size: 13px;
-    line-height: 1.45;
-    color: #cbd5e1;
-  }
-  .field {
-    display: flex;
-    gap: 8px;
-    margin-bottom: 6px;
-    font-size: 12px;
-    color: #cbd5e1;
-  }
-  .field .k {
-    color: #64748b;
-    min-width: 70px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    font-size: 10px;
-    padding-top: 2px;
-  }
-  .field a {
-    color: #38bdf8;
+  .link,
+  .link-btn {
+    color: var(--accent);
     text-decoration: none;
   }
-  .field a:hover {
+  .link:hover,
+  .link-btn:hover {
     text-decoration: underline;
   }
-  .tag {
-    display: inline-block;
-    font-size: 10px;
-    padding: 1px 6px;
-    border-radius: 3px;
-    background: rgba(148, 163, 184, 0.10);
-    color: #cbd5e1;
-    margin-right: 4px;
-    letter-spacing: 0.01em;
-  }
-  .props {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-  .prop {
-    display: inline-flex;
-    gap: 5px;
-    max-width: 100%;
-    padding: 2px 6px;
-    border-radius: 3px;
-    background: transparent;
-    color: #cbd5e1;
-    border: 1px solid rgba(148, 163, 184, 0.14);
-    font-size: 10px;
-    overflow-wrap: anywhere;
-  }
-  .prop-key {
-    color: #7dd3fc;
-    font-weight: 600;
-  }
-  .relations {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    font-size: 12px;
-  }
-  .relations li {
-    display: flex;
-    gap: 6px;
-    align-items: baseline;
-    padding: 4px 0;
-    color: #cbd5e1;
-  }
-  .arrow {
-    color: #38bdf8;
-  }
-  .to {
-    font-weight: 700;
-    color: #e2e8f0;
-  }
-  .rdesc {
-    color: #94a3b8;
-  }
-  .rmeta {
-    font-size: 10px;
-    color: #64748b;
-    font-style: italic;
-  }
-  .issues {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    font-size: 12px;
-  }
-  .issues li {
-    margin: 6px 0;
-    padding: 7px 9px;
-    border-radius: 4px;
-    border-left: 2px solid #dec184;
-    background: rgba(222, 193, 132, 0.06);
-    color: #e2c896;
-    line-height: 1.35;
-    overflow-wrap: anywhere;
-  }
-  .change-list {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    display: grid;
-    gap: 8px;
-  }
-  .change-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
-    align-items: start;
-    padding: 6px 0 6px 10px;
-    border-left: 2px solid var(--diff-tint, rgba(148, 163, 184, 0.40));
-    background: transparent;
-  }
-  .change-row:hover {
-    background: rgba(255, 255, 255, 0.02);
-  }
-  .change-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: #e2e8f0;
-    font-size: 12px;
-    font-weight: 500;
-  }
-  .change-glyph {
-    display: inline-block;
-    width: 12px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-weight: 700;
-    font-size: 11px;
-    text-align: center;
-  }
-  .change-subtitle {
-    overflow-wrap: anywhere;
-    color: #64748b;
-    font-size: 11px;
-    line-height: 1.35;
-    font-variant-numeric: tabular-nums;
-  }
-  .info-line {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 14px 18px;
-    margin: 8px 0 4px;
-    padding: 0;
-    font-size: 11px;
-    color: #64748b;
-    font-variant-numeric: tabular-nums;
-  }
-  .info-line > div {
-    display: flex;
-    align-items: baseline;
-    gap: 5px;
-  }
-  .info-line dt {
-    color: #64748b;
-    letter-spacing: 0.01em;
-  }
-  .info-line dd {
-    margin: 0;
-    color: #e2e8f0;
-    font-weight: 500;
-    font-size: 13px;
-  }
-  .info-line .warn dd {
-    color: #dec184;
-  }
-  .info-line .warn dt {
-    color: #dec184;
-  }
-  :global(.svelte-flow) {
-    background: #0b1220;
-    /* xyflow exposes edge styling via CSS variables. Setting them
-       here overrides the defaults baked into
-       @xyflow/svelte/dist/style.css regardless of which template
-       (default / smoothstep / straight) renders the edge.
-       Edge labels are HTML <div>s, not SVG <text>, so they need
-       HTML CSS background / color — labelBgStyle prop is ignored
-       in @xyflow/svelte 1.x. */
-    --xy-edge-stroke-default: #94a3b8;
-    --xy-edge-stroke-selected-default: #38bdf8;
-    --xy-edge-stroke-width-default: 1.8;
-    --xy-connectionline-stroke-default: #38bdf8;
-    --xy-edge-label-color-default: #f8fafc;
-    --xy-edge-label-background-color-default: #1e293b;
-  }
-  :global(.svelte-flow__edge-label) {
-    background: #1e293b;
-    color: #f8fafc;
-    padding: 3px 8px;
-    border-radius: 6px;
-    border: 1px solid #475569;
-    font-size: 11px;
-    font-weight: 700;
-    box-shadow: 0 4px 12px -8px rgba(0, 0, 0, 0.6);
-    white-space: nowrap;
-    max-width: 240px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  :global(.svelte-flow__background) {
-    background-color: #0b1220;
-  }
-  :global(.svelte-flow__edge-path) {
-    stroke: #94a3b8;
-    stroke-width: 1.8;
-  }
-  :global(.svelte-flow__edge.selected .svelte-flow__edge-path) {
-    stroke: #38bdf8;
-    stroke-width: 2.4;
-  }
-  :global(.svelte-flow__edge-text) {
-    fill: #f8fafc;
-    font-size: 11px;
-    font-weight: 700;
-  }
-  :global(.svelte-flow__edge-textbg) {
-    fill: #1e293b;
-    stroke: #475569;
-    stroke-width: 1;
-  }
-  :global(.svelte-flow__arrowhead polyline),
-  :global(.svelte-flow__arrowhead path) {
-    fill: #cbd5e1;
-    stroke: #cbd5e1;
-  }
-  /* Hide connection handles. xyflow still needs the <Handle>
-     components to compute edge endpoints, but the default `o` dot
-     visually competes with the arrowhead at the node border. We
-     keep size > 0 so the layout math is intact, just invisible. */
-  :global(.svelte-flow__handle) {
-    width: 6px;
-    height: 6px;
-    background: transparent;
-    border: 0;
-    min-width: 0;
-    min-height: 0;
-    opacity: 0;
-    pointer-events: none;
-  }
-  /* Move xyflow's Controls to top-left of the canvas — bottom-left
-     is owned by the Legend, and stacking the two created a "controls
-     are hidden" trap. Top-left keeps zoom/fit/lock buttons one Cmd-tab
-     away from the diagram. */
-  :global(.svelte-flow__controls) {
-    bottom: auto !important;
-    left: 14px !important;
-    top: 14px !important;
-    background: #0d1424;
-    border: 1px solid rgba(148, 163, 184, 0.14);
-    border-radius: 4px;
-    overflow: hidden;
-  }
-  :global(.svelte-flow__controls-button) {
-    background: #0d1424;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.10);
-    color: #cbd5e1;
-  }
-  :global(.svelte-flow__controls-button:hover) {
-    background: rgba(255, 255, 255, 0.04);
-  }
-  :global(.svelte-flow__minimap) {
-    border: 1px solid rgba(148, 163, 184, 0.14);
-    border-radius: 4px;
-    overflow: hidden;
+  .link-btn {
+    all: unset;
+    color: var(--accent);
+    cursor: pointer;
   }
 
-  /* Analyze overlay — toggle button + sidebar metrics list. */
-  .analyze-toggle button.active {
-    /* Red tint ties the toggle to the cycle-highlight color on the
-       graph — distinct from mode/edge accents which use sky blue. */
-    background: rgba(239, 68, 68, 0.14);
-    color: #fca5a5;
+  /* ------------------------------------------------ popovers (the only shadowed level) */
+  .pop-anchor {
+    position: relative;
   }
-  .metrics {
-    list-style: none;
-    padding: 0;
-    margin: 0 0 10px 0;
-    font-size: 12px;
+  .popover {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 8px);
+    z-index: 20;
+    width: 240px;
+    box-sizing: border-box;
+    padding: 8px;
+    background: var(--panel);
+    border-radius: var(--r-node);
+    box-shadow: var(--shadow-pop);
   }
-  .metrics li {
+  .h3-row {
     display: flex;
     justify-content: space-between;
-    padding: 3px 0;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.06);
+    align-items: center;
+    margin: 24px 0 0;
   }
-  .metrics li:last-child {
-    border-bottom: none;
+  .h3-row h3 {
+    margin: 0;
   }
-  .metrics .k {
-    color: #94a3b8;
+  .seg {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 6px;
+    background: var(--hover);
   }
-  .metrics .v {
-    color: #e2e8f0;
+  .seg button {
+    all: unset;
+    box-sizing: border-box;
+    width: 32px;
+    height: 24px;
+    display: inline-grid;
+    place-items: center;
+    border-radius: var(--r-ctrl);
+    color: var(--text2);
+  }
+  .seg button:hover {
+    color: var(--text);
+  }
+  .seg button[aria-checked="true"] {
+    background: var(--panel);
+    color: var(--text);
+    box-shadow: 0 0 0 1px var(--line);
+  }
+  .seg button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .hop-label {
+    margin: 8px 0 4px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
     font-variant-numeric: tabular-nums;
+  }
+  .hop-names {
+    margin: 0;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--text);
+  }
+  .hop-names.quiet {
+    color: var(--text2);
+  }
+  .pop-group + .pop-group {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+  .pop-title {
+    padding: 4px 8px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+  }
+  .pop-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: var(--ctrl-h);
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--r-ctrl);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .pop-item:hover {
+    background: var(--hover);
+  }
+  .pop-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: var(--ctrl-h);
+    padding: 0 8px;
+    border-radius: var(--r-ctrl);
+    cursor: pointer;
+  }
+  .pop-row:hover {
+    background: var(--hover);
+  }
+  .pop-row input {
+    margin: 0;
+    accent-color: var(--accent);
+  }
+  .keys {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 8px 12px;
+    margin: 4px 8px 8px;
+  }
+  .keys dt {
+    display: flex;
+    gap: 4px;
+  }
+  .keys dd {
+    margin: 0;
+    color: var(--text2);
+  }
+  kbd {
+    min-width: 20px;
+    box-sizing: border-box;
+    padding: 0 4px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-ctrl);
+    font-family: var(--font);
+    font-size: 11px;
+    line-height: 18px;
+    text-align: center;
+    color: var(--text2);
+  }
+  .pop-note {
+    padding: 8px 8px 4px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+  }
+
+  /* ------------------------------------------------ canvas */
+  main {
+    position: relative;
+    display: grid;
+    grid-template-columns: 1fr;
+    min-height: 0;
+  }
+  main.with-inspector {
+    grid-template-columns: 1fr 320px;
+  }
+  main.hidden {
+    display: none;
+  }
+  .waiting {
+    display: grid;
+    place-items: center;
+    background: var(--canvas);
+  }
+  .waiting-card {
+    width: min(440px, calc(100vw - 32px));
+    transform: translateY(-10%);
+  }
+  .waiting h1 {
+    margin: 0;
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .waiting h1 .mono {
+    font-size: 13px;
     font-weight: 500;
   }
-  .warn-h {
-    color: #dec184;
+  .waiting p {
+    margin: 4px 0 0;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--text2);
   }
-  .cycle-list {
+  .waiting .note {
+    margin-top: 8px;
     font-size: 12px;
-    color: #94a3b8;
-    margin: 4px 0 12px 0;
+    color: var(--muted);
   }
-  .cycle-trail {
+  .cmd {
+    margin-top: 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    box-sizing: border-box;
+    padding: 0 4px 0 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--r-node);
+  }
+  .cmd .prompt {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 13px;
+  }
+  .cmd code {
+    flex: 1;
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--text);
+  }
+  .canvas.far-out :global(.desc),
+  .canvas.far-out :global(.c4-edge-label) {
+    display: none;
+  }
+  .canvas {
+    position: relative;
+    min-width: 0;
+    background: var(--canvas);
+  }
+  .canvas :global(.svelte-flow) {
+    --xy-background-color: var(--canvas);
+    background: var(--canvas);
+  }
+  .canvas.stale :global(.svelte-flow__viewport) {
+    filter: grayscale(1);
+  }
+  .canvas :global(.svelte-flow__edge-labels) {
+    z-index: 4;
+  }
+  .canvas-top {
+    position: absolute;
+    left: 16px;
+    top: 12px;
+    z-index: 5;
+    pointer-events: none;
+  }
+  .crumbs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted);
+    pointer-events: auto;
+  }
+  .crumb {
+    all: unset;
+    padding: 0 4px;
+    border-radius: var(--r-ctrl);
+    color: var(--text2);
+    cursor: pointer;
+  }
+  .crumb:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .crumb.current {
+    color: var(--text);
+    font-weight: 500;
+    cursor: default;
+  }
+  .crumb.current:hover {
+    background: none;
+  }
+
+  .banner {
+    position: absolute;
+    left: 50%;
+    top: 12px;
+    z-index: 6;
+    transform: translateX(-50%);
+    width: min(640px, calc(100% - 32px));
+    box-sizing: border-box;
+    display: grid;
+    grid-template-columns: 16px 1fr;
+    gap: 8px;
+    padding: 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--err);
+    border-radius: var(--r-node);
+  }
+  .banner-icon {
+    color: var(--err);
+    padding-top: 2px;
+  }
+  .banner-title {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-weight: 600;
+  }
+  .banner-file {
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .banner-msg {
+    margin: 4px 0 0;
+    max-height: 96px;
+    overflow: auto;
+    white-space: pre-wrap;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--text);
+  }
+  .banner-hint {
+    margin-top: 8px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+  }
+
+  .viewcard {
+    position: absolute;
+    left: 16px;
+    bottom: 16px;
+    z-index: 5;
+    width: 272px;
+    box-sizing: border-box;
+    padding: 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--r-node);
+  }
+  .vc-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .vc-head .icon-btn {
+    margin: -4px -4px 0 0;
+  }
+  .vc-titles {
+    min-width: 0;
+  }
+  h1 {
+    margin: 0;
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 600;
+  }
+  .vc-counts {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ------------------------------------------------ inspector */
+  .inspector {
+    min-height: 0;
+    overflow: auto;
+    box-sizing: border-box;
+    padding: 16px;
+    background: var(--panel);
+    border-left: 1px solid var(--line);
+  }
+  .insp-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .insp-titles {
+    min-width: 0;
+  }
+  .insp-actions {
+    display: flex;
+    margin: -4px -4px 0 0;
+  }
+  .kicker {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+  }
+  h2 {
+    margin: 0;
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .desc,
+  .summary {
+    margin: 8px 0 0;
+    color: var(--text2);
+  }
+  .fields {
+    display: grid;
+    grid-template-columns: 88px 1fr;
+    gap: 4px 12px;
+    margin: 16px 0 0;
+  }
+  .fields dt {
+    color: var(--muted);
+  }
+  .fields dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  h3 {
+    margin: 24px 0 8px;
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 600;
+  }
+  .n {
+    font-weight: 400;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .row-btn {
+    all: unset;
+    box-sizing: border-box;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    padding: 4px 8px;
+    margin: 0 -8px;
+    width: calc(100% + 16px);
+    border-radius: var(--r-ctrl);
+    cursor: pointer;
+  }
+  .row-btn:hover {
+    background: var(--hover);
+  }
+  .row-head {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    min-width: 0;
+  }
+  .row-name {
+    font-weight: 500;
+  }
+  .row-type {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .row-sub {
     display: block;
-    margin-top: 4px;
-    padding: 6px 8px;
-    background: rgba(222, 193, 132, 0.06);
-    border-left: 2px solid #dec184;
-    color: #e2c896;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
-    word-break: break-all;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--text2);
+  }
+  .rel {
+    display: flex;
+    flex-direction: column;
+    padding: 4px 0;
+  }
+  .rel-sub {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+  }
+  .issue,
+  .change {
+    display: grid;
+    grid-template-columns: 16px 1fr;
+    gap: 8px;
+    padding: 6px 0;
+  }
+  .issue-icon {
+    color: var(--err);
+    padding-top: 2px;
+  }
+  .issue .row-sub {
+    color: var(--muted);
+  }
+  .issue.warning .issue-icon {
+    color: var(--warn);
+  }
+  .related {
+    list-style: none;
+    margin: 2px 0 0;
+    padding: 0;
+  }
+  .issue .row-name {
+    display: block;
+  }
+  .hint {
+    margin: 8px 0 0;
+    color: var(--text2);
+  }
+  .change-icon {
+    padding-top: 2px;
+  }
+  .change-icon.tone-add {
+    color: var(--add);
+  }
+  .change-icon.tone-mod {
+    color: var(--mod);
+  }
+  .change-icon.tone-removed {
+    color: var(--text2);
+  }
+  .cycle-chain {
+    margin: 0 0 4px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--text2);
+  }
+  .metrics {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 4px 12px;
+    margin: 0;
+  }
+  .metrics dt {
+    color: var(--text2);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .metrics dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .defs {
+    position: absolute;
+    width: 0;
+    height: 0;
+  }
+  .arrow-faint {
+    fill: var(--strong);
+  }
+  .arrow-normal {
+    fill: var(--dim);
+  }
+  .arrow-strong {
+    fill: var(--text2);
+  }
+  .arrow-accent {
+    fill: var(--accent);
+  }
+  .arrow-err {
+    fill: var(--err);
+  }
+  .arrow-add {
+    fill: var(--add);
+  }
+  .arrow-mod {
+    fill: var(--mod);
+  }
+
+  /* ------------------------------------------------ narrow window: inspector becomes a bottom sheet */
+  @media (max-width: 899px) {
+    .topbar {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      gap: 8px;
+      padding: 0 8px 0 12px;
+    }
+    .status {
+      display: none;
+    }
+    main.with-inspector {
+      grid-template-columns: 1fr;
+      grid-template-rows: 1fr 45%;
+    }
+    .inspector {
+      border-left: none;
+      border-top: 1px solid var(--line);
+    }
+    .viewcard {
+      width: auto;
+      max-width: calc(100% - 140px);
+    }
+    main.with-inspector .viewcard :global(.legend) {
+      display: none;
+    }
   }
 </style>

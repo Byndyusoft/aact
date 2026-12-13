@@ -4,6 +4,7 @@ import { issueToDiagnostic, loadModel } from "../../src/cli/loadModel";
 import { ToolError } from "../../src/cli/output";
 import type { AactConfig } from "../../src/config";
 import { IncludeNotFoundError } from "../../src/formats/_shared/includeError";
+import { SourceParseError } from "../../src/formats/_shared/sourceParseError";
 import { loadFormat } from "../../src/formats/registry";
 import type { Format } from "../../src/formats/types";
 import type { ModelIssue } from "../../src/model";
@@ -142,6 +143,37 @@ describe("loadModel", () => {
       kind: "model.sourceNotFound",
       message: expect.stringContaining("./architecture.puml"),
     });
+  });
+
+  it("puts a syntax error's file / line / column into the diagnostic context", async () => {
+    const load = vi.fn().mockRejectedValue(
+      new SourceParseError("Failed to parse", {
+        file: "/abs/inc/a.puml",
+        line: 2,
+        column: 19,
+      }),
+    );
+    mockLoadFormat.mockResolvedValue(fakeFormat(load));
+
+    await expect(loadModel(plantumlConfig)).rejects.toMatchObject({
+      kind: "model.parseError",
+      context: { file: "/abs/inc/a.puml", line: "2", column: "19" },
+    });
+  });
+
+  it("omits line / column the parser did not report", async () => {
+    const load = vi
+      .fn()
+      .mockRejectedValue(
+        new SourceParseError("Failed to parse", { file: "/abs/a.puml" }),
+      );
+    mockLoadFormat.mockResolvedValue(fakeFormat(load));
+
+    const error: ToolError = await loadModel(plantumlConfig).catch(
+      (error_) => error_,
+    );
+    expect(error.context).toMatchObject({ file: "/abs/a.puml" });
+    expect(error.context).not.toHaveProperty("line");
   });
 
   it("throws ToolError model.parseError on invalid JSON for structurizr", async () => {

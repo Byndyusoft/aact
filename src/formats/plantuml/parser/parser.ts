@@ -23,8 +23,10 @@
 
 import { CstParser } from "chevrotain";
 
+import { skipGrammarValidations } from "../../_shared/grammarValidation";
 import {
   allTokens,
+  BareText,
   BiRel,
   BiRelDown,
   BiRelDownLong,
@@ -67,6 +69,7 @@ import {
   LBrace,
   LParen,
   NamedArgKey,
+  PercentIdentifier,
   Person,
   PersonExt,
   RBrace,
@@ -79,6 +82,7 @@ import {
   RelBackUp,
   RelDown,
   RelDownLong,
+  RelGeneric,
   RelIndex,
   RelIndexBack,
   RelIndexBackNeighbor,
@@ -116,6 +120,7 @@ class C4PumlParser extends CstParser {
     super(allTokens, {
       recoveryEnabled: true,
       maxLookahead: 4,
+      skipValidations: skipGrammarValidations,
     });
     this.performSelfAnalysis();
   }
@@ -206,9 +211,13 @@ class C4PumlParser extends CstParser {
     this.CONSUME(LParen);
     this.SUBRULE(this.argList);
     this.CONSUME(RParen);
-    this.CONSUME(LBrace);
-    this.MANY(() => this.SUBRULE(this.statement));
-    this.CONSUME(RBrace);
+    // A boundary without a body (`Boundary(empty, "Empty")`) is legal
+    // — it just holds nothing.
+    this.OPTION(() => {
+      this.CONSUME(LBrace);
+      this.MANY(() => this.SUBRULE(this.statement));
+      this.CONSUME(RBrace);
+    });
   });
 
   private boundaryKeyword = this.RULE("boundaryKeyword", () => {
@@ -274,6 +283,8 @@ class C4PumlParser extends CstParser {
       { ALT: () => this.CONSUME(RelUp) },
       { ALT: () => this.CONSUME(RelLeft) },
       { ALT: () => this.CONSUME(RelRight) },
+      // Generic `Rel_(…, "-UP->>")`
+      { ALT: () => this.CONSUME(RelGeneric) },
       // Base
       { ALT: () => this.CONSUME(Rel) },
     ]);
@@ -345,25 +356,33 @@ class C4PumlParser extends CstParser {
   });
 
   /**
-   * `argValue` — string literal, bare identifier (typically a
-   * referenced alias), or inline `Identifier(...)` call (sprites,
-   * shapes, legend builders).
+   * `argValue` — an inline `Identifier(...)` call (sprites, shapes,
+   * legend builders, `%version()`), or one or more atoms. Several
+   * atoms in a row are an unquoted argument — `!unquoted procedure`
+   * lets `Container(c2, Container 2, Node.js)` go without quotes.
    */
   private argValue = this.RULE("argValue", () => {
     this.OR([
-      { ALT: () => this.CONSUME(StringLiteral) },
-      { ALT: () => this.CONSUME(SingleStringLiteral) },
-      { ALT: () => this.CONSUME(IntegerLiteral) },
       {
         // `Identifier(...)` — inline function call value (e.g.
         // `$index=Index()`, `$sprite=img:logo.png`, `RoundedBoxShape()`).
         GATE: () => this.LA(2).tokenType === LParen,
         ALT: () => this.SUBRULE(this.functionCallValue),
       },
+      { ALT: () => this.AT_LEAST_ONE(() => this.SUBRULE(this.argAtom)) },
+    ]);
+  });
+
+  private argAtom = this.RULE("argAtom", () => {
+    this.OR([
+      { ALT: () => this.CONSUME(StringLiteral) },
+      { ALT: () => this.CONSUME(SingleStringLiteral) },
+      { ALT: () => this.CONSUME(IntegerLiteral) },
       { ALT: () => this.CONSUME(Identifier) },
       // `$sprite=$img` / `$baseShape=$shape` variable references lex as
       // NamedArgKey, but semantically they are just bare values.
       { ALT: () => this.CONSUME(NamedArgKey) },
+      { ALT: () => this.CONSUME(BareText) },
       // C4/PlantUML examples occasionally use aliases that are exact
       // macro keywords, e.g. `Component(Component, "Component")`.
       { ALT: () => this.SUBRULE(this.keywordArgValue) },
@@ -371,7 +390,10 @@ class C4PumlParser extends CstParser {
   });
 
   private functionCallValue = this.RULE("functionCallValue", () => {
-    this.CONSUME(Identifier);
+    this.OR([
+      { ALT: () => this.CONSUME(Identifier) },
+      { ALT: () => this.CONSUME(PercentIdentifier) },
+    ]);
     this.CONSUME(LParen);
     this.SUBRULE(this.argList);
     this.CONSUME(RParen);
@@ -409,6 +431,7 @@ class C4PumlParser extends CstParser {
 
       // Relation keywords.
       { ALT: () => this.CONSUME(Rel) },
+      { ALT: () => this.CONSUME(RelGeneric) },
       { ALT: () => this.CONSUME(RelDown) },
       { ALT: () => this.CONSUME(RelUp) },
       { ALT: () => this.CONSUME(RelLeft) },

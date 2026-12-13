@@ -8,6 +8,7 @@ import {
   stripPlantumlNative,
   stripPreprocessor,
 } from "../../../../src/formats/plantuml/parser/preParse";
+import { timeBudget } from "../../../helpers/timeBudget";
 
 const FILE = "test.puml";
 
@@ -387,39 +388,26 @@ describe("PUML preParse — extractAttachedProperties", () => {
   });
 });
 
-describe("PUML preParse — note ... end note block regex (second pass)", () => {
-  // The first pass blanks line-leading `note` / `end note` / `endnote`.
-  // The second pass (`note\b[\s\S]*?\bend\s*note\b`) catches `note`
-  // keywords that are NOT line-leading — so they survive pass 1 and
-  // must be cleaned up as a span here.
-  it("strips an inline `note ... endnote` span that is not line-leading", () => {
-    const src = `@startuml\nfoo note left : body text here endnote bar\nContainer(api, "API")\n@enduml\n`;
-    const out = stripPlantumlNative(src);
-    expectSameLength(out, src);
-    expect(out).not.toMatch(/body text here/);
-    // Surrounding `foo` / `bar` on the same line survive.
-    expect(out).toContain("foo");
-    expect(out).toContain("bar");
-    expect(out).toContain('Container(api, "API")');
-  });
-
-  it("strips a multi-line `note ... end note` span when not line-leading", () => {
+describe("PUML preParse — notes are line-leading only", () => {
+  it("keeps `note` / `end note` inside quoted labels", () => {
     const src = [
       "@startuml",
-      "  x note here",
-      "  body line",
-      "  z end note",
-      'Container(api, "API")',
+      'Container(a, "A", "Java", "Keynote service")',
+      'Rel(a, b, "x")',
+      'Container(b, "B", "Go", "renders the end note")',
       "@enduml",
       "",
     ].join("\n");
+    expect(stripPlantumlNative(src)).toBe(src);
+  });
+
+  it("stays linear on many labels mentioning notes", () => {
+    const line = 'Container(a, "Note keeper", "Java", "Note")\n';
+    const src = `@startuml\n${line.repeat(40_000)}@enduml\n`;
+    const started = performance.now();
     const out = stripPlantumlNative(src);
-    expectSameLength(out, src);
-    expect(out).not.toMatch(/body line/);
-    expect(out).not.toMatch(/note here/);
-    // The leading `x` before `note` is preserved by the span match.
-    expect(out).toContain("  x ");
-    expect(out).toContain('Container(api, "API")');
+    expect(out).toBe(src);
+    expect(performance.now() - started).toBeLessThan(timeBudget(2000));
   });
 });
 

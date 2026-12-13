@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -697,6 +698,141 @@ export default {
   });
 });
 
+describe("aact rule list ↔ aact check agreement", () => {
+  it("without a config, rule list reports every rule check would run", async () => {
+    await fs.writeFile(
+      path.join(workDir, "architecture.puml"),
+      "@startuml\n@enduml\n",
+    );
+    const check = await runCli(["check", "architecture.puml", "--json"]);
+    const list = await runCli(["rule", "list", "architecture.puml", "--json"]);
+
+    const checkRules = (
+      JSON.parse(check.stdout) as {
+        data: { rules: { ruleId: string; enabled: boolean }[] };
+      }
+    ).data.rules
+      .filter((r) => r.enabled)
+      .map((r) => r.ruleId);
+    const listRules = (
+      JSON.parse(list.stdout) as {
+        data: { rules: { ruleId: string; enabled: boolean }[] };
+      }
+    ).data.rules
+      .filter((r) => r.enabled)
+      .map((r) => r.ruleId);
+    expect(list.exitCode).toBe(0);
+    expect(listRules.length).toBeGreaterThan(0);
+    expect(listRules.toSorted()).toEqual(checkRules.toSorted());
+  });
+});
+
+describe("aact check — positional source never hides a config error", () => {
+  beforeEach(async () => {
+    await fs.writeFile(
+      path.join(workDir, "architecture.puml"),
+      "@startuml\n@enduml\n",
+    );
+  });
+
+  it("exits 2 on an invalid discovered config", async () => {
+    await fs.writeFile(
+      path.join(workDir, "aact.config.ts"),
+      "export default { source: 42 };",
+    );
+    const result = await runCli(["check", "architecture.puml", "--json"]);
+    expect(result.exitCode).toBe(2);
+    const envelope = JSON.parse(result.stdout) as {
+      diagnostics: { kind: string; message: string }[];
+      meta: { configPath: string | null };
+    };
+    expect(envelope.diagnostics[0].kind).toBe("config.invalidSchema");
+    expect(envelope.diagnostics[0].message).toContain("source:");
+    expect(envelope.meta.configPath).toMatch(/aact\.config\.ts$/);
+  });
+
+  it("exits 2 on an explicit --config that does not exist", async () => {
+    const result = await runCli([
+      "check",
+      "architecture.puml",
+      "--config",
+      "does-not-exist.ts",
+      "--json",
+    ]);
+    expect(result.exitCode).toBe(2);
+    const envelope = JSON.parse(result.stdout) as {
+      diagnostics: { kind: string; message: string }[];
+    };
+    expect(envelope.diagnostics[0]).toMatchObject({
+      kind: "config.loadFailed",
+      message: "Config file not found: does-not-exist.ts",
+    });
+  });
+});
+
+describe("usage errors", () => {
+  it.each([
+    [["rule", "explain", "--json"], "rule explain"],
+    [["diff", "--json"], "diff"],
+    [["bogus", "--json"], "aact"],
+  ])("%j → exit 2 with a cli.usage envelope only", async (args, command) => {
+    const result = await runCli(args);
+    expect(result.exitCode).toBe(2);
+    const envelope = JSON.parse(result.stdout) as {
+      command: string;
+      diagnostics: { kind: string }[];
+    };
+    expect(envelope.command).toBe(command);
+    expect(envelope.diagnostics[0].kind).toBe("cli.usage");
+    expect(result.stdout).not.toContain("USAGE");
+  });
+
+  it("text mode prints usage to stderr without ANSI when piped", async () => {
+    const result = await runCli(["rule", "explain"]);
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("USAGE");
+    expect(result.stderr).not.toContain("\u001B[");
+  });
+});
+
+describe("EPIPE", () => {
+  it("exits quietly when the reader closes the pipe early", async () => {
+    const elements = Array.from(
+      { length: 3000 },
+      (_, i) => `System(s${i}, "System ${i}", "Description number ${i}")`,
+    ).join("\n");
+    await fs.writeFile(
+      path.join(workDir, "big.puml"),
+      `@startuml\n${elements}\n@enduml\n`,
+    );
+
+    const child = spawn(
+      process.execPath,
+      [CLI_PATH, "model", "big.puml", "--json"],
+      {
+        cwd: workDir,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    // Like `| head -1`: read one chunk, then close our end.
+    child.stdout.once("data", () => {
+      child.stdout.destroy();
+    });
+    const code = await new Promise<number | null>((resolve) => {
+      child.on("close", resolve);
+    });
+
+    expect(stderr).not.toContain("EPIPE");
+    expect(stderr).not.toContain("Unhandled");
+    expect(code).toBe(0);
+  });
+});
+
 describe("aact generate", () => {
   it("streams plantuml to stdout by default (UNIX pipe)", async () => {
     await runCli(["init"]);
@@ -751,7 +887,10 @@ describe("aact generate", () => {
 
     const data = envelope.data as Record<string, unknown>;
     expect(data.outputSink).toBe("file");
-    expect(data.outputPath).toBe(outFile);
+    // Separators may differ on Windows; the path itself must not.
+    expect(path.normalize(data.outputPath as string)).toBe(
+      path.normalize(outFile),
+    );
 
     const written = await fs.readFile(outFile, "utf8");
     expect(written).toContain("@startuml");
@@ -764,6 +903,15 @@ describe("aact generate", () => {
     const envelope = JSON.parse(result.stdout) as Record<string, unknown>;
     const diag = (envelope.diagnostics as Array<Record<string, unknown>>)[0];
     expect(diag.kind).toBe("config.outputCollidesWithJson");
+  });
+
+  it("--sarif without --output exits 2 and keeps the artefact off stdout", async () => {
+    await runCli(["init"]);
+    const result = await runCli(["generate", "--sarif"]);
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout).not.toContain("@startuml");
+    const log = JSON.parse(result.stdout) as { version: string };
+    expect(log.version).toBe("2.1.0");
   });
 
   it("config output.mode json without --output exits 2 (stdout collision)", async () => {
@@ -824,12 +972,16 @@ describe("aact skill", () => {
 });
 
 describe("built CLI binary", () => {
-  it("is executable, so `npx aact` works inside a clone", async () => {
-    // npm sets +x when installing a tarball, but in a clone npx resolves
-    // `aact` to the repo itself and runs dist/ in place.
-    const { mode } = await fs.stat(CLI_PATH);
-    expect(mode & 0o111).not.toBe(0);
-  });
+  // Windows has no execute bit: stat reports 0o666 for every file.
+  it.skipIf(process.platform === "win32")(
+    "is executable, so `npx aact` works inside a clone",
+    async () => {
+      // npm sets +x when installing a tarball, but in a clone npx resolves
+      // `aact` to the repo itself and runs dist/ in place.
+      const { mode } = await fs.stat(CLI_PATH);
+      expect(mode & 0o111).not.toBe(0);
+    },
+  );
 });
 
 describe("aact --help / --version", () => {

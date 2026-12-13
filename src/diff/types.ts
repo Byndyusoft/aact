@@ -58,8 +58,14 @@ export type FieldKind =
 
 export interface FieldChange {
   readonly field: FieldKind;
-  readonly before: unknown;
-  readonly after: unknown;
+  /**
+   * Value on the baseline side. Absent (the key is omitted from JSON)
+   * when the field is unset there — e.g. a description added in the
+   * current model has only `after`. Never `null`.
+   */
+  readonly before?: unknown;
+  /** Value on the current side; absent when unset there, like `before`. */
+  readonly after?: unknown;
   /** Set delta for array-of-string fields (tags, elementNames, etc.) —
    *  computed once instead of forcing every consumer to diff before/after. */
   readonly added?: readonly string[];
@@ -187,8 +193,21 @@ export interface DiffData {
    *  by default to keep payload size lean — agents reading the
    *  domain-grouped `changes[]` rarely need raw ops. */
   readonly patch?: readonly JsonPatchOp[];
+  /** Notes on how the diff was computed — e.g. rename detection fell
+   *  back to its bounded mode on a very large change set. Omitted when
+   *  there is nothing to say. Informational: no effect on exit codes. */
+  readonly notes?: readonly DiffNote[];
   readonly baseline: DiffSide;
   readonly current: DiffSide;
+}
+
+export interface DiffNote {
+  /** `renameDetectionLimited` — a kind's removed × added pair count
+   *  exceeded `renamePairBudget`; only exact-identifier renames were
+   *  matched there. New codes may be added. */
+  readonly code: "renameDetectionLimited";
+  readonly message: string;
+  readonly context?: Readonly<Record<string, string>>;
 }
 
 export interface DiffOptions {
@@ -196,6 +215,13 @@ export interface DiffOptions {
   readonly renameThreshold?: number;
   /** Disable rename heuristic entirely — pure add/remove pairs. */
   readonly disableRenameDetection?: boolean;
+  /**
+   * Most removed × added pairs scored per kind with the full (optimal)
+   * matcher. Above it, only pairs with the same normalised name or
+   * label are considered, matched greedily, and a
+   * `renameDetectionLimited` note is added. Default 250 000.
+   */
+  readonly renamePairBudget?: number;
   /** Include RFC 6902 `patch[]` in output. Default false. */
   readonly withPatch?: boolean;
 }

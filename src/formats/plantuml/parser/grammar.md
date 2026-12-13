@@ -52,7 +52,7 @@ Identical categories to Structurizr. See
 | Function-call argument | `MacroName(...)` or `FuncName()` as an argument value | C4-PUML stdlib uses inline function calls as argument values: e.g. `Rel(A, B, "x", $index=Index())` (`Index()` at `C4.puml:1723`), or `AddElementTag(..., $shape=RoundedBoxShape())` (`AddElementTag` at `C4.puml:1005`, `RoundedBoxShape()` at `C4.puml:980`). The parser MUST accept function-call expressions as argument values, not just literals.              |
 | Named arg              | `$name=value`                                         | C4-PUML named-argument syntax. Known names that the stdlib uses on `Rel*`: `$tags`, `$sprite`, `$link`, `$index`. The parser also accepts **arbitrary unknown named args** and routes them to a verbatim-bag on the AST node — future stdlib extensions (e.g. `C4_Sequence.puml`'s `$rel`) must not crash existing files.                                            |
 | Macro call             | `MacroName(arg, arg, ..., $named=value)`              | Comma-separated argument list.                                                                                                                                                                                                                                                                                                                                       |
-| Single-line comment    | `' ...`                                               | PlantUML host syntax. Lex consumes; parser skips.                                                                                                                                                                                                                                                                                                                    |
+| Single-line comment    | `' ...`                                               | PlantUML host syntax. Lex consumes; parser skips. A `'` is a single-quoted string only in argument position (after `(`, `,` or `=`), so `Rel(a, b, "x") ' it's async` is a comment.                                                                                                                                                                                  |
 | Block comment          | `/' ... '/`                                           | PlantUML host syntax. Lex consumes; parser skips.                                                                                                                                                                                                                                                                                                                    |
 | Block braces           | `{` opens, `}` closes                                 | Used by boundary macros to nest children.                                                                                                                                                                                                                                                                                                                            |
 | Preprocessor           | `!include <url\|path>`                                | Inlines another `.puml` file. `!includeurl` is a legacy alias.                                                                                                                                                                                                                                                                                                       |
@@ -255,12 +255,19 @@ Native PlantUML syntax that aact never inspects:
 - `class`, `interface`, `abstract`, `enum`, `namespace`, `package`,
   `node`, `cloud`, `database`, `frame`, `folder`, `rectangle`,
   `usecase`, `state`, `digraph` and other UML/diagram tokens.
-- `note left/right/over of ...` and other note syntax.
+- `note left/right/over of ...` and other note syntax. A note opener
+  without `:` (and not `note "text" as N`) strips everything up to its
+  `end note` / `endnote`; `legend … endlegend` and multi-line
+  `title` / `header` / `footer … end <kw>` blocks likewise.
 - `participant`, `actor`, `boundary` (sequence-diagram), `control`,
   `database`, `collections`, `queue`, `entity` (when not in a C4
   context).
 - `<<stereotype>>` markers used inline.
-- `together { ... }` grouping.
+- `together { ... }`, `package "X" { ... }`, `rectangle`, `node`,
+  `frame`, `folder`, `cloud`, … grouping: the opener line and its
+  balancing `}` are blanked, the C4 macros inside are still parsed.
+  `class` / `interface` / `enum` / `object` / `state` bodies are
+  blanked whole.
 
 These are recognised at the lexer level as untyped opaque token
 streams up to the next `@enduml` or end of an enclosing block. Their
@@ -304,10 +311,16 @@ for the rest ("multiple diagrams found; using the first").
   `actor`, `activate`, `deactivate`). Out of static + dynamic scope;
   files containing them surface parse errors rather than crash.
 - PlantUML preprocessor variable references in arg values (e.g.
-  `$index-1`, `increment()`, user-defined functions). The
-  `samples/C4_Dynamic ... - old format.puml` fixture relies on these
-  for step ordering; the modern equivalent uses `$index=Index()` and
-  works fine.
+  `$index-1`, `increment()`, user-defined functions) are not
+  evaluated. The `samples/C4_Dynamic ... - old format.puml` fixture
+  relies on these for step ordering: it loads, but its relations get
+  no `order`. Statement-form counter procedures (`increment()`,
+  `setIndex(5)`) are stripped as opaque macros.
+- `!procedure` / `!function` / `!definelong` bodies are blanked up to
+  their `!end…` closer (info issue: body not expanded), and only the
+  first branch of an `!if` / `!ifdef` / `!ifndef` block is kept (info
+  issue when an `!else` / `!elseif` branch was dropped). Conditions
+  are never evaluated.
 
 ### 8.1 PUML preprocessor arithmetic in arg values — stripped
 

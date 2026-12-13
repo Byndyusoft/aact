@@ -57,8 +57,8 @@ for (const v of crudRule.check(model)) {
 ```
 
 `Violation` — это `{ target, targetKind: "element" | "boundary", message,
-sourceLocation? }`. Те же объекты (`aclRule`, `dbPerServiceRule`, …) лежат в
-`ruleRegistry`.
+sourceLocation?, relatedLocations? }`. Те же объекты (`aclRule`,
+`dbPerServiceRule`, …) лежат в `ruleRegistry`.
 
 ## Своё правило
 
@@ -121,17 +121,22 @@ const { changes, summary } = computeDiff(
   { source: "architecture-fixed.dsl", format: "structurizr" },
 );
 console.log(summary.headline);
-for (const c of changes) console.log(c.action, c.entity, c.name);
+for (const c of changes) console.log(" ", c.action, c.address);
 ```
 
 ```text
 +1 element, +2 relations, -1 relation [structural]
-  removed relation orders→orders-db
-  added element orders-repo
-  added relation orders-repo→orders-db
-  added relation orders→orders-repo
-  modified boundary shop
+  removed relation:orders→orders-db
+  added element:orders-repo
+  added relation:orders-repo→orders-db
+  added relation:orders→orders-repo
+  modified boundary:shop
 ```
+
+`Change` — размеченное объединение по `entity`: у `element` и `boundary` есть
+`name`, у `relation` — `from` / `to`. Общее поле у всех — `address`
+(`element:orders-repo`, `relation:orders→orders-db`); чтобы добраться до полей
+конкретного вида, сузьте тип проверкой `c.entity === "relation"`.
 
 `summary` несёт `bySeverity` (`structural` / `semantic` / `cosmetic`), `byAction`,
 `byEntity`; `changes` — плоский список; `groups` — распознанные «намерения» вроде
@@ -139,14 +144,16 @@ for (const c of changes) console.log(c.action, c.entity, c.name);
 
 ## Сгенерировать артефакты
 
-`format.generate(model)` отдаёт `{ files: [{ path, content }] }`:
+`format.generate(model)` отдаёт `{ files: [{ path, content }], issues? }`;
+в `issues` — то, что целевой формат выразить не может (например, люди и
+границы в Compose):
 
 ```ts
 import { kubernetesFormat } from "aact";
 
 const out = kubernetesFormat.generate!(model);
 console.log(out.files.map((f) => f.path).join(", "));
-// → namespaces.yaml, orders.yaml, orders-db.yaml
+// → _namespaces.yaml, orders.yaml, orders-db.yaml
 ```
 
 `generate` (как и `load` / `fix`) опционален — проверяйте `canGenerate(format)`

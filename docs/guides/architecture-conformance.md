@@ -25,7 +25,11 @@ Kubernetes (самый богатый таргет); с Docker Compose всё р
 
 ## Пример
 
-[`examples/kubernetes-drift/`](../../examples/kubernetes-drift) — система `Shop`:
+[`examples/kubernetes-drift/`](../../examples/kubernetes-drift) — система `Shop`.
+Команды ниже запускаются из каталога примера; `aact.config.ts` в нём импортирует
+`../../src` и работает только внутри репозитория. В своём проекте импортируйте
+`defineConfig` из `"aact"` или передавайте источник позиционно
+(`npx aact check architecture.dsl`) — тогда конфиг не нужен.
 
 - `architecture.dsl` — намеренная архитектура (Structurizr DSL): ни один сервис
   не ходит в БД напрямую, всё через слой репозитория.
@@ -46,6 +50,8 @@ npx aact diff architecture.dsl ./k8s/
 ```
 
 ```text
+aact diff architecture.dsl ./k8s/
+
   +1 element, -1 element, +1 relation, -2 relations, 1 technology change [structural]
 
   - Element orders-repo                  (Container)
@@ -71,8 +77,9 @@ npx aact diff architecture.dsl ./k8s/
   движок БД подменили.
 
 Внизу — классификация: `structural` (граф изменился), `semantic` (поменялся
-смысл — технология, теги), `cosmetic` (имена/метаданные). Косметику вывод по
-умолчанию сворачивает — здесь это метаданные workspace, которых у кластера нет.
+смысл — технология, теги), `cosmetic` (подписи, описания, метаданные).
+Косметику вывод по умолчанию сворачивает — здесь это метаданные workspace,
+которых у кластера нет.
 
 Сравнение **кросс-форматное**: aact приводит обе стороны к одной модели и не
 тонет в шуме представления. Так, `Orders DB` (DSL) и под `orders-db` (k8s) — это
@@ -150,20 +157,29 @@ npx aact check ./k8s/        # директория распознаётся к�
 ```
 
 ```text
-     error  crud  orders-api: directly accesses database orders-db — add a repo or relay
+  k8s/orders-api.yaml:4:9  error  crud  orders-api: directly accesses database orders-db — add a repo or relay
+                           ↳ database: orders-db: k8s/orders-db.yaml:4:9
+
 
  ╭────────✗ check──────────╮
+ │                         │
  │  1 violation in 1 rule  │
+ │                         │
  ╰─────────────────────────╯
-
-⚠ format.unsupportedFix  Format "kubernetes" doesn't support --fix
 ```
+
+Нарушение указывает прямо на манифест (`k8s/orders-api.yaml:4:9` — строка
+`metadata.name` workload'а), а `↳ database` — на манифест базы.
 
 Архитектура (`npx aact check architecture.dsl`) правила проходит чисто — а
 кластер нет: прод нарушает паттерн CRUD, потому что слой репозитория не
-развёрнут. (Без конфига `check` гоняет все встроенные правила; для своего
-набора — `aact.config.ts`.) `--fix` для k8s недоступен — фиксы правят источник
-архитектуры, а не манифесты.
+развёрнут. (Без `aact.config.ts` позиционный запуск гоняет все встроенные
+правила с опциями по умолчанию. Если конфиг рядом есть, работают только правила
+из его `rules`, а позиционный аргумент заменяет лишь `source` — подробнее в
+[Настройке правил](./configuring-rules.md).) `--fix` для k8s недоступен — фиксы
+правят источник архитектуры, а не манифесты: `aact check --fix ./k8s/` печатает
+те же нарушения и предупреждение
+`⚠ format.unsupportedFix  Format "kubernetes" doesn't support --fix`.
 
 ## В CI: гейт на расхождения
 
@@ -187,14 +203,25 @@ Scanning](./ci-github-code-scanning.md) и [Ревью diff в PR](./review-diff
 ## `generate`: модель → k8s (скелет)
 
 ```bash
-npx aact generate --format kubernetes --output ./out/
+npx aact generate architecture.dsl --format kubernetes --output ./out/
 ```
+
+```text
+✔ Generated 7 file(s) in out
+```
+
+Источник можно передать позиционно, как в `check` и `diff`, — тогда конфиг не
+нужен. Без позиционного аргумента `generate` берёт `source` из `aact.config.ts`,
+а если конфига нет, завершается с `No aact config found` (код `2`). Без
+`--output` манифесты пишутся в `./k8s/` (или в `generate.kubernetes.path` из
+конфига). Осторожно: в этом примере `./k8s/` — это манифесты кластера, поэтому
+здесь каталог вывода задан явно.
 
 `generate` эмитит **настоящие** манифесты под текущий стабильный API (`apps/v1`
 Deployment / StatefulSet, `v1` Service / Namespace) — скелет, готовый к
 `kubectl apply`. Один файл на каждый workload (Deployment|StatefulSet + его
 Service), namespaces из границ, связи — в ссылки на Service'ы через переменные
-окружения, а `aact.*`-аннотации сохраняют kind / technology / tags / имя.
+окружения, а `aact.*`-аннотации сохраняют kind / label / technology / tags / link / имя.
 Поэтому операция **обратима**: `generate` → `load` → `diff` воспроизводит модель
 (закреплено тестом обратимости).
 

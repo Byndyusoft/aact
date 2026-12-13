@@ -1,5 +1,5 @@
-import type { CST, Node, Pair, Scalar } from "yaml";
-import { isMap, isPair, isScalar } from "yaml";
+import type { CST, Document, Node, Pair, Scalar } from "yaml";
+import { isAlias, isMap, isPair, isScalar, isSeq } from "yaml";
 
 import type { SourceLocation, SourcePosition } from "../../model";
 
@@ -81,18 +81,60 @@ export const keyLocation = (
 };
 
 /**
+ * YAML merge key (`<<`). With `merge: true` the parser turns the key
+ * scalar's value into a `Symbol("<<")`; without it, it stays the plain
+ * string — accept both so a lookup never depends on the parse option.
+ */
+const isMergeKey = (key: unknown): boolean => {
+  if (!isScalar(key)) return false;
+  const { value } = key;
+  return (
+    value === "<<" || (typeof value === "symbol" && value.description === "<<")
+  );
+};
+
+const deref = (node: unknown, doc: Document | undefined): unknown =>
+  isAlias(node) && doc ? node.resolve(doc) : node;
+
+/**
  * Найти `Pair` в `Map` по строковому ключу. Возвращает `undefined` если
  * ключа нет — caller сам решает что делать (часто просто `undefined`
  * sourceLocation для derived Element).
+ *
+ * Merge keys (`<<: *anchor`, `<<: [*a, *b]`) are followed when `doc` is
+ * given (aliases resolve against it): own keys win, then merge sources
+ * in order — the same precedence `toJSON()` uses. A pair found through
+ * a merge points at the anchor definition, which is where the value is
+ * actually written.
  */
 export const findKeyPair = (
   mapNode: Node | undefined,
   key: string,
+  doc?: Document,
+): Pair<unknown, unknown> | undefined =>
+  findKeyPairIn(mapNode, key, doc, new Set());
+
+const findKeyPairIn = (
+  mapNode: unknown,
+  key: string,
+  doc: Document | undefined,
+  seen: Set<unknown>,
 ): Pair<unknown, unknown> | undefined => {
-  if (!mapNode || !isMap(mapNode)) return undefined;
-  for (const item of mapNode.items) {
+  const node = deref(mapNode, doc);
+  if (!node || !isMap(node) || seen.has(node)) return undefined;
+  seen.add(node);
+  const merges: unknown[] = [];
+  for (const item of node.items) {
     const k = item.key as Scalar | null | undefined;
     if (k && isScalar(k) && k.value === key) return item;
+    if (isMergeKey(k)) merges.push(item.value);
+  }
+  for (const merge of merges) {
+    const sources = isSeq(merge) ? merge.items : [merge];
+    for (const source of sources) {
+      const found = findKeyPairIn(source, key, doc, seen);
+      if (found) return found;
+    }
   }
   return undefined;
 };
@@ -105,8 +147,9 @@ export const valueLocationFor = (
   table: OffsetTable,
   mapNode: Node | undefined,
   key: string,
+  doc?: Document,
 ): SourceLocation | undefined => {
-  const pair = findKeyPair(mapNode, key);
+  const pair = findKeyPair(mapNode, key, doc);
   if (!pair) return undefined;
   const valueNode = pair.value;
   if (
@@ -121,6 +164,71 @@ export const valueLocationFor = (
     );
   }
   return undefined;
+};
+
+/**
+ * Parse options shared by every YAML loader: merge keys (`<<: *anchor`)
+ * are resolved — compose `x-` extension fragments and k8s anchors lean on
+ * them, and ignoring them silently drops the merged-in keys
+ * (`depends_on`, `env`). Source tokens stay on so node ranges map back
+ * to the file.
+ */
+export const YAML_PARSE_OPTIONS = Object.freeze({
+  merge: true,
+  keepSourceTokens: true,
+} as const);
+
+/** Error-level YAML syntax error in a loader input file. */
+export class YamlParseError extends Error {
+  readonly file: string;
+  readonly line: number | undefined;
+  readonly column: number | undefined;
+
+  constructor(
+    formatLabel: string,
+    file: string,
+    errors: readonly YamlErrorLike[],
+  ) {
+    const summary = errors
+      .slice(0, 5)
+      .map((e) => {
+        const pos = e.linePos?.[0];
+        // yaml appends " at line L, column C:" plus a source excerpt;
+        // the position is already in the prefix, keep just the reason.
+        const reason = e.message
+          .split("\n", 1)[0]
+          .replace(/ at line \d+, column \d+:?$/, "");
+        return `  ${file}:${pos?.line ?? "?"}:${pos?.col ?? "?"} ${reason}`;
+      })
+      .join("\n");
+    const more =
+      errors.length > 5 ? `\n  ...and ${errors.length - 5} more.` : "";
+    super(`Failed to parse ${formatLabel} YAML ${file}:\n${summary}${more}`);
+    this.name = "YamlParseError";
+    this.file = file;
+    this.line = errors[0]?.linePos?.[0]?.line;
+    this.column = errors[0]?.linePos?.[0]?.col;
+  }
+}
+
+interface YamlErrorLike {
+  readonly message: string;
+  readonly linePos?: readonly [{ line: number; col: number }, ...unknown[]];
+}
+
+/**
+ * Throws `YamlParseError` when a parsed document carries syntax errors.
+ * Matches the other text formats (PlantUML, Structurizr DSL): a file that
+ * does not parse is a tool error (exit 2), not a partial model.
+ */
+export const assertYamlParsed = (
+  docs: Document | readonly Document[],
+  file: string,
+  formatLabel: string,
+): void => {
+  const list: readonly Document[] = Array.isArray(docs) ? docs : [docs];
+  const errors = list.flatMap((d) => d.errors);
+  if (errors.length > 0) throw new YamlParseError(formatLabel, file, errors);
 };
 
 export { type Document } from "yaml";

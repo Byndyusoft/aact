@@ -134,6 +134,37 @@ describe("dbPerServiceRule.check", () => {
   });
 });
 
+describe("dbPerServiceRule.check — distinct accessors", () => {
+  it("one accessor with several edges to the DB is a single owner", () => {
+    const model = buildModel([
+      {
+        name: "orders_repo",
+        tags: ["repo"],
+        relations: [
+          { to: "orders_db", description: "reads" },
+          { to: "orders_db", description: "writes" },
+        ],
+      },
+      dbSpec("orders_db"),
+    ]);
+    expect(dbPerServiceRule.check(model)).toHaveLength(0);
+  });
+
+  it("names each accessor once in the message", () => {
+    const model = buildModel([
+      {
+        name: "a",
+        relations: [{ to: "orders_db" }, { to: "orders_db" }],
+      },
+      { name: "b", relations: [{ to: "orders_db" }] },
+      dbSpec("orders_db"),
+    ]);
+    const v = dbPerServiceRule.check(model);
+    expect(v).toHaveLength(1);
+    expect(v[0].message).toMatch(/^shared between a, b —/);
+  });
+});
+
 describe("dbPerServiceRule.fix", () => {
   it("returns empty for empty violations", async () => {
     const { model } = await loadPumlString(
@@ -182,29 +213,61 @@ describe("dbPerServiceRule.fix", () => {
     expect(content).toContain('Rel(orders_repo, orders_db, "")');
   });
 
-  it("warns when multiple owners are tagged and uses the first one", async () => {
+  it("does not redirect a co-owner through another repo — warns instead", async () => {
     const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
     const puml = [
       "@startuml",
       STDLIB,
       'Container(repo_a, "A", $tags="repo")',
       'Container(repo_b, "B", $tags="repo")',
+      'Container(orders, "Orders")',
       'ContainerDb(orders_db, "DB")',
+      'Rel(repo_a, orders_db, "")',
+      'Rel(repo_b, orders_db, "")',
+      'Rel(orders, orders_db, "")',
+      "@enduml",
+    ].join("\n");
+    const { fixes, content } = await pumlFix(puml, "orders_db");
+    // The owner choice is part of the fix description, visible under --fix.
+    expect(fixes[0].description).toContain(
+      "several owners (repo_a, repo_b) — picked repo_a",
+    );
+    // The plain consumer is still routed through the first owner…
+    expect(content).toContain("Rel(orders, repo_a");
+    // …but the co-owner keeps its own DB edge, with a warning.
+    expect(content).toContain('Rel(repo_b, orders_db, "")');
+    expect(content).not.toContain("Rel(repo_b, repo_a");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toMatch(
+      /^fix dbPerService: "repo_b" also owns orders_db/,
+    );
+  });
+
+  it("among several owners prefers the one in the DB's boundary", async () => {
+    vi.spyOn(consola, "warn").mockImplementation(() => {});
+    const puml = [
+      "@startuml",
+      STDLIB,
+      'Container(repo_a, "A", $tags="repo")',
+      'System_Boundary(shop, "Shop") {',
+      '  Container(repo_b, "B", $tags="repo")',
+      '  ContainerDb(orders_db, "DB")',
+      "}",
       'Rel(repo_a, orders_db, "")',
       'Rel(repo_b, orders_db, "")',
       "@enduml",
     ].join("\n");
-    const { content } = await pumlFix(puml, "orders_db");
-    expect(warn).toHaveBeenCalled();
-    const msg = String(warn.mock.calls[0][0]);
-    expect(msg).toContain("multiple tagged accessors");
-    expect(msg).toContain("repo_a");
-    expect(msg).toContain("repo_b");
-    // repo_b gets rewired through repo_a (first tagged owner)
-    expect(content).toContain("Rel(repo_b, repo_a");
+    const { model } = await loadPumlString(puml);
+    expect(dbPerServiceRule.check(model)).toHaveLength(1);
+    const { fixes } = await pumlFix(puml, "orders_db");
+    // Both are owners, so nothing is rewired — the warning says so.
+    expect(fixes).toEqual([]);
+    expect(consola.warn).toHaveBeenCalledWith(
+      expect.stringContaining('"repo_a" also owns orders_db'),
+    );
   });
 
-  it("warns when no accessor is tagged and falls back to the first one", async () => {
+  it("withholds the fix when no accessor is tagged and none is closest", async () => {
     const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
     const puml = [
       "@startuml",
@@ -216,12 +279,97 @@ describe("dbPerServiceRule.fix", () => {
       'Rel(beta, orders_db, "")',
       "@enduml",
     ].join("\n");
+    const { fixes } = await pumlFix(puml, "orders_db");
+    expect(fixes).toEqual([]);
+    expect(String(warn.mock.calls[0][0])).toBe(
+      "fix dbPerService: cannot tell which of alpha, beta owns orders_db — tag the owner repo/relay and re-run",
+    );
+  });
+
+  it("without a tagged owner, picks the accessor in the DB's own boundary", async () => {
+    const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
+    const puml = [
+      "@startuml",
+      STDLIB,
+      'System_Boundary(shop, "Shop") {',
+      '  Container(orders, "Orders")',
+      '  ContainerDb(orders_db, "Orders DB", "PostgreSQL")',
+      "}",
+      'System_Boundary(fin, "Finance") {',
+      '  Container(billing, "Billing")',
+      "}",
+      'Rel(orders, orders_db, "reads", "SQL")',
+      'Rel(billing, orders_db, "reads", "SQL")',
+      "@enduml",
+    ].join("\n");
+    const { fixes, content } = await pumlFix(puml, "orders_db");
+    expect(warn).not.toHaveBeenCalled();
+    // billing (alphabetically first) is NOT made the owner.
+    expect(content).toContain('Rel(orders, orders_db, "reads", "SQL")');
+    expect(content).toContain('Rel(billing, orders, "reads")');
+    expect(fixes[0].description).toBe(
+      'Redirect access to orders_db through orders (owner inferred: no repo/relay accessor; orders is the closest one, in "shop" — tag it repo/relay to make this explicit)',
+    );
+  });
+
+  it("without a tagged owner, falls back to an enclosing boundary", async () => {
+    vi.spyOn(consola, "warn").mockImplementation(() => {});
+    const puml = [
+      "@startuml",
+      STDLIB,
+      'System_Boundary(shop, "Shop") {',
+      '  Container(orders, "Orders")',
+      '  Boundary(data, "Data") {',
+      '    ContainerDb(orders_db, "Orders DB")',
+      "  }",
+      "}",
+      'Container(billing, "Billing")',
+      'Rel(orders, orders_db, "")',
+      'Rel(billing, orders_db, "")',
+      "@enduml",
+    ].join("\n");
+    const { fixes, content } = await pumlFix(puml, "orders_db");
+    expect(content).toContain('Rel(billing, orders, "")');
+    expect(fixes[0].description).toContain(
+      'orders is the closest one, in "shop"',
+    );
+  });
+
+  it("withholds when the closest boundary holds two accessors", async () => {
+    vi.spyOn(consola, "warn").mockImplementation(() => {});
+    const puml = [
+      "@startuml",
+      STDLIB,
+      'System_Boundary(shop, "Shop") {',
+      '  Container(a, "A")',
+      '  Container(b, "B")',
+      '  ContainerDb(orders_db, "Orders DB")',
+      "}",
+      'Rel(a, orders_db, "")',
+      'Rel(b, orders_db, "")',
+      "@enduml",
+    ].join("\n");
+    const { fixes } = await pumlFix(puml, "orders_db");
+    expect(fixes).toEqual([]);
+  });
+
+  it("rewrites every edge from an accessor to the DB, not just the first", async () => {
+    vi.spyOn(consola, "info").mockImplementation(() => {});
+    const puml = [
+      "@startuml",
+      STDLIB,
+      'Container(orders_repo, "Repo", $tags="repo")',
+      'Container(billing, "Billing")',
+      'ContainerDb(orders_db, "DB")',
+      'Rel(orders_repo, orders_db, "")',
+      'Rel(billing, orders_db, "reads")',
+      'Rel(billing, orders_db, "writes")',
+      "@enduml",
+    ].join("\n");
     const { content } = await pumlFix(puml, "orders_db");
-    expect(warn).toHaveBeenCalled();
-    const msg = String(warn.mock.calls[0][0]);
-    expect(msg).toContain("no repo/relay tagged accessor");
-    // beta gets rewired through alpha (first in declaration order)
-    expect(content).toContain("Rel(beta, alpha");
+    expect(content).toContain('Rel(billing, orders_repo, "reads")');
+    expect(content).toContain('Rel(billing, orders_repo, "writes")');
+    expect(content).not.toContain("Rel(billing, orders_db");
   });
 
   it("emits no warning when only one accessor is tagged", async () => {
@@ -472,5 +620,150 @@ describe("dbPerServiceRule.fix — cross-boundary redirect", () => {
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("would create a dependency cycle"),
     );
+  });
+});
+
+describe("dbPerServiceRule.fix — keeps the relation's macro", () => {
+  it("rewires a Rel_D without turning it into Rel", async () => {
+    const { model, source } = await loadPumlString(
+      [
+        "@startuml",
+        'Container(orders_repo, "Repo", $tags="repo")',
+        'Container(billing, "Billing")',
+        'ContainerDb(orders_db, "Orders DB")',
+        'Rel(orders_repo, orders_db, "SQL")',
+        'Rel_D(billing, orders_db, "reads", "SQL")',
+        "@enduml",
+      ].join("\n"),
+    );
+    const fixes = dbPerServiceRule.fix!({
+      model,
+      violations: dbPerServiceRule.check(model),
+      syntax: plantumlSyntax,
+      options: undefined,
+      readSource: () => source,
+    });
+    const { content } = applyEdits(
+      source,
+      fixes.flatMap((f) => f.edits),
+    );
+    expect(content).toContain('Rel_D(billing, orders_repo, "reads")');
+  });
+});
+
+describe("dbPerServiceRule — transactional outbox relay", () => {
+  const outbox = (relayTags: readonly string[], relayName = "outbox_relay") =>
+    buildModel([
+      { name: "orders", relations: [{ to: "orders_repo" }] },
+      { name: "orders_repo", tags: ["repo"], relations: [{ to: "orders_db" }] },
+      {
+        name: relayName,
+        tags: relayTags,
+        relations: [{ to: "orders_db" }, { to: "events" }],
+      },
+      dbSpec(),
+      { name: "events", kind: "ContainerQueue" },
+    ]);
+
+  it("a relay reading the DB next to its repo doesn't make it shared", () => {
+    expect(dbPerServiceRule.check(outbox(["relay"]))).toEqual([]);
+    expect(dbPerServiceRule.check(outbox(["Relay"]))).toEqual([]);
+    // Recognised by name too.
+    expect(dbPerServiceRule.check(outbox([], "ordersRelay"))).toEqual([]);
+  });
+
+  test.prop([fc.boolean()])(
+    "the relay exemption follows ownerTags",
+    (withRelay) => {
+      const ownerTags = withRelay ? ["repo", "relay"] : ["repo"];
+      expect(
+        dbPerServiceRule.check(outbox(["relay"]), { ownerTags }),
+      ).toHaveLength(withRelay ? 0 : 1);
+    },
+  );
+
+  it("the fix doesn't rewire the relay", () => {
+    const model = buildModel([
+      { name: "orders_repo", tags: ["repo"], relations: [{ to: "orders_db" }] },
+      {
+        name: "outbox_relay",
+        tags: ["relay"],
+        relations: [{ to: "orders_db" }],
+      },
+      { name: "billing", relations: [{ to: "orders_db" }] },
+      dbSpec(),
+    ]);
+    const violations = dbPerServiceRule.check(model);
+    expect(violations[0].message).toBe(
+      "shared between billing, orders_repo — each database should have a single owner",
+    );
+    const fixes = dbPerServiceRule.fix!({
+      model,
+      violations,
+      syntax: plantumlSyntax,
+      options: undefined,
+    });
+    expect(fixes).toHaveLength(1);
+    expect(fixes[0].description).toBe(
+      "Redirect access to orders_db through orders_repo",
+    );
+    expect(fixes[0].edits).toHaveLength(1);
+  });
+});
+
+describe("dbPerServiceRule — only our own software and databases", () => {
+  it("a Person or an external system reaching the DB is not an owner", () => {
+    const model = buildModel([
+      { name: "admin", kind: "Person", relations: [{ to: "orders_db" }] },
+      {
+        name: "legacy",
+        kind: "System",
+        external: true,
+        relations: [{ to: "orders_db" }],
+      },
+      { name: "orders", relations: [{ to: "orders_db" }] },
+      dbSpec(),
+    ]);
+    expect(dbPerServiceRule.check(model)).toEqual([]);
+  });
+
+  it("an external database shared by two services is not ours to split", () => {
+    const model = buildModel([
+      { name: "a", relations: [{ to: "partner_db" }] },
+      { name: "b", relations: [{ to: "partner_db" }] },
+      { ...dbSpec("partner_db"), external: true },
+    ]);
+    expect(dbPerServiceRule.check(model)).toEqual([]);
+    expect(
+      dbPerServiceRule.fix!({
+        model,
+        violations: [
+          { target: "partner_db", targetKind: "element", message: "" },
+        ],
+        syntax: plantumlSyntax,
+        options: undefined,
+      }),
+    ).toEqual([]);
+  });
+
+  it("owner tags match case-insensitively", async () => {
+    vi.spyOn(consola, "warn").mockImplementation(() => {});
+    const { fixes, content } = await pumlFix(
+      [
+        "@startuml",
+        STDLIB,
+        'Container(main, "Main", $tags="REPO")',
+        'Container(billing, "Billing")',
+        'ContainerDb(orders_db, "DB")',
+        'Rel(main, orders_db, "")',
+        'Rel(billing, orders_db, "")',
+        "@enduml",
+      ].join("\n"),
+      "orders_db",
+    );
+    expect(fixes[0].description).toBe(
+      "Redirect access to orders_db through main",
+    );
+    expect(content).toContain('Rel(billing, main, "")');
   });
 });

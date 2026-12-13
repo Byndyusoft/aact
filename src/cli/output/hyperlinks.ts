@@ -1,4 +1,5 @@
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import terminalLink from "terminal-link";
 
@@ -108,6 +109,18 @@ const resolveFileOpener = (override?: FileOpener): FileOpener => {
   return "vscode";
 };
 
+/**
+ * Percent-encode a filesystem path for the path part of an editor
+ * deeplink. `encodeURI` keeps `/` and `:` (drive letters) but leaves `#`
+ * and `?`, which would end the path early, so those are encoded too.
+ * Backslashes become `/` first — Windows paths are valid URI paths only
+ * in their forward-slash form.
+ */
+const encodeDeeplinkPath = (file: string): string =>
+  encodeURI(file.replaceAll("\\", "/"))
+    .replaceAll("#", "%23")
+    .replaceAll("?", "%3F");
+
 const buildFileUri = (
   loc: SourceLocation,
   opener: FileOpener,
@@ -121,9 +134,11 @@ const buildFileUri = (
   // `fileOpener` — inside the editor's own terminal there's
   // nothing to "open in", we're already there.
   if (TERM_PROGRAM === "vscode" || CURSOR_TRACE_ID) {
-    return `file://${loc.file}:${lineCol}`;
+    // `pathToFileURL` percent-encodes spaces (Windows profile paths),
+    // non-ASCII and reserved characters, and adds the drive-letter slash.
+    return `${pathToFileURL(loc.file).href}:${lineCol}`;
   }
-  return `${opener}://file/${loc.file}:${lineCol}`;
+  return `${opener}://file/${encodeDeeplinkPath(loc.file)}:${lineCol}`;
 };
 
 /**

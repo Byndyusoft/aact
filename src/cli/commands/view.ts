@@ -5,11 +5,14 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { AactConfig } from "../../config";
-import type { Renderer } from "../output";
+import { loadAndValidateConfig } from "../loadConfig";
+import type { Diagnostic, Renderer } from "../output";
 import { ToolError } from "../output";
+import { findFreePort } from "../portProbe";
 import type { ExecuteResult } from "../run";
 import { cliCommandWithConfig } from "../run";
 import { configArg } from "../sharedArgs";
+import { sourceArg } from "../sourceArg";
 
 /**
  * Public `data` envelope for `aact view`. Stays minimal — the
@@ -38,8 +41,16 @@ export interface ViewData {
  */
 interface ViewCompanionModule {
   readonly runWorkbench: (options: {
-    readonly config: AactConfig;
+    /** `null`: no config yet — the workbench shows how to create one
+     *  and calls `loadConfig` when a config file appears in `cwd`.
+     *  Older companions reject it and exit 2 (view.bootFailed). */
+    readonly config: AactConfig | null;
     readonly configPath: string | null;
+    readonly loadConfig?: () => Promise<{
+      readonly config: AactConfig;
+      readonly configPath: string | null;
+    }>;
+    readonly cwd?: string;
     readonly port?: number;
     readonly noOpen?: boolean;
     /** Baseline input for diff mode: file path, git ref
@@ -50,7 +61,11 @@ interface ViewCompanionModule {
     /** Optional explicit format hint for the baseline — useful for
      *  stdin input or non-canonical extensions. */
     readonly diffBaselineFormat?: string;
-  }) => Promise<{ readonly exitCode: 0 | 2; readonly url?: string | null }>;
+  }) => Promise<{
+    readonly exitCode: 0 | 2;
+    readonly url?: string | null;
+    readonly error?: string;
+  }>;
 }
 
 const isModuleNotFound = (error: unknown): boolean => {
@@ -286,10 +301,14 @@ const loadCompanion = async (): Promise<ViewCompanionModule> => {
 interface ViewArgs {
   readonly config?: string;
   readonly port?: string;
-  readonly "no-open"?: boolean;
+  /** citty folds `--no-open` into `open: false`; default true. */
+  readonly open?: boolean;
   readonly diff?: string;
   readonly "diff-format"?: string;
 }
+
+const DEFAULT_PORT = 3000;
+const MAX_AUTO_PORT = 3100;
 
 const parsePort = (raw: string | undefined): number | undefined => {
   if (raw === undefined) return undefined;
@@ -310,26 +329,52 @@ const parsePort = (raw: string | undefined): number | undefined => {
 };
 
 export const executeView = async (
-  config: AactConfig,
+  config: AactConfig | null,
   args: ViewArgs,
   configPath: string | null,
 ): Promise<ExecuteResult<ViewData>> => {
   const companion = await loadCompanion();
-  const port = parsePort(args.port);
+  // No --port: probe 3000.. ourselves on IPv4 *and* IPv6 (wildcard and
+  // loopback). The companion's picker checks fewer addresses and hands
+  // out a port another local server already answers `localhost` on.
+  const port =
+    parsePort(args.port) ?? (await findFreePort(DEFAULT_PORT, MAX_AUTO_PORT));
   const result = await companion.runWorkbench({
     config,
     configPath,
+    ...(config === null
+      ? {
+          cwd: process.cwd(),
+          loadConfig: async () => {
+            const loaded = await loadAndValidateConfig();
+            return { config: loaded.config, configPath: loaded.configPath };
+          },
+        }
+      : {}),
     ...(port === undefined ? {} : { port }),
-    noOpen: args["no-open"] === true,
+    noOpen: args.open === false,
     ...(args.diff ? { diffBaseline: args.diff } : {}),
     ...(args["diff-format"] ? { diffBaselineFormat: args["diff-format"] } : {}),
   });
+  // A companion that failed to boot says why (newer @aact/view); an
+  // older one only printed it to stderr, so fall back to a generic note.
+  const diagnostics: Diagnostic[] =
+    result.exitCode === 2
+      ? [
+          {
+            kind: "view.bootFailed",
+            message: result.error ?? "aact view failed to start",
+            severity: "error",
+          },
+        ]
+      : [];
   return {
     data: {
       companion: "@aact/view",
       url: result.url ?? null,
     },
     exitCode: result.exitCode,
+    ...(diagnostics.length > 0 ? { diagnostics } : {}),
   };
 };
 
@@ -349,14 +394,19 @@ export const view = cliCommandWithConfig({
       "Open the local architecture workbench in a browser (requires @aact/view)",
   },
   args: {
+    ...sourceArg,
     ...configArg,
     port: {
       type: "string",
       description: "Port to bind the workbench server (default: auto-pick)",
     },
-    "no-open": {
+    // Declared positively: citty parses `--no-open` as `open: false`, so
+    // a `"no-open"` key would never be set.
+    open: {
       type: "boolean",
-      description:
+      default: true,
+      description: "Auto-open the workbench in a browser (default)",
+      negativeDescription:
         "Print the URL instead of auto-opening a browser (CI / headless)",
     },
     diff: {
@@ -375,4 +425,8 @@ export const view = cliCommandWithConfig({
     const args = ctx.args as ViewArgs;
     return executeView(config, args, execContext.configPath);
   },
+  // No config anywhere: open the workbench on its "run aact init"
+  // screen rather than failing; it picks the config up once written.
+  executeWithoutConfig: async (ctx) =>
+    executeView(null, ctx.args as ViewArgs, null),
 });
