@@ -16,6 +16,8 @@
 import type { IToken } from "chevrotain";
 import { createToken, Lexer } from "chevrotain";
 
+import { skipGrammarValidations } from "../../_shared/grammarValidation";
+
 // ── Whitespace and comments ────────────────────────────────────────────
 
 /** Skipped horizontal whitespace. A UTF-8 BOM (`U+FEFF`) counts as
@@ -490,4 +492,5 @@ export const allTokens = [
 export const C4PumlLexer = new Lexer(allTokens, {
   // Position tracking is mandatory for SourceLocation contract.
   positionTracking: "full",
+  skipValidations: skipGrammarValidations,
 });

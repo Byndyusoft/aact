@@ -12,6 +12,8 @@
 
 import { createToken, Lexer } from "chevrotain";
 
+import { skipGrammarValidations } from "../../_shared/grammarValidation";
+
 // ── Whitespace and comments ────────────────────────────────────────────
 
 /** Skipped. Also swallows a UTF-8 byte-order mark (`U+FEFF`), which
@@ -408,4 +410,5 @@ export const allTokens = [
 export const StructurizrLexer = new Lexer(allTokens, {
   // Position tracking is mandatory for our SourceLocation contract.
   positionTracking: "full",
+  skipValidations: skipGrammarValidations,
 });

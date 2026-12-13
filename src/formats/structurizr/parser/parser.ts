@@ -37,6 +37,7 @@
 import type { IToken } from "chevrotain";
 import { CstParser } from "chevrotain";
 
+import { skipGrammarValidations } from "../../_shared/grammarValidation";
 import {
   allTokens,
   BangConst,
@@ -96,6 +97,7 @@ class StructurizrParser extends CstParser {
     super(allTokens, {
       recoveryEnabled: true,
       maxLookahead: 4,
+      skipValidations: skipGrammarValidations,
     });
     this.performSelfAnalysis();
   }

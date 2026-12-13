@@ -23,6 +23,7 @@
 
 import { CstParser } from "chevrotain";
 
+import { skipGrammarValidations } from "../../_shared/grammarValidation";
 import {
   allTokens,
   BareText,
@@ -119,6 +120,7 @@ class C4PumlParser extends CstParser {
     super(allTokens, {
       recoveryEnabled: true,
       maxLookahead: 4,
+      skipValidations: skipGrammarValidations,
     });
     this.performSelfAnalysis();
   }
