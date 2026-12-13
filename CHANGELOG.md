@@ -119,6 +119,18 @@ upgrading a CI gate.
 
 ### Added
 
+- **`aact view` redesign.** The workbench is drawn in C4 notation and
+  adds:
+  - violations and loader warnings on the canvas, grouped by rule in the
+    side panel, with source links;
+  - drill-down into a system that shows its neighbours, and focus on one
+    or two steps of neighbours (`H`);
+  - removed elements and relations drawn in place in `--diff` mode;
+  - search (`⌘K` or `/`) over elements and relations;
+  - a step-by-step cycle view;
+  - SVG and PNG export;
+  - a "run `npx aact init`" page when there is no config, which loads
+    the model as soon as one is written.
 - `aact view <source>` accepts a positional source, like `model`, `check`
   and `analyze`.
 - `acyclic` names the shortest cycle through each element
