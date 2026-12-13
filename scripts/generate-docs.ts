@@ -13,7 +13,7 @@
  *
  * Runtime objects are loaded through jiti so this script can read the
  * live registries without a build step; type stripping handles the
- * script itself. `src/cli/index.ts` is NOT imported — it calls
+ * script itself. `src/cli/index.ts` / `root.ts` are NOT imported — it calls
  * `runMain` on load; the individual command objects are imported instead.
  */
 
@@ -274,7 +274,7 @@ const { ruleRegistry } = await jiti.import<{
   ruleRegistry: readonly RuleLike[];
 }>("../src/rules/registry");
 
-// Order mirrors the subCommands block in src/cli/index.ts.
+// Order mirrors the subCommands block in src/cli/root.ts.
 const commandSpecs: readonly [file: string, name: string][] = [
   ["init", "init"],
   ["check", "check"],
