@@ -2,6 +2,7 @@ import {
   MAX_NESTING_DEPTH,
   parseSource,
 } from "../../../../src/formats/structurizr/parser";
+import { timeBudget } from "../../../helpers/timeBudget";
 
 const parse = (src: string) => parseSource(src, "test.dsl");
 
@@ -37,7 +38,7 @@ describe("Structurizr parser — robustness", () => {
     const started = performance.now();
     parse(src);
     // Quadratic re-scanning took seconds on this input.
-    expect(performance.now() - started).toBeLessThan(2000);
+    expect(performance.now() - started).toBeLessThan(timeBudget(2000));
   });
 
   it("still parses closed block comments", () => {
@@ -80,6 +81,6 @@ describe("Structurizr parser — robustness", () => {
     const { parseErrors, model } = parse(lines.join("\n"));
     expect(parseErrors).toEqual([]);
     expect(Object.keys(model.elements)).toHaveLength(n);
-    expect(performance.now() - started).toBeLessThan(5000);
+    expect(performance.now() - started).toBeLessThan(timeBudget(5000));
   });
 });

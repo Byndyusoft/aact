@@ -8,6 +8,7 @@ import {
   stripPlantumlNative,
   stripPreprocessor,
 } from "../../../../src/formats/plantuml/parser/preParse";
+import { timeBudget } from "../../../helpers/timeBudget";
 
 const FILE = "test.puml";
 
@@ -406,7 +407,7 @@ describe("PUML preParse — notes are line-leading only", () => {
     const started = performance.now();
     const out = stripPlantumlNative(src);
     expect(out).toBe(src);
-    expect(performance.now() - started).toBeLessThan(2000);
+    expect(performance.now() - started).toBeLessThan(timeBudget(2000));
   });
 });
 

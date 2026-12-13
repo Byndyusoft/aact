@@ -1,11 +1,14 @@
 import { pathToFileURL } from "node:url";
 
+import path from "pathe";
+
 import type {
   CheckData,
   CheckViolation,
 } from "../../../src/cli/commands/check";
 import { checkSarifAdapter } from "../../../src/cli/commands/checkSarif";
 import type { CliEnvelope } from "../../../src/cli/output";
+import { computeRepoRoot } from "../../../src/cli/output/sarifUri";
 import { ruleRegistry } from "../../../src/rules/registry";
 
 const envelopeWith = (
@@ -195,7 +198,14 @@ describe("checkSarifAdapter — repo-relative artifact URIs", () => {
     const log = checkSarifAdapter(envelopeWith([insideCwd]));
     const artifact =
       log.runs[0].results[0].locations[0].physicalLocation.artifactLocation;
-    expect(artifact.uri).toBe("architecture.puml");
+    // Relative to the git top-level, which is cwd in a plain checkout but
+    // not in a sandbox nested inside the repository (Stryker).
+    expect(artifact.uri).toBe(
+      path.relative(
+        computeRepoRoot(),
+        path.join(process.cwd(), "architecture.puml"),
+      ),
+    );
     expect(artifact.uriBaseId).toBe("SRCROOT");
   });
 

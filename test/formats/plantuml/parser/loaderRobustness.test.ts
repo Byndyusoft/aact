@@ -14,6 +14,7 @@ import {
   unterminatedBlockComment,
 } from "../../../../src/formats/plantuml/parser/preParse";
 import type { Element } from "../../../../src/model";
+import { timeBudget } from "../../../helpers/timeBudget";
 
 const FILE = "test.puml";
 
@@ -88,7 +89,7 @@ describe("PUML block comments", () => {
     const src = `@startuml\nContainer(a, "A")\n${"/' x\n".repeat(50_000)}`;
     const started = performance.now();
     const result = parseSource(src, FILE);
-    expect(performance.now() - started).toBeLessThan(3000);
+    expect(performance.now() - started).toBeLessThan(timeBudget(3000));
     expect(result.parseErrors).toEqual([
       expect.objectContaining({
         message: expect.stringMatching(/Unterminated block comment/),

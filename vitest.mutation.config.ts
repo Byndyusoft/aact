@@ -13,5 +13,8 @@ export default defineConfig({
     restoreMocks: true,
     include: ["test/**/*.test.ts"],
     exclude: ["test/e2e/**", "examples/**"],
+    // Instrumented code runs several times slower: widen the wall-clock
+    // budgets of the "stays linear" tests (test/helpers/timeBudget.ts).
+    env: { AACT_TIME_BUDGET_SCALE: "10" },
   },
 });
