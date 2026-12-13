@@ -1,0 +1,37 @@
+@startuml
+!include <C4/C4_Container>
+
+System_Boundary(orders, "Orders") {
+  Container(order_commands, "Place an order", "HTTP")
+  Container(orders_repo, "Order repository", "SQL", $tags="repo")
+  ContainerDb(orders_db, "Orders and outbox", "PostgreSQL")
+  Container(orders_relay, "Outbox relay", "Worker", $tags="relay")
+  ContainerQueue(order_placed, "OrderPlaced", "Kafka")
+
+  Container(order_queries, "List my orders", "HTTP")
+  Container(history_indexer, "Build order history", "Worker")
+  Container(history_repo, "Order history repository", "SQL", $tags="repo")
+  ContainerDb(history_db, "Order history", "PostgreSQL")
+}
+
+Container(warehouse, "Prepare shipment", "Worker")
+Container(confirmation, "Send order confirmation", "Worker")
+ContainerQueue(warehouse_dlq, "Failed warehouse messages", "Kafka", $tags="dlq")
+
+' Commands and events
+Rel(order_commands, orders_repo, "Save order and event", "HTTP", $tags="rw")
+Rel(orders_repo, orders_db, "Write in one transaction", "SQL")
+Rel(orders_relay, orders_db, "Read outbox", "SQL")
+Rel(orders_relay, order_placed, "Publish", "Kafka", $tags="async")
+
+' Arrows from a topic show event delivery, not who opens the connection.
+Rel(order_placed, history_indexer, "OrderPlaced", "Kafka", $tags="async")
+Rel(order_placed, warehouse, "OrderPlaced", "Kafka", $tags="async")
+Rel(order_placed, confirmation, "OrderPlaced", "Kafka", $tags="async")
+Rel(warehouse, warehouse_dlq, "Retries exhausted", "Kafka", $tags="async")
+
+' Queries and the read model
+Rel(history_indexer, history_repo, "Update history", "HTTP", $tags="rw")
+Rel(order_queries, history_repo, "Read history", "HTTP", $tags="ro")
+Rel(history_repo, history_db, "Store and retrieve history", "SQL")
+@enduml

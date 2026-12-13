@@ -1,0 +1,23 @@
+@startuml
+!include <C4/C4_Container>
+
+Container(storefront, "Storefront", "HTTP")
+Container(delivery_time, "Estimate delivery time", "HTTP")
+Container(estimate_repo, "Local delivery estimates", "SQL", $tags="repo")
+ContainerDb(estimates, "Estimates by route", "PostgreSQL")
+Container(updater, "Update estimates", "Worker")
+ContainerQueue(updates, "Delivery estimates changed", "Kafka")
+Container(carrier_adapter, "Carrier adapter", "HTTP", $tags="acl")
+System_Ext(carrier, "Delivery provider")
+
+' The customer request only needs local data.
+Rel(storefront, delivery_time, "When will it arrive?", "HTTP")
+Rel(delivery_time, estimate_repo, "Read local estimate", "HTTP", $tags="ro")
+Rel(estimate_repo, estimates, "Read and write", "SQL")
+
+' The feed is refreshed independently of customer requests.
+Rel(carrier_adapter, carrier, "Fetch changes", "HTTPS via API Gateway")
+Rel(carrier_adapter, updates, "Publish update", "Kafka", $tags="async")
+Rel(updates, updater, "Deliver update", "Kafka", $tags="async")
+Rel(updater, estimate_repo, "Apply update", "HTTP", $tags="rw")
+@enduml
