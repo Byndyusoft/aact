@@ -261,7 +261,13 @@ export interface ViewError {
 
 export type ServerMessage =
   | { readonly type: "model-update"; readonly envelope: ModelEnvelope }
-  | { readonly type: "model-error"; readonly error: ViewError };
+  | { readonly type: "model-error"; readonly error: ViewError }
+  | { readonly type: "waiting"; readonly dir: string };
+
+/** `/api/model` before any config exists. */
+export interface WaitingState {
+  readonly waiting: { readonly dir: string };
+}
 
 /**
  * One step on the drill-down stack. `landscape` is the implicit

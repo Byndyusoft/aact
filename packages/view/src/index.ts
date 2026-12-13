@@ -16,6 +16,7 @@ import type {
   ViewError,
 } from "./server.js";
 import { startServer } from "./server.js";
+import type { WatcherHandle } from "./watcher.js";
 import { startWatcher } from "./watcher.js";
 
 /**
@@ -26,8 +27,17 @@ import { startWatcher } from "./watcher.js";
  * time. It just hosts the UI on top of what's already in memory.
  */
 export interface RunWorkbenchOptions {
-  /** Loaded + validated `aact.config.ts` payload. */
-  readonly config: AactConfig;
+  /** Loaded + validated `aact.config.ts` payload. `null` when there
+   *  is none yet: the workbench shows how to create one and calls
+   *  `loadConfig` whenever something changes in `cwd`. */
+  readonly config: AactConfig | null;
+  /** Loads the config once one exists; throws while there is none. */
+  readonly loadConfig?: () => Promise<{
+    readonly config: AactConfig;
+    readonly configPath: string | null;
+  }>;
+  /** Directory watched for a new config; defaults to `process.cwd()`. */
+  readonly cwd?: string;
   /** Absolute path to the resolved config file, or `null` when the
    *  caller (rarely) skipped config discovery. */
   readonly configPath: string | null;
@@ -60,6 +70,15 @@ export interface RunWorkbenchResult {
    *  into a `view.bootFailed` diagnostic so `--json` callers see it. */
   readonly error?: string;
 }
+
+/** Options once a config is in hand. */
+type Loaded = RunWorkbenchOptions & { readonly config: AactConfig };
+
+/** The loader's "no config anywhere" error (a ToolError kind). */
+const isMissingConfig = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  (error as { kind?: unknown }).kind === "config.missingSource";
 
 const sourceOf = (config: AactConfig): string =>
   typeof config.source === "string" ? config.source : config.source.path;
@@ -111,7 +130,7 @@ const readAactVersion = async (): Promise<string> => {
 };
 
 const loadDiffBaseline = async (
-  options: RunWorkbenchOptions,
+  options: Loaded,
 ): Promise<CachedBaseline | undefined> => {
   if (!options.diffBaseline) return undefined;
   // Same as `aact diff`: a baseline in the configured format is read
@@ -146,7 +165,7 @@ const loadDiffBaseline = async (
  *  Mirrors the wider `aact model --json` envelope so the SPA can
  *  reuse aact's contract — schemaVersion stays at `1`. */
 const buildEnvelope = async (
-  options: RunWorkbenchOptions,
+  options: Loaded,
   aactVersion: string,
   baseline: CachedBaseline | undefined,
 ): Promise<ModelEnvelope> => {
@@ -205,14 +224,17 @@ const buildReloadError = (
   options: RunWorkbenchOptions,
   error: unknown,
   startedAt: number,
-): ViewError => ({
-  message: error instanceof Error ? error.message : String(error),
-  source: sourceOf(options.config),
-  configPath: options.configPath,
-  durationMs: Math.round(performance.now() - startedAt),
-  at: new Date().toISOString(),
-  ...withLocation(errorLocation(error, sourceOf(options.config))),
-});
+): ViewError => {
+  const source = options.config ? sourceOf(options.config) : "";
+  return {
+    message: error instanceof Error ? error.message : String(error),
+    source,
+    configPath: options.configPath,
+    durationMs: Math.round(performance.now() - startedAt),
+    at: new Date().toISOString(),
+    ...withLocation(errorLocation(error, source)),
+  };
+};
 
 const withLocation = (
   location: ErrorLocation | undefined,
@@ -246,15 +268,21 @@ export const runWorkbench = async (
 
   try {
     const authToken = createAuthToken();
+    const dir = options.cwd ?? process.cwd();
+    let loaded: Loaded | null = options.config ? (options as Loaded) : null;
+    if (!loaded && !options.loadConfig) {
+      throw new Error("No aact config to show, and no way to load one.");
+    }
     // Load the diff baseline once at boot — git refs are immutable
     // and file paths are taken at session start. The watcher only
     // tracks the current side; baseline never reloads.
-    const baseline = await loadDiffBaseline(options);
-    const envelope = await buildEnvelope(options, aactVersion, baseline);
+    let baseline = loaded ? await loadDiffBaseline(loaded) : undefined;
     server = await startServer({
       ...(options.port === undefined ? {} : { port: options.port }),
       ...(options.noOpen === undefined ? {} : { noOpen: options.noOpen }),
-      initialEnvelope: envelope,
+      initialEnvelope: loaded
+        ? await buildEnvelope(loaded, aactVersion, baseline)
+        : { waiting: { dir } },
       authToken,
     });
 
@@ -268,36 +296,78 @@ export const runWorkbench = async (
       // eslint-disable-next-line no-console
       console.log(`  diff baseline: ${baseline.source} (${baseline.format})`);
     }
-    // eslint-disable-next-line no-console
-    console.log(
-      `  watching ${sourceOf(options.config)} for changes (Ctrl-C to stop)`,
-    );
 
-    const watcher = startWatcher({
-      paths: [sourceOf(options.config)],
-      onChange: async () => {
-        const startedAt = performance.now();
-        try {
-          const next = await buildEnvelope(options, aactVersion, baseline);
-          server?.broadcast(next);
-          // eslint-disable-next-line no-console
-          console.log(
-            `  ↻ reloaded (${Object.keys(next.data.model.elements).length} elements, ${next.data.issues.length} issues)`,
-          );
-        } catch (error) {
-          const viewError = buildReloadError(options, error, startedAt);
-          server?.broadcastError(viewError);
-          // eslint-disable-next-line no-console
-          console.error(`  ✗ reload failed: ${viewError.message}`);
-        }
-      },
-      onError: (error) => {
-        const viewError = buildReloadError(options, error, performance.now());
+    const reload = async (current: Loaded): Promise<void> => {
+      const startedAt = performance.now();
+      try {
+        const next = await buildEnvelope(current, aactVersion, baseline);
+        server?.broadcast(next);
+        // eslint-disable-next-line no-console
+        console.log(
+          `  ↻ reloaded (${Object.keys(next.data.model.elements).length} elements, ${next.data.issues.length} issues)`,
+        );
+      } catch (error) {
+        const viewError = buildReloadError(current, error, startedAt);
         server?.broadcastError(viewError);
         // eslint-disable-next-line no-console
-        console.error(`  ✗ watcher failed: ${viewError.message}`);
-      },
-    });
+        console.error(`  ✗ reload failed: ${viewError.message}`);
+      }
+    };
+    const onWatchError = (error: unknown): void => {
+      const viewError = buildReloadError(
+        loaded ?? options,
+        error,
+        performance.now(),
+      );
+      server?.broadcastError(viewError);
+      // eslint-disable-next-line no-console
+      console.error(`  ✗ watcher failed: ${viewError.message}`);
+    };
+    const watchSource = (current: Loaded): WatcherHandle => {
+      // eslint-disable-next-line no-console
+      console.log(
+        `  watching ${sourceOf(current.config)} for changes (Ctrl-C to stop)`,
+      );
+      return startWatcher({
+        paths: [sourceOf(current.config)],
+        onChange: () => reload(current),
+        onError: onWatchError,
+      });
+    };
+
+    let watcher: WatcherHandle;
+    if (loaded) {
+      watcher = watchSource(loaded);
+    } else {
+      // eslint-disable-next-line no-console
+      console.log(
+        `  no aact config in ${dir} — run \`npx aact init\`; waiting for one (Ctrl-C to stop)`,
+      );
+      // Wait for a config to appear next to us, then switch to
+      // watching the source it names.
+      const { loadConfig } = options;
+      if (!loadConfig) throw new Error("unreachable: checked above");
+      const waitWatcher: WatcherHandle = startWatcher({
+        paths: [dir],
+        depth: 0,
+        onChange: async () => {
+          if (loaded) return;
+          try {
+            const found = await loadConfig();
+            loaded = { ...options, ...found };
+          } catch (error) {
+            if (!isMissingConfig(error)) onWatchError(error);
+            return;
+          }
+          baseline = await loadDiffBaseline(loaded).catch(() => undefined);
+          await reload(loaded);
+          watcher = watchSource(loaded);
+          await waitWatcher.close();
+        },
+        onError: onWatchError,
+      });
+      watcher = waitWatcher;
+    }
 
     await new Promise<void>((resolve) => {
       const cleanup = (signal: NodeJS.Signals): void => {

@@ -101,7 +101,13 @@ export interface ErrorLocation {
 
 export type ServerMessage =
   | { readonly type: "model-update"; readonly envelope: ModelEnvelope }
-  | { readonly type: "model-error"; readonly error: ViewError };
+  | { readonly type: "model-error"; readonly error: ViewError }
+  | { readonly type: "waiting"; readonly dir: string };
+
+/** No config yet: the SPA shows how to create one in `dir`. */
+export interface WaitingState {
+  readonly waiting: { readonly dir: string };
+}
 
 /** Subscriber callback type — the workbench pushes a fresh envelope
  *  to every subscriber whenever chokidar reports a source change. */
@@ -130,7 +136,7 @@ export interface ServerOptions {
   readonly noOpen?: boolean;
   /** Initial envelope to serve immediately. The watcher will
    *  replace it via `setCurrent` whenever the source changes. */
-  readonly initialEnvelope: ModelEnvelope;
+  readonly initialEnvelope: ModelEnvelope | WaitingState;
   /** Per-session token protecting local JSON / WS endpoints from
    *  unrelated browser pages hitting localhost. */
   readonly authToken: string;
@@ -167,7 +173,7 @@ export const viewAuthState = (
 export const startServer = async (
   options: ServerOptions,
 ): Promise<ServerHandle> => {
-  let current: ModelEnvelope = options.initialEnvelope;
+  let current: ModelEnvelope | WaitingState = options.initialEnvelope;
   const subscribers = new Set<Subscriber>();
   const peers = new Set<{ send: (data: string) => void }>();
   const authCookie = `aact_view_token=${options.authToken}; Path=/; SameSite=Strict; HttpOnly`;
@@ -236,7 +242,13 @@ export const startServer = async (
       // Send the latest known envelope right away so a freshly
       // opened tab doesn't have to wait for the next watcher event
       // to populate.
-      peer.send(JSON.stringify({ type: "model-update", envelope: current }));
+      peer.send(
+        JSON.stringify(
+          "waiting" in current
+            ? { type: "waiting", dir: current.waiting.dir }
+            : { type: "model-update", envelope: current },
+        ),
+      );
     },
     close(peer: { send: (data: string) => void }) {
       peers.delete(peer);

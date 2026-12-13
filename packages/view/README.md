@@ -66,6 +66,10 @@ in `aact.config.ts` (the same rules `aact check` runs) as rings and
 counts on the canvas, loader warnings, dependency cycles and fan-in /
 fan-out. With `--diff` it shows **Changes** instead.
 
+With no `aact.config.ts` yet, `aact view` opens on a page that says to
+run `npx aact init`, and loads the model as soon as a config appears.
+A config that exists but does not load still fails as a tool error.
+
 Click an element, boundary or relationship to inspect it: source
 location (opens your editor), relationships, issues, and what is one and
 two relationships away. H steps the focus through 1 hop, 2 hops and off.

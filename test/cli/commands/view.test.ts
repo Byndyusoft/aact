@@ -420,3 +420,96 @@ describe("view (citty CommandDef) — renderViewText path", () => {
     expect(out).not.toMatch(/https?:\/\//);
   });
 });
+
+describe("view (citty CommandDef) — no config yet", () => {
+  let exitSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
+  });
+
+  // `loadView` resets the module graph, so the ToolError class and the
+  // mocked loader must come from the same fresh graph as the command.
+  const setup = async (error: (T: ToolErrorType) => unknown) => {
+    const mod = await loadView();
+    const { ToolError } = await import("../../../src/cli/output");
+    const { loadAndValidateConfig } =
+      await import("../../../src/cli/loadConfig");
+    vi.mocked(loadAndValidateConfig).mockReset();
+    vi.mocked(loadAndValidateConfig).mockRejectedValue(error(ToolError));
+    return { ...mod, loadAndValidateConfig: vi.mocked(loadAndValidateConfig) };
+  };
+  type ToolErrorType = typeof import("../../../src/cli/output").ToolError;
+
+  it("opens the workbench without a config and hands it a loader", async () => {
+    const runWorkbench = vi.fn().mockResolvedValue({ exitCode: 0, url: null });
+    companionState.runWorkbench = runWorkbench;
+    const { view, loadAndValidateConfig } = await setup(
+      (T) => new T("config.missingSource", "No aact config found."),
+    );
+
+    await runCommand(view, { rawArgs: ["--no-open"] });
+
+    expect(runWorkbench).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: null,
+        configPath: null,
+        cwd: process.cwd(),
+        noOpen: true,
+      }),
+    );
+    expect(exitSpy).toHaveBeenCalledWith(0);
+
+    // The loader it gets is the CLI's own config discovery.
+    const { loadConfig } = runWorkbench.mock.calls[0][0] as {
+      loadConfig: () => Promise<unknown>;
+    };
+    loadAndValidateConfig.mockResolvedValueOnce({
+      config: baseConfig,
+      configPath: "/abs/aact.config.ts",
+    });
+    await expect(loadConfig()).resolves.toEqual({
+      config: baseConfig,
+      configPath: "/abs/aact.config.ts",
+    });
+  });
+
+  it("still fails with a tool error when the config exists but is invalid", async () => {
+    const runWorkbench = vi.fn();
+    companionState.runWorkbench = runWorkbench;
+    const { view } = await setup(
+      (T) => new T("config.invalidSchema", "rules.crud: expected boolean"),
+    );
+
+    await runCommand(view, { rawArgs: [] });
+
+    expect(runWorkbench).not.toHaveBeenCalled();
+    expect(exitSpy).toHaveBeenCalledWith(2);
+  });
+
+  it("does not wait for a config named by --config", async () => {
+    const runWorkbench = vi.fn();
+    companionState.runWorkbench = runWorkbench;
+    const { view } = await setup(
+      (T) => new T("config.missingSource", "No aact config found."),
+    );
+
+    await runCommand(view, { rawArgs: ["--config", "nope.ts"] });
+
+    expect(runWorkbench).not.toHaveBeenCalled();
+    expect(exitSpy).toHaveBeenCalledWith(2);
+  });
+
+  it("reports a companion that cannot wait as view.bootFailed", async () => {
+    companionState.behaviour = "no-runWorkbench";
+    const { view } = await setup(
+      (T) => new T("config.missingSource", "No aact config found."),
+    );
+
+    await runCommand(view, { rawArgs: [] });
+
+    expect(exitSpy).toHaveBeenCalledWith(2);
+  });
+});

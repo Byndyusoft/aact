@@ -47,6 +47,7 @@
     Model,
     ModelEnvelope,
     ServerMessage,
+    WaitingState,
     SourceLocation,
     ViewError,
   } from "./types.ts";
@@ -239,14 +240,30 @@
   const withSessionToken = (path: string): string =>
     sessionToken ? `${path}?token=${encodeURIComponent(sessionToken)}` : path;
 
-  const fetchModel = async (): Promise<ModelEnvelope> => {
+  const fetchModel = async (): Promise<ModelEnvelope | WaitingState> => {
     const res = await fetch(withSessionToken("/api/model"));
     if (!res.ok) throw new Error(`/api/model returned ${res.status}`);
-    return (await res.json()) as ModelEnvelope;
+    return (await res.json()) as ModelEnvelope | WaitingState;
+  };
+  /** No config yet: the directory the server waits in. */
+  let waitingDir = $state<string | null>(null);
+  /** `/a/b/c/d` → `…/c/d`: enough to recognise, short enough to fit. */
+  const shortDir = (dir: string): string => {
+    const parts = dir.split(/[\\/]/).filter(Boolean);
+    return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : dir;
+  };
+  const waiting = $derived(Boolean(waitingDir && !envelope));
+  let copied = $state(false);
+  const copyInit = (): void => {
+    void navigator.clipboard?.writeText("npx aact init").then(() => {
+      copied = true;
+      setTimeout(() => (copied = false), 1500);
+    });
   };
 
   let diffAutoModeApplied = false;
   const acceptEnvelope = (env: ModelEnvelope): void => {
+    waitingDir = null;
     envelope = env;
     updatedAt = new Date();
     if (!diffAutoModeApplied && env.data.diff) {
@@ -276,6 +293,10 @@
           loadError = null;
           if (!layoutError) status = "live";
         }
+        if (payload.type === "waiting") {
+          waitingDir = payload.dir;
+          if (!layoutError) status = "live";
+        }
         if (payload.type === "model-error") {
           loadError = payload.error;
           status = "error";
@@ -293,7 +314,8 @@
 
   void fetchModel()
     .then((env) => {
-      acceptEnvelope(env);
+      if ("waiting" in env) waitingDir = env.waiting.dir;
+      else acceptEnvelope(env);
       loadError = null;
       connect();
     })
@@ -930,6 +952,7 @@
     if (status === "lost") return "Reconnecting…";
     if (status === "connecting") return "Connecting…";
     if (status === "error") return activeErrorTitle;
+    if (waitingDir && !envelope) return "Waiting for a model";
     return updatedAt ? `Updated ${updatedAt.toLocaleTimeString([], { hour12: false })}` : "";
   });
 
@@ -1030,7 +1053,10 @@
     <div class="brand">
       <span class="logo"><Icon name="logo" /></span>
       <span class="product">aact</span>
-      {#if model?.workspace?.name}
+      {#if waitingDir && !envelope}
+        <span class="slash" aria-hidden="true">/</span>
+        <span class="workspace" title={waitingDir}>{shortDir(waitingDir)}</span>
+      {:else if model?.workspace?.name}
         <span class="slash" aria-hidden="true">/</span>
         <span class="workspace" title={model.workspace.description ?? ""}>{model.workspace.name}</span>
       {/if}
@@ -1040,6 +1066,7 @@
       </span>
     </div>
 
+    {#if waiting}<span></span>{:else}
     <div class="modes" role="radiogroup" aria-label="View mode">
       {#each [["drill", "Drill", "1", "Open one boundary at a time"], ["expand", "Expand", "2", "Open boundaries in place"], ["flat", "Flat", "3", "Every level at once"]] as [key, text, hotkey, hint] (key)}
         <button
@@ -1052,8 +1079,10 @@
         >{text}</button>
       {/each}
     </div>
+    {/if}
 
     <div class="tools">
+      {#if !waiting}
       {@render iconButton("search", "Find element (⌘K)", () => (searchOpen = true), { active: searchOpen })}
       {@render iconButton("layers", diffMode ? "Changes (A)" : "Issues (A)", () => setLayer(!layerOn), { active: layerOn, pressed: layerOn, badge: layerBadge })}
       <div class="pop-anchor">
@@ -1091,6 +1120,7 @@
           </div>
         {/if}
       </div>
+      {/if}
       {@render iconButton(THEME_ICON[themePref], `Theme: ${themePref} (click for ${NEXT_THEME[themePref]})`, cycleTheme)}
       <div class="pop-anchor">
         {@render iconButton("help", "Shortcuts (?)", () => togglePopover("help"), { active: popover === "help", expanded: popover === "help" })}
@@ -1114,7 +1144,21 @@
     <Search {model} onpick={pickSearchHit} onclose={() => (searchOpen = false)} />
   {/if}
 
-  <main class:with-inspector={inspectorOpen}>
+  {#if waiting}
+    <div class="waiting">
+      <div class="waiting-card">
+        <h1>No aact config found in <span class="mono" title={waitingDir}>{shortDir(waitingDir)}</span></h1>
+        <p>Scaffold a config and a starter model, then this page loads it.</p>
+        <div class="cmd">
+          <span class="prompt" aria-hidden="true">$</span>
+          <code>npx aact init</code>
+          {@render iconButton(copied ? "check" : "copy", copied ? "Copied" : "Copy command", copyInit)}
+        </div>
+        <p class="note">Writes <span class="mono">aact.config.ts</span> and <span class="mono">architecture.puml</span>.</p>
+      </div>
+    </div>
+  {/if}
+  <main class:with-inspector={inspectorOpen} class:hidden={waiting}>
     <div class="canvas" class:stale={Boolean(loadError)} class:far-out={farOut}>
       <SvelteFlowProvider>
         <SvelteFlow
@@ -1753,6 +1797,63 @@
   }
   main.with-inspector {
     grid-template-columns: 1fr 320px;
+  }
+  main.hidden {
+    display: none;
+  }
+  .waiting {
+    display: grid;
+    place-items: center;
+    background: var(--canvas);
+  }
+  .waiting-card {
+    width: min(440px, calc(100vw - 32px));
+    transform: translateY(-10%);
+  }
+  .waiting h1 {
+    margin: 0;
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .waiting h1 .mono {
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .waiting p {
+    margin: 4px 0 0;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--text2);
+  }
+  .waiting .note {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .cmd {
+    margin-top: 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    box-sizing: border-box;
+    padding: 0 4px 0 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--r-node);
+  }
+  .cmd .prompt {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 13px;
+  }
+  .cmd code {
+    flex: 1;
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--text);
   }
   .canvas.far-out :global(.desc),
   .canvas.far-out :global(.c4-edge-label) {

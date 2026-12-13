@@ -74,6 +74,15 @@ export interface ConfigCommandOpts<
     config: AactConfig,
     execContext: ConfigExecutionContext,
   ) => Promise<ExecuteResult<TData>>;
+  /**
+   * Runs instead of the missing-config error when no config exists
+   * anywhere and no `--config` / positional source was given. Only
+   * `aact view` uses it: it opens the workbench and waits for one.
+   * A config that exists but fails to load still errors.
+   */
+  readonly executeWithoutConfig?: (
+    ctx: CommandContext<TArgs>,
+  ) => Promise<ExecuteResult<TData>>;
 }
 
 export const readJsonFlag = (args: unknown): boolean =>
@@ -262,6 +271,37 @@ export const cliCommandWithConfig = <TArgs extends ArgsDef, TData>(
 
       const mode = resolveOutputMode({ cliJson, cliSarif, config });
       const reporter = pickReporter(mode, opts.renderText, opts.sarifAdapter);
+
+      if (
+        opts.executeWithoutConfig &&
+        explicitConfigPath === undefined &&
+        loadError instanceof ToolError &&
+        loadError.kind === "config.missingSource"
+      ) {
+        try {
+          const exec = await opts.executeWithoutConfig(ctx);
+          const result = assembleResult({
+            name: opts.name,
+            exec,
+            startedAt,
+            configPath: null,
+            source: null,
+          });
+          await reporter.emit(result);
+          await exitWith(result.envelope.exitCode);
+        } catch (error) {
+          const envelope = buildErrorEnvelope({
+            command: opts.name,
+            error,
+            startedAt,
+            configPath: null,
+            source: null,
+          });
+          await reporter.emit({ envelope } as CommandResult<TData>);
+          await exitWith(envelope.exitCode);
+        }
+        return;
+      }
 
       if (loadError !== null || config === null) {
         const envelope = buildErrorEnvelope({

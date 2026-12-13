@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { AactConfig } from "../../config";
+import { loadAndValidateConfig } from "../loadConfig";
 import type { Diagnostic, Renderer } from "../output";
 import { ToolError } from "../output";
 import { findFreePort } from "../portProbe";
@@ -40,8 +41,16 @@ export interface ViewData {
  */
 interface ViewCompanionModule {
   readonly runWorkbench: (options: {
-    readonly config: AactConfig;
+    /** `null`: no config yet — the workbench shows how to create one
+     *  and calls `loadConfig` when a config file appears in `cwd`.
+     *  Older companions reject it and exit 2 (view.bootFailed). */
+    readonly config: AactConfig | null;
     readonly configPath: string | null;
+    readonly loadConfig?: () => Promise<{
+      readonly config: AactConfig;
+      readonly configPath: string | null;
+    }>;
+    readonly cwd?: string;
     readonly port?: number;
     readonly noOpen?: boolean;
     /** Baseline input for diff mode: file path, git ref
@@ -320,7 +329,7 @@ const parsePort = (raw: string | undefined): number | undefined => {
 };
 
 export const executeView = async (
-  config: AactConfig,
+  config: AactConfig | null,
   args: ViewArgs,
   configPath: string | null,
 ): Promise<ExecuteResult<ViewData>> => {
@@ -333,6 +342,15 @@ export const executeView = async (
   const result = await companion.runWorkbench({
     config,
     configPath,
+    ...(config === null
+      ? {
+          cwd: process.cwd(),
+          loadConfig: async () => {
+            const loaded = await loadAndValidateConfig();
+            return { config: loaded.config, configPath: loaded.configPath };
+          },
+        }
+      : {}),
     ...(port === undefined ? {} : { port }),
     noOpen: args.open === false,
     ...(args.diff ? { diffBaseline: args.diff } : {}),
@@ -407,4 +425,8 @@ export const view = cliCommandWithConfig({
     const args = ctx.args as ViewArgs;
     return executeView(config, args, execContext.configPath);
   },
+  // No config anywhere: open the workbench on its "run aact init"
+  // screen rather than failing; it picks the config up once written.
+  executeWithoutConfig: async (ctx) =>
+    executeView(null, ctx.args as ViewArgs, null),
 });

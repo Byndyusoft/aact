@@ -13,6 +13,8 @@ import { watch, type FSWatcher } from "chokidar";
 export interface WatcherOptions {
   readonly paths: readonly string[];
   readonly debounceMs?: number;
+  /** How deep to watch a directory; `0` is its own entries only. */
+  readonly depth?: number;
   readonly onChange: () => void | Promise<void>;
   readonly onError?: (error: unknown) => void;
 }
@@ -47,6 +49,7 @@ export const startWatcher = (options: WatcherOptions): WatcherHandle => {
 
   const watcher: FSWatcher = watch([...options.paths], {
     ignoreInitial: true,
+    ...(options.depth === undefined ? {} : { depth: options.depth }),
     awaitWriteFinish: { stabilityThreshold: 50, pollInterval: 20 },
   });
 
