@@ -11,17 +11,15 @@
   <img src="docs/demo/demo.gif" alt="aact demo: init → check → fix → analyze" width="820"/>
 </p>
 
-CLI and library for validating, analyzing, and generating microservice architectures described "as Code" (PlantUML C4, Structurizr).
+AACT is a CLI and library for working with architecture models. Describe selected components and relationships in C4-PlantUML or Structurizr, encode constraints as rules and check them on each change. You can also compare the model with deployment configuration.
 
-Three things this repo gives you:
-
-1. Test patterns for microservice architecture described in PlantUML ([#](#architecture-testing))
-2. Architecture auto-generation ([#](#architecture-auto-generation))
-3. Modular monolith architecture testing ([#](#modular-monolith-testing))
+1. [Check a model and its rules](#architecture-testing)
+2. [Build a model from infrastructure configuration](#model-from-infrastructure-configuration)
+3. [Test a modular monolith](#modular-monolith-testing)
 
 See the [roadmap](roadmap.md) for what's planned. PRs and issues welcome.
 
-A [pattern catalogue](patterns.md) of design principles and microservice patterns with worked test examples is being added incrementally.
+The [pattern catalogue](patterns.md) explains what each check covers and what still needs observation.
 
 <img src="https://github.com/Byndyusoft/aact/assets/1096954/a3c3b3b0-a09b-4da7-aca4-5538159b371c" width="15"/> Telegram channel: [Distributed Systems Architecture](https://t.me/rsa_enc) (Russian)
 
@@ -227,16 +225,28 @@ https://www.youtube.com/watch?v=fb2UjqjHGUE
 
 If architecture is "as code", why not cover it with tests?!
 
-The idea and this open-source repo received unexpected positive response — the approach hit a real pain point and turned out to be applicable and useful.
+When I shared the idea and opened this repository, the response took me by surprise. Other teams were also struggling to keep diagrams current and check that everyone followed the agreed rules. The tests came in handy :)
 
-The approach helps solve **the staleness, declarativeness, and lack-of-control problems of IT architecture and infrastructure** (with the constraint that architecture and infrastructure must be described "as code").
+Suppose the team agrees that the storefront can only reach a carrier through an adapter. A developer adds a direct call and forgets to update the diagram. The diagram is now stale. What if the developer also draws the new arrow? The diagram is accurate again, but the rule still exists only on paper. Who will catch the violation before release?
 
-The tests check two big things:
+This gives us two groups of checks.
 
-- the architecture is in sync with what is actually running in production
-- the "drawn" architecture conforms to the chosen design principles and patterns
+1. **Is the model up to date?** Compare it with an independent source. For example, if the carrier's address appears in the storefront's deployment configuration, check whether the diagram shows that relationship.
+2. **Does the model follow the rule?** Check which services call the carrier. If the diagram already shows the direct call from the storefront, the first check passes and the second catches the violation.
+
+Start with one rule that would be costly to break.
+
+Deployment files only reveal declared relationships. Code, contracts and runtime observations help identify other interactions.
 
 More on the approach, the problems it solves, the workflow of the example in this repo, and the principles checked by the included tests is in the [slides](https://docs.google.com/presentation/d/16_3h1BTIRyREXO_oSqnjEbRJAnN3Z4aX/edit?usp=sharing&ouid=106100367728328513490&rtpof=true&sd=true) (Russian).
+
+### Scope of a check
+
+Suppose we removed the direct call. Could the storefront still be waiting for the carrier to reply through the adapter?
+
+The [delivery decision](ADRs/Local%20delivery%20estimates.md) explains why the store calculates delivery estimates locally and which risks it accepts. The [model](examples/patterns-plantuml/delivery.puml) describes selected relationships and service roles. A [project test](examples/patterns-plantuml/projection.test.ts) loads the model through the AACT library and looks for paths along which the storefront might wait for a carrier. The example implements this rule explicitly. `aact check` does not infer rules from ADR text.
+
+To find out when the customer actually sees an estimate, delay the carrier response in a test environment. Did the estimate appear before the carrier replied? How long did the customer wait?
 
 ### Workflow
 
@@ -258,11 +268,9 @@ More on the approach, the problems it solves, the workflow of the example in thi
 4. [only acl can depend on external systems](test/rules/acl.test.ts) — checks the chosen ACL (Anti-Corruption Layer) integration principle — only ACL services may depend on external systems
 5. [connect to external systems only by API Gateway or kafka](examples/banking-plantuml/architecture.test.ts) — checks that all external integrations go through an API Gateway or Kafka
 
-# Architecture auto-generation
+# Model from infrastructure configuration
 
-## Generate architecture from infrastructure described "as code"
-
-Comparison of the hand-drawn architecture and the auto-generated one.
+Compare the diagram drawn by the author with the one generated from infrastructure configuration.
 
 ### Hand-drawn:
 

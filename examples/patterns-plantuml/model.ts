@@ -17,11 +17,16 @@ export function required(model: Model, name: string) {
   return element;
 }
 
-type Mode = "ro" | "rw" | "async";
+type Mode = "ro" | "rw" | "async" | "no-wait";
 
 // The presence of "ro" alone is insufficient if the edge also grants writes.
 export function hasMode(edge: Relation, mode: Mode) {
-  const opposite = { ro: "rw", rw: "ro", async: "sync" };
+  const opposite = {
+    ro: "rw",
+    rw: "ro",
+    async: "sync",
+    "no-wait": "waits-for-reply",
+  };
   return edge.tags.includes(mode) && !edge.tags.includes(opposite[mode]);
 }
 

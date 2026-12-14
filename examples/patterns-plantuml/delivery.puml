@@ -10,14 +10,16 @@ ContainerQueue(updates, "Delivery estimates changed", "Kafka")
 Container(carrier_adapter, "Carrier adapter", "HTTP", $tags="acl")
 System_Ext(carrier, "Delivery provider")
 
+' ADR-012: async describes message delivery. no-wait means that the
+' caller can finish without a result from the downstream operation.
 ' The customer request only needs local data.
-Rel(storefront, delivery_time, "When will it arrive?", "HTTP")
-Rel(delivery_time, estimate_repo, "Read local estimate", "HTTP", $tags="ro")
+Rel(storefront, delivery_time, "When will it arrive?", "HTTP", $tags="waits-for-reply")
+Rel(delivery_time, estimate_repo, "Read local estimate", "HTTP", $tags="ro+waits-for-reply")
 Rel(estimate_repo, estimates, "Read and write", "SQL")
 
 ' The feed is refreshed independently of customer requests.
-Rel(carrier_adapter, carrier, "Fetch changes", "HTTPS via API Gateway")
-Rel(carrier_adapter, updates, "Publish update", "Kafka", $tags="async")
-Rel(updates, updater, "Deliver update", "Kafka", $tags="async")
+Rel(carrier_adapter, carrier, "Fetch changes", "HTTPS via API Gateway", $tags="waits-for-reply")
+Rel(carrier_adapter, updates, "Publish update", "Kafka", $tags="async+no-wait")
+Rel(updates, updater, "Deliver update", "Kafka", $tags="async+no-wait")
 Rel(updater, estimate_repo, "Apply update", "HTTP", $tags="rw")
 @enduml
