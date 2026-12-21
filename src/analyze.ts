@@ -1,5 +1,6 @@
 import type { Boundary, Element, ElementKind, Model, Relation } from "./model";
 import { allElements, getBoundary, isDatabaseElement } from "./model";
+import { cyclicComponents } from "./rules/lib/cycles";
 import { matchesAnyName } from "./rules/lib/namingPatterns";
 
 export interface CouplingRelation {
@@ -173,50 +174,36 @@ const incrementStyleBucket = (
 };
 
 /**
- * Transitive element set of a boundary: its own `elementNames` plus
- * every element of every nested sub-boundary, at any depth. The
- * `visited` guard keeps a malformed (cyclic) nesting from recursing
- * forever — `validateModel` reports the cycle separately.
+ * Boundaries each element belongs to, at any depth: the ones that list
+ * it plus everything they are nested in. The `visited` guard keeps a
+ * malformed (cyclic) nesting from recursing forever — `validateModel`
+ * reports the cycle separately.
  */
-const collectMembers = (
+const boundariesByElement = (
   model: Model,
-  boundary: Boundary,
-  into: Set<string>,
-  visited: Set<string>,
-): Set<string> => {
-  if (visited.has(boundary.name)) return into;
-  visited.add(boundary.name);
-  for (const name of boundary.elementNames) into.add(name);
-  for (const childName of boundary.boundaryNames) {
-    const child = getBoundary(model, childName);
-    if (child) collectMembers(model, child, into, visited);
+): ReadonlyMap<string, ReadonlySet<string>> => {
+  const byElement = new Map<string, Set<string>>();
+  const collect = (
+    owner: string,
+    boundary: Boundary,
+    visited: Set<string>,
+  ): void => {
+    if (visited.has(boundary.name)) return;
+    visited.add(boundary.name);
+    for (const name of boundary.elementNames) {
+      const owners = byElement.get(name) ?? new Set();
+      owners.add(owner);
+      byElement.set(name, owners);
+    }
+    for (const childName of boundary.boundaryNames) {
+      const child = getBoundary(model, childName);
+      if (child) collect(owner, child, visited);
+    }
+  };
+  for (const boundary of Object.values(model.boundaries)) {
+    collect(boundary.name, boundary, new Set());
   }
-  return into;
-};
-
-/**
- * Classify one relation against one boundary's transitive member set.
- * Every boundary is classified independently — a nested boundary's
- * numbers are never pushed into its parent:
- *   - both ends inside → cohesion;
- *   - source inside, target outside → coupling (efferent);
- *   - source outside → not this boundary's edge.
- */
-const classifyRelationForBoundary = (
-  members: ReadonlySet<string>,
-  from: Element,
-  relation: Relation,
-  style: RelationStyle,
-  result: MutableBoundaryAnalysis,
-): void => {
-  if (!members.has(from.name)) return;
-  if (members.has(relation.to)) {
-    result.cohesion++;
-    return;
-  }
-  result.coupling++;
-  incrementStyleBucket(result, style);
-  result.couplingRelations.push({ from: from.name, to: relation.to });
+  return byElement;
 };
 
 const computeRatio = (cohesion: number, coupling: number): number | null => {
@@ -225,37 +212,51 @@ const computeRatio = (cohesion: number, coupling: number): number | null => {
   return cohesion / total;
 };
 
+const NO_BOUNDARIES: ReadonlySet<string> = new Set();
+
+/**
+ * One pass over the relations: only the boundaries around the source are
+ * touched. Each is classified independently — a nested boundary's
+ * numbers are never pushed into its parent:
+ *   - both ends inside → cohesion;
+ *   - source inside, target outside → coupling (efferent);
+ *   - source outside → not this boundary's edge.
+ */
 const analyzeBoundaries = (
   model: Model,
   relations: readonly RelationWithSource[],
   styles: ReadonlyMap<Relation, RelationStyle>,
 ): BoundaryAnalysis[] => {
-  const results = new Map<string, MutableBoundaryAnalysis>();
-  for (const boundary of Object.values(model.boundaries)) {
-    const result: MutableBoundaryAnalysis = {
-      name: boundary.name,
-      label: boundary.label,
-      cohesion: 0,
-      coupling: 0,
-      syncCoupling: 0,
-      asyncCoupling: 0,
-      unspecifiedCoupling: 0,
-      ratio: null,
-      couplingRelations: [],
-    };
-    results.set(boundary.name, result);
-    const members = collectMembers(model, boundary, new Set(), new Set());
-    for (const { from, relation } of relations) {
-      classifyRelationForBoundary(
-        members,
-        from,
-        relation,
-        styles.get(relation) ?? "unspecified",
-        result,
-      );
+  const results = new Map<string, MutableBoundaryAnalysis>(
+    Object.values(model.boundaries).map((boundary) => [
+      boundary.name,
+      {
+        name: boundary.name,
+        label: boundary.label,
+        cohesion: 0,
+        coupling: 0,
+        syncCoupling: 0,
+        asyncCoupling: 0,
+        unspecifiedCoupling: 0,
+        ratio: null,
+        couplingRelations: [],
+      },
+    ]),
+  );
+  const byElement = boundariesByElement(model);
+  for (const { from, relation } of relations) {
+    const around = byElement.get(relation.to) ?? NO_BOUNDARIES;
+    for (const name of byElement.get(from.name) ?? NO_BOUNDARIES) {
+      const result = results.get(name)!;
+      if (around.has(name)) {
+        result.cohesion++;
+        continue;
+      }
+      result.coupling++;
+      incrementStyleBucket(result, styles.get(relation) ?? "unspecified");
+      result.couplingRelations.push({ from: from.name, to: relation.to });
     }
   }
-  // Finalise ratio for each boundary
   for (const r of results.values()) {
     r.ratio = computeRatio(r.cohesion, r.coupling);
   }
@@ -347,122 +348,77 @@ const analyzeHotspots = (
 };
 
 /**
- * Tarjan's strongly-connected-components — single linear pass, gives all
- * SCCs of the element graph in O(V + E). An SCC of size > 1 is a true
- * cycle ("distributed monolith" risk); single-element SCCs with a
- * self-edge are surfaced by `validateModel` as `self-relation` issues
- * and intentionally excluded here.
- *
- * Implemented recursively — Node.js default stack handles the C4 scale
- * comfortably (V ≤ a few thousand). If the analyser ever runs against
- * model graphs that approach Node's stack limit, swap for an explicit
- * worklist; the algorithm itself is stack-based but the recursion is
- * the simplest faithful translation.
+ * Cycles of the element graph: strongly connected components of more
+ * than one element ("distributed monolith" risk). A single element with
+ * a self-relation is surfaced by `validateModel` as `self-relation` and
+ * intentionally excluded here.
  */
 const findCycles = (model: Model): CyclesInfo => {
   const elements = allElements(model);
-  const elementNames = new Set(elements.map((e) => e.name));
-  const adjacency = new Map<string, string[]>();
-  for (const el of elements) {
-    adjacency.set(
-      el.name,
-      el.relations.map((r) => r.to).filter((to) => elementNames.has(to)),
-    );
+  const names = new Set(elements.map((e) => e.name));
+  const graph = new Map<string, readonly Relation[]>(
+    elements.map((e) => [e.name, e.relations.filter((r) => names.has(r.to))]),
+  );
+  const cycles = cyclicComponents(graph).filter((c) => c.length > 1);
+  let smallest: readonly string[] | null = null;
+  for (const members of cycles) {
+    smallest = shortestCycleIn(members, graph, smallest);
   }
-  let index = 0;
-  const indices = new Map<string, number>();
-  const lowlink = new Map<string, number>();
-  const onStack = new Set<string>();
-  const stack: string[] = [];
-  const sccs: string[][] = [];
-
-  const strongconnect = (v: string): void => {
-    indices.set(v, index);
-    lowlink.set(v, index);
-    index++;
-    stack.push(v);
-    onStack.add(v);
-
-    for (const w of adjacency.get(v) ?? []) {
-      if (!indices.has(w)) {
-        strongconnect(w);
-        lowlink.set(v, Math.min(lowlink.get(v)!, lowlink.get(w)!));
-      } else if (onStack.has(w)) {
-        lowlink.set(v, Math.min(lowlink.get(v)!, indices.get(w)!));
-      }
-    }
-
-    if (lowlink.get(v) === indices.get(v)) {
-      const component: string[] = [];
-      let w: string;
-      do {
-        w = stack.pop()!;
-        onStack.delete(w);
-        component.push(w);
-      } while (w !== v);
-      sccs.push(component);
-    }
-  };
-
-  for (const v of elementNames) {
-    if (!indices.has(v)) strongconnect(v);
-  }
-
-  // Filter to actual cycles: SCCs with size > 1. Self-loops (size-1
-  // SCCs with a self-edge) are surfaced as ModelIssue separately.
-  const cycles = sccs.filter((scc) => scc.length > 1);
-  if (cycles.length === 0) return { count: 0, smallest: null };
-  let shortest: string[] | undefined;
-  for (const scc of cycles) {
-    const candidate = shortestCycleIn(scc, adjacency, elements);
-    if (!shortest || candidate.length < shortest.length) shortest = candidate;
-  }
-  return { count: cycles.length, smallest: shortest! };
+  return { count: cycles.length, smallest };
 };
 
 /**
- * Shortest directed cycle inside one strongly-connected component, in
- * edge direction (`[a, b, c]` means `a → b → c → a`). BFS from every
- * member, restricted to the component, finds the shortest path back to
- * the start; the overall minimum wins. Members are tried in model
- * declaration order so ties resolve deterministically. O(V · (V + E))
- * per component — fine at C4 scale.
+ * Shortest directed cycle inside one strongly connected component if it
+ * beats `best`, in edge direction (`[a, b, c]` means `a → b → c → a`).
+ * BFS from every member, confined to the component. Members are tried in
+ * model declaration order so ties resolve deterministically. A search
+ * stops at the depth where it can no longer win, so a big tangle costs
+ * one full BFS and then short ones.
  */
 const shortestCycleIn = (
-  scc: readonly string[],
-  adjacency: ReadonlyMap<string, readonly string[]>,
-  elements: readonly Element[],
-): string[] => {
-  const members = new Set(scc);
-  const starts = elements.map((e) => e.name).filter((n) => members.has(n));
-  let best: string[] | undefined;
-  for (const start of starts) {
-    const parent = new Map<string, string>();
-    const queue: string[] = [start];
-    let closing: string | undefined;
-    for (let i = 0; i < queue.length && closing === undefined; i++) {
-      const v = queue[i];
-      for (const w of adjacency.get(v)!) {
-        // Self-loops are `self-relation` issues, not cycles here.
-        if (!members.has(w) || w === v) continue;
-        if (w === start) {
-          closing = v;
-          break;
-        }
-        if (parent.has(w)) continue;
-        parent.set(w, v);
-        queue.push(w);
-      }
-    }
-    // Every member of a non-trivial SCC lies on a cycle, so BFS always
-    // gets back to `start`.
-    const path: string[] = [];
-    for (let v = closing!; v !== start; v = parent.get(v)!) path.push(v);
-    path.push(start);
-    path.reverse();
-    if (!best || path.length < best.length) best = path;
+  component: readonly string[],
+  graph: ReadonlyMap<string, readonly Relation[]>,
+  best: readonly string[] | null,
+): readonly string[] | null => {
+  const members = new Set(component);
+  let shortest = best;
+  for (const start of component) {
+    const limit = shortest?.length ?? Infinity;
+    if (limit === 2) break;
+    shortest = cycleThrough(start, members, graph, limit) ?? shortest;
   }
-  return best!;
+  return shortest;
+};
+
+/** Shortest cycle through `start` with fewer than `limit` elements. */
+const cycleThrough = (
+  start: string,
+  members: ReadonlySet<string>,
+  graph: ReadonlyMap<string, readonly Relation[]>,
+  limit: number,
+): readonly string[] | undefined => {
+  const parent = new Map<string, string>();
+  /** Elements on the path from `start`, both ends included. */
+  const length = new Map<string, number>([[start, 1]]);
+  const queue: string[] = [start];
+  for (const node of queue) {
+    const nodeLength = length.get(node)!;
+    if (nodeLength >= limit) return undefined;
+    for (const { to } of graph.get(node)!) {
+      // Self-loops are `self-relation` issues, not cycles here.
+      if (!members.has(to) || to === node) continue;
+      if (to === start) {
+        const path = [node];
+        while (path[0] !== start) path.unshift(parent.get(path[0])!);
+        return path;
+      }
+      if (length.has(to)) continue;
+      parent.set(to, node);
+      length.set(to, nodeLength + 1);
+      queue.push(to);
+    }
+  }
+  return undefined;
 };
 
 const analyzeModel = (
