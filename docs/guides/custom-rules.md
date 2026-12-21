@@ -74,6 +74,33 @@ export default defineConfig({
 форму опций из сигнатуры `check` — `rules: { bcIsolation: { ←tab } }` предложит
 `bcTagPrefix`, `apiSuffix`, `brokerTag`.
 
+## Проверка опций
+
+По умолчанию опции приходят в `check` как есть, и опечатка в ключе молча
+отключит настройку. Чтобы aact проверял их сам, добавьте правилу
+`optionsSchema` — схему Valibot, Zod (3.24+) или ArkType, подойдёт любая
+библиотека с поддержкой [Standard Schema](https://standardschema.dev):
+
+```ts
+import * as v from "valibot";
+
+export const requireOwnerTagRule = defineRule({
+  name: "requireOwnerTag",
+  description: "Every Container must carry an owner:<team> tag",
+  optionsSchema: v.strictObject({ prefix: v.optional(v.string()) }),
+
+  check(model: Model, options?: RequireOwnerTagOptions) {
+    /* … */
+  },
+});
+```
+
+Ошибка в конфиге теперь останавливает запуск с кодом 2 и называет опцию:
+`rules.requireOwnerTag.prefx: …`. В `check` и `fix` приходит результат схемы, то
+есть уже с её значениями по умолчанию. Если правило включено без опций, схема не
+вызывается и `options` остаётся `undefined`, поэтому запасное значение в коде
+правила всё равно нужно.
+
 ## Как это выглядит на примере
 
 [examples/custom-rules](../../examples/custom-rules) — магазин из двух

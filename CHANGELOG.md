@@ -11,6 +11,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`acyclic: { includeAsync: true }`** counts relations tagged `async` as
   dependencies, to catch services that ping-pong events at each other. Off
   by default, so existing results do not change.
+- **Docker Compose `extends`** is resolved: from the same file or another
+  one, through chains, with `!reset` and `!override`, merged the way
+  `docker compose config` merges. A service used to lose the image and
+  dependencies it takes from its base. `aact.element`, `aact.label` and
+  `aact.skip` labels are not inherited, so a template can be hidden
+  without hiding the services built from it.
+- **Kubernetes namespaces keep the boundary they came from.** `generate`
+  writes the name, label, kind, description, tags and link as `aact.*`
+  annotations on the Namespace when they can't be derived from its name,
+  and loading reads them back.
+- **`optionsSchema` on a custom rule** validates its options when the
+  config loads. Takes any Standard Schema validator: Valibot, Zod 3.24+,
+  ArkType.
+
+### Changed
+
+- **An empty `aact.technology` label in Compose** means "no technology",
+  as it already did in Kubernetes. It used to fall back to the image.
+- **`analyze` reads relations once** instead of once per boundary: 75 ms
+  instead of 3.2 s on 20,000 elements, 1,000 boundaries and 100,000
+  relations. When several cycles are equally short, `smallest` is now the
+  one declared first.
+- `diff` against a git ref starts one git process less.
+
+### Fixed
+
+- `analyze` crashed with a stack overflow on call chains thousands of
+  elements long.
+- The long form of a Compose service's `models:` made loading fail.
 
 ## v3.2.0 — 2026-12-12
 

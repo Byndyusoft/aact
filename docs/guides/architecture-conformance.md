@@ -145,6 +145,18 @@ k8s. Для каждой переменной окружения с суффик
 `aact.tags: repo`. Полный список — `element` / `kind` / `label` / `description`
 / `technology` / `tags` / `external` / `link` / `skip` / `depends-on`.
 
+На манифесте `Namespace` те же ключи `element`, `kind`, `label`, `description`,
+`tags` и `link` описывают границу. `aact generate` пишет их сам, если название
+границы не выводится из имени namespace.
+
+### Docker Compose: `extends`
+
+Сервис с `extends` читается целиком, вместе с образом, лейблами и `depends_on`
+базового сервиса — из того же файла или из другого. Слияние такое же, как у
+`docker compose config`, теги `!reset` и `!override` учитываются. Не наследуются
+только лейблы `aact.element`, `aact.label` и `aact.skip`: шаблонный сервис можно
+скрыть через `aact.skip: "true"`, а построенные на нём останутся в модели.
+
 ## Линтовать кластер напрямую: `aact check`
 
 `diff` ловит расхождение со схемой. Но кластер можно прогнать и через правила
