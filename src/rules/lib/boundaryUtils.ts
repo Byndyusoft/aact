@@ -8,6 +8,7 @@ import {
   isDatabaseElement,
   nestingOf,
 } from "../../model";
+import { isAsyncRelation, isOwnSoftware } from "./elementRoles";
 
 /**
  * Maps container name → boundary that contains it. Используется fix-функциями
@@ -142,12 +143,22 @@ export const planRelation = (
   planned.set(from, targets);
 };
 
+const isOwnNode = (model: Model, name: string): boolean => {
+  const element = getElement(model, name);
+  if (element) return isOwnSoftware(element);
+  const boundary = boundaryEnd(model, name);
+  return boundary !== undefined && !nestingOf(model).isExternal(boundary);
+};
+
 /**
  * Whether `from` can already reach `to` by following relations, planned
  * ones included and edges another fix in this run removes excluded. Used
  * to refuse a redirect that would close a dependency cycle: rewiring
  * `accessor → db` to `accessor → target` adds the edge accessor → target,
  * which is a cycle exactly when target already reaches accessor.
+ *
+ * Counts what `acyclic` counts by default: no people, no external systems
+ * (a provider's webhook does not close a cycle), no `async` relations.
  */
 export const reaches = (
   model: Model,
@@ -162,6 +173,8 @@ export const reaches = (
   const queue = [from];
   const visit = (next: string): void => {
     if (seen.has(next)) return;
+    // People and external systems are not part of our dependency graph.
+    if (next !== to && !isOwnNode(model, next)) return;
     seen.add(next);
     queue.push(next);
   };
@@ -179,7 +192,7 @@ export const reaches = (
     const gone = removed.get(name);
     const node = getElement(model, name) ?? boundary;
     for (const rel of node?.relations ?? []) {
-      if (!gone?.has(rel.to)) visit(rel.to);
+      if (!gone?.has(rel.to) && !isAsyncRelation(rel)) visit(rel.to);
     }
     for (const next of planned.get(name) ?? []) visit(next);
     for (const inner of boundary ? nesting.elementsIn(boundary) : []) {
@@ -188,7 +201,9 @@ export const reaches = (
     for (const parent of nesting.ancestorsOf(name)) {
       if (around.has(parent)) break;
       for (const rel of model.boundaries[parent]?.relations ?? []) {
-        if (!nesting.isDetailed(parent, rel)) visit(rel.to);
+        if (!nesting.isDetailed(parent, rel) && !isAsyncRelation(rel)) {
+          visit(rel.to);
+        }
       }
     }
   }

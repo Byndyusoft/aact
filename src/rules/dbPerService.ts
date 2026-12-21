@@ -97,6 +97,8 @@ const indexAccessors = (
   const byDb = new Map<string, Element[]>();
   for (const c of allElements(model)) {
     if (!isOwnSoftware(c) || isRelay(c, options)) continue;
+    const container = containerOf(model, c);
+    if (container && isRelay(container, options)) continue;
     for (const to of new Set(c.relations.map((r) => r.to))) {
       const list = byDb.get(to) ?? [];
       list.push(c);
@@ -137,6 +139,7 @@ interface ResolvedOwner {
 }
 
 const resolveOwner = (
+  model: Model,
   db: Element,
   accessors: readonly Element[],
   options: DbPerServiceOptions | undefined,
@@ -151,6 +154,18 @@ const resolveOwner = (
       owner,
       note: `several owners (${tagged.map((c) => c.name).join(", ")}) — picked ${owner.name}`,
     };
+  }
+
+  // The owner is a container drawn with its components: which of them the
+  // others should call is not for a rewrite to choose.
+  const owning = accessors
+    .map((c) => containerOf(model, c))
+    .find((c) => c && isOwner(c, options));
+  if (owning) {
+    consola.warn(
+      `fix dbPerService: "${owning.name}" owns ${db.name} and has components inside — point the other accessors at it manually`,
+    );
+    return undefined;
   }
 
   const tagNames = (options?.ownerTags ?? DEFAULT_OWNER_TAGS).join("/");
@@ -306,7 +321,7 @@ Rel(orders_repo, orders_db, "SQL")`,
       // Stryker disable next-line all
       if (accessors.length <= 1) continue;
 
-      const resolved = resolveOwner(db, accessors, options, chains);
+      const resolved = resolveOwner(model, db, accessors, options, chains);
       if (!resolved) continue;
       const { owner, note } = resolved;
 

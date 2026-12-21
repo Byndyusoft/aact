@@ -140,6 +140,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `acl --fix` could close a dependency cycle, declare a second element
   under the name of an existing boundary, or put a new ACL on a C4 level
   Structurizr rejects, which rolled the whole fix back.
+- `crud --fix` gave two databases such as `orders_db` and
+  `orders_database` one new repo name and rolled everything back.
+- `--fix` no longer refuses to reroute a call because of a cycle through
+  an external system, a person or an `async` relation.
 - `diff` reported the relations of a renamed system or container as
   removed and added.
 - PlantUML: a relation that starts at a boundary was reported as

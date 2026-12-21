@@ -1,5 +1,5 @@
 import type { Model } from "../model";
-import { getBoundary, getElement } from "../model";
+import { getBoundary, getElement, nestingOf } from "../model";
 import type { Caller } from "./lib/elementRoles";
 import { isOwnTarget, ownCallers, SERVICE_KINDS } from "./lib/elementRoles";
 import type { RuleDefinition, Violation } from "./types";
@@ -18,25 +18,50 @@ export type StableDependenciesOptions = Record<string, never>;
  * relation is written on it and no nested one details it.
  */
 
+/**
+ * Afferent and efferent relations per name. A system or container counts
+ * every relation that crosses its border, its own and those of anything
+ * nested in it: a dependency told by a nested element is still one the
+ * container has. Several nested elements using one thing count once.
+ */
 const computeCoupling = (
   model: Model,
   callers: readonly Caller[],
-): { ca: Map<string, number>; ce: Map<string, number> } => {
-  const ca = new Map<string, number>();
-  const ce = new Map<string, number>();
-  const add = (counts: Map<string, number>, name: string): void => {
-    counts.set(name, (counts.get(name) ?? 0) + 1);
+): { ca: ReadonlyMap<string, number>; ce: ReadonlyMap<string, number> } => {
+  const nesting = nestingOf(model);
+  const ca = new Map<string, Set<string>>();
+  const ce = new Map<string, Set<string>>();
+  const add = (
+    counts: Map<string, Set<string>>,
+    name: string,
+    other: string,
+  ): void => {
+    const others = counts.get(name) ?? new Set();
+    others.add(other);
+    counts.set(name, others);
   };
 
   for (const c of callers) {
-    for (const rel of c.relations) {
-      if (!isOwnTarget(model, rel.to)) continue;
-      add(ce, c.name);
-      add(ca, rel.to);
+    const sources = [c.name, ...nesting.ancestorsOf(c.name)];
+    const repeats = new Map<string, number>();
+    for (const { to } of c.relations) {
+      if (!isOwnTarget(model, to)) continue;
+      // Two relations between the same pair stay two.
+      const nth = repeats.get(to) ?? 0;
+      repeats.set(to, nth + 1);
+      const targets = [to, ...nesting.ancestorsOf(to)];
+      for (const source of sources) {
+        if (!targets.includes(source)) add(ce, source, `${to}\0${nth}`);
+      }
+      for (const target of targets) {
+        if (!sources.includes(target)) add(ca, target, `${c.name}\0${nth}`);
+      }
     }
   }
 
-  return { ca, ce };
+  const sizes = (counts: Map<string, Set<string>>): Map<string, number> =>
+    new Map([...counts].map(([name, others]) => [name, others.size]));
+  return { ca: sizes(ca), ce: sizes(ce) };
 };
 
 export const stableDependenciesRule: RuleDefinition<StableDependenciesOptions> =

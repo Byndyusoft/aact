@@ -241,6 +241,28 @@ describe("cohesion judges only what is detailed", () => {
     expect(targets(DETAILED + crm + relations)).toEqual(["shop"]);
   });
 
+  it("does not count an external system as coupling", () => {
+    const vendor = `
+      vendor = softwareSystem "Vendor" {
+        tags "External"
+        gate = container "Gate"
+      }\n`;
+    expect(targets(`${LEAF}${vendor}api -> vendor\nweb -> vendor`)).toEqual([]);
+  });
+
+  it("compares a parent once one component of a child is named", () => {
+    const dsl = `
+      x = softwareSystem "X"
+      shop = softwareSystem "Shop" {
+        api = container "API" { c1 = component "1"\nc2 = component "2" }
+        web = container "Web"
+        db = container "DB"
+      }
+      web -> db\n`;
+    expect(targets(dsl)).toEqual([]);
+    expect(targets(`${dsl}x -> c1`)).toEqual(["shop"]);
+  });
+
   it("measures the container once its component is named", () => {
     expect(targets(`${DETAILED} ctl -> db`)).toContain("api");
   });
@@ -265,6 +287,52 @@ describe("stableDependencies and commonReuse", () => {
     expect(before).toMatchObject({ target: "lib", targetKind: "element" });
     expect(after).toMatchObject({ target: "lib", targetKind: "boundary" });
     expect(after.message).toBe(before.message);
+  });
+
+  it("count a dependency that a nested element details", () => {
+    const dsl = (detail: string) => `
+      training = softwareSystem "Training" { ui = container "UI" }
+      catalog = softwareSystem "Catalog" { repo = container "Models" }
+      storage = softwareSystem "Storage"
+      catalog -> training\ntraining -> catalog
+      storage -> training\ntraining -> storage
+      storage -> catalog\ncatalog -> storage
+      ${detail}`;
+    const about = (detail: string) =>
+      run("stableDependencies", dsl(detail)).filter(
+        (v) => v.target === "training",
+      );
+    expect(about("")).toEqual([]);
+    expect(about("ui -> repo")).toEqual([]);
+  });
+
+  it("do not count an external system described with its containers", () => {
+    const vendor = `
+      vendor = softwareSystem "Vendor" {
+        tags "External"
+        gate = container "Gate"
+      }`;
+    // Counted, four more dependencies would make `lib` less stable than
+    // `feature`, and the violation would be gone.
+    const [found, ...rest] = run(
+      "stableDependencies",
+      `${LIB('{ core = container "Core" }')}${vendor}
+      a -> vendor\nlib -> vendor "1"\nlib -> vendor "2"
+      lib -> vendor "3"\nlib -> vendor "4"`,
+    );
+    expect(rest).toEqual([]);
+    expect(found.message).toContain("(I=0.33)");
+  });
+
+  it("accept a dependency between equally stable systems", () => {
+    expect(
+      run(
+        "stableDependencies",
+        `a = softwareSystem "A" { p = container "P" }
+        b = softwareSystem "B" { q = container "Q" }
+        a -> b\nb -> a`,
+      ),
+    ).toEqual([]);
   });
 
   it("points at a less stable system that has containers", () => {
@@ -371,6 +439,57 @@ describe("cycles across levels", () => {
   it("reports a tangle once", () => {
     expect(cycles("a -> b\nb -> a1\na -> c\nc -> a2")).toHaveLength(1);
     expect(cycles("a1 -> c\nc -> a1\na -> c\nc -> a2")).toHaveLength(1);
+  });
+
+  it("does not repeat a cycle that a longer way passes through", () => {
+    const relations = "a -> b\nb -> c\nc -> d\nd -> c\nc -> a1";
+    expect(cycles(`d = softwareSystem "D"\n${relations}`)).toEqual([
+      "participates in a dependency cycle: c → d → c",
+    ]);
+  });
+
+  it("reports separate cycles separately", () => {
+    const more = `
+      d = softwareSystem "D" { d1 = container "D1" }
+      e = softwareSystem "E"\n`;
+    expect(cycles(`${more}a -> b\nb -> a1\nd -> e\ne -> d1`)).toHaveLength(2);
+  });
+
+  it("finds one between two containers written from their insides", () => {
+    expect(cycles("a1 -> b\nb1 -> a")).toEqual([
+      "participates in a dependency cycle: a1 → b → a1",
+    ]);
+    expect(cycles("a -> b\nb1 -> c\nc -> a")).toEqual([
+      "participates in a dependency cycle: c → a → b → c",
+    ]);
+    expect(cycles("a1 -> c\nc -> b\nb1 -> a")).toHaveLength(1);
+  });
+
+  it("follows what the parent of the element it arrives at does", () => {
+    expect(cycles("a -> b1\nb -> c\nc -> a")).toHaveLength(1);
+  });
+
+  it("does not take a system both ends are in for a way back", () => {
+    expect(
+      run(
+        "acyclic",
+        `shop = softwareSystem "Shop" {
+          api = container "API" { ctl = component "C" }
+          web = container "Web"
+          bus = container "Bus"
+        }
+        crm = softwareSystem "CRM"
+        api -> web\nctl -> bus`,
+      ),
+    ).toEqual([]);
+  });
+
+  it("believes the detail, sync or async", () => {
+    const parents = "a -> b\nb -> a2\n";
+    expect(cycles(parents)).toHaveLength(1);
+    // Only `a1` uses `b`, and `b` uses `a2`: no cycle.
+    expect(cycles(`${parents}a1 -> b`)).toEqual([]);
+    expect(cycles(`${parents}a1 -> b "" "" "async"`)).toEqual([]);
   });
 
   it("does not guess when nobody drew the systems as dependent", () => {
@@ -522,6 +641,45 @@ describe("describing a container — any model", () => {
       }
     },
   );
+
+  // Every container described at once; a relation may start at either of
+  // two components, but still ends at the container as a whole.
+  test.prop([pairs, fc.array(fc.boolean(), { minLength: 9, maxLength: 9 })])(
+    "nor does saying who calls, in every container",
+    (relations, second) => {
+      const CONTAINERS = ["web", "api", "ordersRepo", "crmAdapter"];
+      const parts = (id: string) =>
+        `${id} = container "${id}" {
+          ${id}_1 = component "One"
+          ${id}_2 = component "Two"
+        }`;
+      const all = (lines: string[]) =>
+        load(`
+          user = person "User"
+          stripe = softwareSystem "Stripe" { tags "External" }
+          crm = softwareSystem "CRM"
+          shop = softwareSystem "Shop" {
+            ${CONTAINERS.map((id) => parts(id)).join("\n")}
+            db = container "db" "" "PostgreSQL"
+          }
+          ${lines.join("\n")}`);
+      const lines = drawn(relations).map(([from, to]) => `${from} -> ${to}`);
+      const moved = drawn(relations).map(([from, to, move], i) => {
+        const part = second[i] ? "_2" : "_1";
+        const isMoved = move && CONTAINERS.includes(from);
+        return `${from}${isMoved ? part : ""} -> ${to}`;
+      });
+      for (const rule of ROLE_RULES) {
+        const names = targets(rule, all(moved));
+        expect([
+          rule.name,
+          Array.isArray(names)
+            ? [...new Set(names.map((n) => String(n).replace(/_[12]$/, "")))]
+            : names,
+        ]).toEqual([rule.name, targets(rule, model(undefined, lines))]);
+      }
+    },
+  );
 });
 
 describe("--fix next to a container with components", () => {
@@ -554,6 +712,41 @@ describe("--fix next to a container with components", () => {
     expect(edits).toEqual([]);
     expect(warnings).toEqual([
       expect.stringContaining('"api" reaches db without naming the component'),
+    ]);
+  });
+
+  it("crud leaves the components of a repo or relay with their database", () => {
+    const { edits } = fix(
+      "crud",
+      `shop = softwareSystem "Shop" {
+         relay = container "Outbox" "" "" "relay" {
+           poller = component "Poller"
+         }
+         db = container "DB" "" "PostgreSQL"
+         billing = container "Billing"
+       }
+       poller -> db
+       poller -> billing`,
+    );
+    expect(edits).toEqual([]);
+  });
+
+  it("dbPerService knows a repo drawn with its components as the owner", () => {
+    const { edits, warnings } = fix(
+      "dbPerService",
+      `shop = softwareSystem "Shop" {
+         ordersRepo = container "Repo" { sql = component "SQL" }
+         db = container "DB" "" "PostgreSQL"
+         billing = container "Billing"
+         web = container "Web" { ctl = component "C" }
+       }
+       sql -> db
+       billing -> db
+       ctl -> db`,
+    );
+    expect(edits).toEqual([]);
+    expect(warnings).toEqual([
+      expect.stringContaining('"ordersRepo" owns db and has components inside'),
     ]);
   });
 

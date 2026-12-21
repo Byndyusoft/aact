@@ -1123,6 +1123,39 @@ Rel(orders, crm, "x")
     expect(text).toContain("web -> crm_acl");
   });
 
+  it("reuses an ACL although the provider calls the service back", async () => {
+    const { text, skipped } = await fixed(
+      "i.puml",
+      `Container(a, "A")
+Container(pay, "Pay", $tags="acl")
+System_Ext(stripe, "Stripe")
+Rel(pay, stripe, "pays")
+Rel(stripe, a, "webhook")
+Rel(pay, a, "events", $tags="async")
+Rel(a, stripe, "refunds")
+`,
+      { acl: true, acyclic: true },
+    );
+    expect(skipped).toEqual([]);
+    expect(text).toContain('Rel(a, pay, "refunds")');
+  });
+
+  it("gives one name to one new repo only", async () => {
+    const { text } = await fixed(
+      "j.puml",
+      `Container(a, "A")
+Container(b, "B")
+ContainerDb(orders_db, "O")
+ContainerDb(orders_database, "O2")
+Rel(a, orders_db, "x")
+Rel(b, orders_database, "x")
+`,
+      { crud: true },
+    );
+    expect(text.match(/Container\(orders_repo/g)).toHaveLength(1);
+    expect(text).toContain('Rel(b, orders_database, "x")');
+  });
+
   it("puts an ACL shared by two containers next to them", async () => {
     const { text } = await fixed(
       "h.dsl",

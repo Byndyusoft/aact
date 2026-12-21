@@ -145,6 +145,19 @@ const isRepo = (element: Named, options: CrudOptions | undefined): boolean =>
     options?.repoNamePatterns ?? DEFAULT_REPO_NAME_PATTERNS,
   );
 
+/** A repo, or a component of one. */
+const isPartOfRepo = (
+  model: Model,
+  element: Element,
+  options: CrudOptions | undefined,
+): boolean => {
+  const container = containerOf(model, element);
+  return (
+    isRepo(element, options) ||
+    (container !== undefined && isRepo(container, options))
+  );
+};
+
 /** Distinct values, first occurrence order. */
 const unique = <T>(values: readonly T[]): T[] => [...new Set(values)];
 
@@ -335,13 +348,7 @@ const fixNonRepoAccessesDb = (
 ): FixResult | undefined => {
   const { model, syntax, options, readSource } = run;
   const ownerTags = options?.repoTags ?? DEFAULT_REPO_TAGS;
-  const isOwner = (e: Element): boolean => {
-    const container = containerOf(model, e);
-    return (
-      isRepo(e, options) ||
-      (container !== undefined && isRepo(container, options))
-    );
-  };
+  const isOwner = (e: Element): boolean => isPartOfRepo(model, e, options);
   const dbRels = accessor.relations.filter((r) =>
     isOwnDatabase(targetOf(model, r)),
   );
@@ -462,7 +469,11 @@ const fixNonRepoAccessesDb = (
     }
 
     const repoName = deriveRepoName(db.name, run.convention);
-    if (repoName in model.elements || repoName in model.boundaries) {
+    if (
+      repoName in model.elements ||
+      repoName in model.boundaries ||
+      [...run.createdRepos.values()].includes(repoName)
+    ) {
       consola.warn(
         `fix crud: cannot create repo for "${db.name}" — "${repoName}" already exists`,
       );
@@ -610,7 +621,7 @@ Rel(orders_repo, orders_db, "SQL")`,
     });
     // A repo's non-database dependencies get no fix: removing them would
     // drop architecture facts, and moving them is a design decision.
-    const accessors = elements.filter((e) => !isRepo(e, options));
+    const accessors = elements.filter((e) => !isPartOfRepo(model, e, options));
 
     const byElement = new Map<Element, FixResult>();
 

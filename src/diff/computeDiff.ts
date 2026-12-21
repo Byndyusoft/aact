@@ -366,7 +366,7 @@ const detectRenames = <T extends RenameCandidate>(
 };
 
 /**
- * Fixed-point rename detection for elements. Runs `detectRenames`
+ * Fixed-point rename detection. Runs `detectRenames`
  * repeatedly, feeding the accumulated `renameMap` back into the
  * similarity function so chain renames converge — when the leaf of
  * a chain is detected first, its rename re-keys relation targets
@@ -384,21 +384,25 @@ const detectRenames = <T extends RenameCandidate>(
  */
 const MAX_RENAME_ITERATIONS = 5;
 
-const iterativeRenameDetection = (
-  removed: readonly Element[],
-  added: readonly Element[],
+const iterativeRenameDetection = <T extends RenameCandidate>(
+  removed: readonly T[],
+  added: readonly T[],
+  similarity: (
+    a: T,
+    b: T,
+    options: { readonly renameMap: ReadonlyMap<string, string> },
+  ) => number,
   renameMap: Map<string, string>,
   threshold: number,
   tracker: RenameLimitTracker,
-): RenamePair<Element>[] => {
-  const allPairs: RenamePair<Element>[] = [];
-  let unmatchedRemoved: Element[] = [...removed];
-  let unmatchedAdded: Element[] = [...added];
+): RenamePair<T>[] => {
+  const allPairs: RenamePair<T>[] = [];
+  let unmatchedRemoved: T[] = [...removed];
+  let unmatchedAdded: T[] = [...added];
 
   for (let iter = 0; iter < MAX_RENAME_ITERATIONS; iter++) {
     if (unmatchedRemoved.length === 0 || unmatchedAdded.length === 0) break;
-    const sim = (a: Element, b: Element): number =>
-      elementSimilarity(a, b, { renameMap });
+    const sim = (a: T, b: T): number => similarity(a, b, { renameMap });
     const pairs = detectRenames(
       unmatchedRemoved,
       unmatchedAdded,
@@ -424,7 +428,7 @@ const iterativeRenameDetection = (
     ...pair,
     confidence: Math.max(
       pair.confidence,
-      elementSimilarity(pair.removed, pair.added, { renameMap }),
+      similarity(pair.removed, pair.added, { renameMap }),
     ),
   }));
 };
@@ -674,7 +678,14 @@ const diffElements = (
   const threshold = options.renameThreshold ?? DEFAULT_RENAME_THRESHOLD;
   const renamePairs: RenamePair<Element>[] = options.disableRenameDetection
     ? []
-    : iterativeRenameDetection(removed, added, renameMap, threshold, tracker);
+    : iterativeRenameDetection(
+        removed,
+        added,
+        elementSimilarity,
+        renameMap,
+        threshold,
+        tracker,
+      );
   const renamedRemoved = new Set(renamePairs.map((p) => p.removed));
   const renamedAdded = new Set(renamePairs.map((p) => p.added));
 
@@ -760,6 +771,9 @@ const diffBoundaries = (
   current: Model,
   options: DiffOptions,
   tracker: RenameLimitTracker,
+  /** Elements renamed: under `!identifiers hierarchical` renaming a
+   *  system renames everything inside it. */
+  elementRenames: ReadonlyMap<string, string>,
 ): BoundaryChange[] => {
   const changes: BoundaryChange[] = [];
   const baselineNames = new Set(Object.keys(baseline.boundaries));
@@ -776,10 +790,13 @@ const diffBoundaries = (
 
   const renamePairs: RenamePair<Boundary>[] = options.disableRenameDetection
     ? []
-    : detectRenames(
+    : iterativeRenameDetection(
         removed,
         added,
         boundarySimilarity,
+        // A copy: a boundary may share its name with an element, and
+        // relations follow the element then.
+        new Map(elementRenames),
         options.renameThreshold ?? DEFAULT_RENAME_THRESHOLD,
         tracker,
       );
@@ -1485,7 +1502,13 @@ export const computeDiff = (
     options,
     tracker,
   );
-  const boundaryChanges = diffBoundaries(baseline, current, options, tracker);
+  const boundaryChanges = diffBoundaries(
+    baseline,
+    current,
+    options,
+    tracker,
+    renameMap,
+  );
   // A relation may end at a boundary, or start at one. An element of the
   // same name owns the relations written on that name.
   for (const change of boundaryChanges) {

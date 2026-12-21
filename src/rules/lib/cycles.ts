@@ -140,11 +140,52 @@ export interface NestedCycle {
 }
 
 /**
+ * Which relations may lie on a cycle across levels at all, so that the
+ * search for one, a walk over the graph, runs only from those. Two nodes
+ * per name: arriving at it leads to everything that may act for it, which
+ * then leads to where its relations end. The real search is stricter.
+ */
+const suspects = (
+  graph: Graph,
+  inside: ReadonlyMap<string, readonly string[]>,
+  ancestorsOf: (name: string) => readonly string[],
+): ((from: string, to: string) => boolean) => {
+  const acting = (name: string): string => `from ${name}`;
+  const arriving = (name: string): string => `to ${name}`;
+  const walk = new Map<string, DependencyEdge[]>();
+  for (const [name, relations] of graph) {
+    walk.set(
+      acting(name),
+      relations.map((r) => ({ to: arriving(r.to) })),
+    );
+    walk.set(
+      arriving(name),
+      [
+        ...(inside.get(name) ?? []),
+        ...ancestorsOf(name).filter((n) => graph.has(n)),
+      ].map((n) => ({ to: acting(n) })),
+    );
+  }
+  const componentOf = new Map<string, number>();
+  for (const [i, members] of cyclicComponents(walk).entries()) {
+    for (const member of members) componentOf.set(member, i);
+  }
+  return (from, to) => {
+    const component = componentOf.get(acting(from));
+    return (
+      component !== undefined && component === componentOf.get(arriving(to))
+    );
+  };
+};
+
+/**
  * Cycles closed inside a system or container: `api -> web` is written on
  * `api` itself, `web -> api.controller` ends at its component. No path
  * leads from the component back to `api`, yet the two depend on each
- * other. Looked for only from relations that nothing details; the two
- * ends of such a relation stand for everything nested in them.
+ * other. An end that names a system or container stands for everything
+ * nested in it, and what is written on a parent may be done by any of its
+ * elements, unless something inside details it. `reaches` reads relations
+ * the same way, so `--fix` avoids the cycles reported here.
  * Like ordinary cycles, those that share a member are reported once.
  */
 const nestedCycles = (
@@ -152,67 +193,96 @@ const nestedCycles = (
   graph: Graph,
   components: readonly (readonly string[])[],
 ): NestedCycle[] => {
-  const nesting = nestingOf(model);
+  const { ancestorsOf, isDetailed } = nestingOf(model);
+  const undetailed = new Map(
+    [...graph].map(([from, relations]) => [
+      from,
+      relations.filter((r) => !isDetailed(from, r)),
+    ]),
+  );
   // Names on a cycle that is already reported. Another cycle through any
   // of them is the same tangle, and a tangle is reported once.
   const tangled = new Set<string>(components.flat());
   const inside = new Map<string, string[]>();
   for (const name of graph.keys()) {
-    for (const around of [name, ...nesting.ancestorsOf(name)]) {
+    for (const around of [name, ...ancestorsOf(name)]) {
       const list = inside.get(around);
       if (list) list.push(name);
       else inside.set(around, [name]);
     }
   }
 
-  /** Shortest way from everything in `start` to anything in `goal`. */
-  const shortestPath = (
-    start: string,
-    goal: string,
-  ): CycleStep[] | undefined => {
-    const nameOf = (name: string): string => {
-      const names = new Set([name, ...nesting.ancestorsOf(name)]);
-      if (names.has(goal)) return goal;
-      return names.has(start) ? start : name;
-    };
-    const via = new Map<string, { at: string; step: CycleStep }>();
-    const queue = [start];
-    for (const at of queue) {
-      const nodes = at === start ? (inside.get(at) ?? []) : [at];
-      for (const relation of nodes.flatMap((n) => graph.get(n) ?? [])) {
-        const next = nameOf(relation.to);
-        if (next === start || via.has(next)) continue;
-        via.set(next, { at, step: { to: next, relation } });
-        if (next !== goal) {
-          queue.push(next);
-          continue;
+  const isSuspect = suspects(undetailed, inside, ancestorsOf);
+
+  /** A step and the element or boundary its relation is written on. */
+  interface Hop {
+    readonly step: CycleStep;
+    readonly source: string;
+  }
+
+  /** Shortest way from `start` back to `goal`, or to a part of it. */
+  const shortestPath = (start: string, goal: string): Hop[] | undefined => {
+    const goalParents = ancestorsOf(goal);
+    // Ending at a parent of `goal` closes the cycle too, but not at one
+    // that holds `start` as well: both are simply parts of it.
+    const common = new Set(
+      goalParents.filter((n) => [start, ...ancestorsOf(start)].includes(n)),
+    );
+    const isGoal = (name: string): boolean =>
+      name === goal ||
+      ancestorsOf(name).includes(goal) ||
+      (goalParents.includes(name) && !common.has(name));
+    const via = new Map<string, Hop & { readonly at: string }>();
+    const arrived = new Set([start]);
+    const left = new Set<string>();
+    // for-of over a growing set visits what is added on the way.
+    for (const at of arrived) {
+      const parents = ancestorsOf(at).filter(
+        (n) => !goalParents.includes(n) && n !== goal,
+      );
+      for (const node of [...(inside.get(at) ?? []), ...parents]) {
+        if (left.has(node)) continue;
+        left.add(node);
+        for (const relation of undetailed.get(node) ?? []) {
+          const next = relation.to;
+          if (isGoal(next)) {
+            const path: Hop[] = [
+              { step: { to: goal, relation }, source: node },
+            ];
+            for (let name = at; name !== start;) {
+              const hop = via.get(name)!;
+              path.unshift(hop);
+              name = hop.at;
+            }
+            return path;
+          }
+          if (arrived.has(next)) continue;
+          arrived.add(next);
+          via.set(next, { at, source: node, step: { to: next, relation } });
         }
-        const path: CycleStep[] = [];
-        for (let name = goal; name !== start;) {
-          const hop = via.get(name)!;
-          path.unshift(hop.step);
-          name = hop.at;
-        }
-        return path;
       }
     }
     return undefined;
   };
 
   const found: NestedCycle[] = [];
-  for (const [from, relations] of graph) {
+  for (const [from, relations] of undetailed) {
     for (const relation of relations) {
       const { to } = relation;
       if (tangled.has(from)) break;
       if (tangled.has(to) || !hasBoundaryEnd(model, from, to)) continue;
-      if (nesting.isDetailed(from, relation)) continue;
+      if (!isSuspect(from, to)) continue;
       const back = shortestPath(to, from);
       if (!back) continue;
-      const steps = [{ to, relation }, ...back];
-      if (!steps.some((s) => tangled.has(s.to))) {
+      const steps = [{ to, relation }, ...back.map((hop) => hop.step)];
+      const members = [
+        ...steps.flatMap((step) => [step.to, step.relation.to]),
+        ...back.map((hop) => hop.source),
+      ];
+      if (!members.some((name) => tangled.has(name))) {
         found.push({ start: from, steps });
       }
-      for (const step of steps) tangled.add(step.to);
+      for (const name of members) tangled.add(name);
     }
   }
   return found;

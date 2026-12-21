@@ -359,6 +359,9 @@ export const boundarySimilarity = (
   const remappedElems = renameMap
     ? a.elementNames.map((n) => renameMap.get(n) ?? n)
     : a.elementNames;
+  const remappedBoundaries = renameMap
+    ? a.boundaryNames.map((n) => renameMap.get(n) ?? n)
+    : a.boundaryNames;
 
   if (identitySimilarity(a, b) < MIN_IDENTITY_SIMILARITY) return 0;
 
@@ -368,7 +371,7 @@ export const boundarySimilarity = (
     [weights.description, textSignal(a.description ?? "", b.description ?? "")],
     [weights.tags, jaccard(meaningfulTags(a.tags), meaningfulTags(b.tags))],
     [weights.elementNames, jaccard(remappedElems, b.elementNames)],
-    [weights.boundaryNames, jaccard(a.boundaryNames, b.boundaryNames)],
+    [weights.boundaryNames, jaccard(remappedBoundaries, b.boundaryNames)],
     [weights.properties, propertiesSimilarity(a.properties, b.properties)],
   ]);
 };

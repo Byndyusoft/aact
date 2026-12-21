@@ -156,6 +156,31 @@ describe("relations of a parent — diff", () => {
     );
   });
 
+  it("follows a rename that changes every name inside the system", () => {
+    const hierarchical = (name: string) =>
+      parseSource(
+        `workspace {
+  !identifiers hierarchical
+  model {
+    ${name} = softwareSystem "Shop" {
+      api = container "API" {
+        ctl = component "Controller"
+      }
+    }
+    crm = softwareSystem "CRM"
+    crm -> ${name}.api
+    ${name}.api -> crm
+  }
+}`,
+        "w.dsl",
+      ).model;
+    const { changes } = diff(hierarchical("shop"), hierarchical("store"));
+    expect(changes.filter((c) => c.action !== "renamed")).toEqual([]);
+    expect(
+      changes.map((c) => ("name" in c ? c.name : c.entity)).toSorted(),
+    ).toEqual(["store", "store.api", "store.api.ctl"]);
+  });
+
   it("leaves locations out of the patch", () => {
     const { patch } = diff(without, model, { withPatch: true });
     expect(patch?.length).toBeGreaterThan(0);
