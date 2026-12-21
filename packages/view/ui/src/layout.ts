@@ -52,11 +52,7 @@ export const elementId = (name: string): string => `e:${name}`;
 export const boundaryId = (name: string): string => `b:${name}`;
 
 export type Identity =
-  | "person"
-  | "system"
-  | "container"
-  | "component"
-  | "external";
+  "person" | "system" | "container" | "component" | "external";
 export type Shape = "box" | "person" | "db" | "queue";
 
 export const elementIdentity = (
@@ -880,7 +876,7 @@ const layoutNestedIn = async (
 export const ancestorsOf = (model: Model, name: string): string[] => {
   const parentMap = buildParentMap(model);
   const chain: string[] = [];
-  for (let n: string | undefined = name; n !== undefined; ) {
+  for (let n: string | undefined = name; n !== undefined;) {
     if (model.boundaries[n]) chain.push(n);
     n = parentMap.get(n);
   }
@@ -907,7 +903,7 @@ export const drillScope = (
   const parentMap = buildParentMap(model);
   const scopeChain = new Set(ancestorsOf(model, scopeName));
   const inside = (name: string): boolean => {
-    for (let n: string | undefined = name; n !== undefined; ) {
+    for (let n: string | undefined = name; n !== undefined;) {
       if (n === scopeName) return true;
       n = parentMap.get(n);
     }

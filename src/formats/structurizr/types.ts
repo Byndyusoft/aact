@@ -67,8 +67,7 @@ export interface StructurizrPerspective {
 }
 
 export type StructurizrPerspectives =
-  | StructurizrPerspective[]
-  | Record<string, StructurizrPerspective>;
+  StructurizrPerspective[] | Record<string, StructurizrPerspective>;
 
 export interface StructurizrPerson {
   id: string;

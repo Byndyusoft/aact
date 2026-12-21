@@ -75,12 +75,7 @@ import type { SourceLocation } from "../../model";
  * their agent-CLI tooling.
  */
 export type FileOpener =
-  | "vscode"
-  | "vscode-insiders"
-  | "cursor"
-  | "windsurf"
-  | "zed"
-  | "none";
+  "vscode" | "vscode-insiders" | "cursor" | "windsurf" | "zed" | "none";
 
 const FILE_OPENERS: ReadonlySet<string> = new Set<FileOpener>([
   "vscode",

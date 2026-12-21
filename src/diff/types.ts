@@ -29,11 +29,7 @@ import type { BoundaryKind, ElementKind } from "../model";
  * gate on `confidence` if they want stricter rename behaviour.
  */
 export type ChangeAction =
-  | "added"
-  | "removed"
-  | "modified"
-  | "renamed"
-  | "moved";
+  "added" | "removed" | "modified" | "renamed" | "moved";
 
 export type ChangeSeverity = "structural" | "semantic" | "cosmetic";
 
@@ -128,10 +124,7 @@ export interface WorkspaceChange extends ChangeBase {
 }
 
 export type Change =
-  | ElementChange
-  | BoundaryChange
-  | RelationChange
-  | WorkspaceChange;
+  ElementChange | BoundaryChange | RelationChange | WorkspaceChange;
 
 export interface ChangeGroup {
   /** Stable group id inside one diff result, e.g. `group:introducedRepository:orders`. */

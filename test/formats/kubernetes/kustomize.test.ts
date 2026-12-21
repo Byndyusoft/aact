@@ -75,8 +75,7 @@ type Container = Record<string, unknown> & {
 const containersOf = (manifest: ParsedManifest | undefined): Container[] =>
   (
     manifest?.spec as
-      | { template: { spec: { containers: Container[] } } }
-      | undefined
+      { template: { spec: { containers: Container[] } } } | undefined
   )?.template.spec.containers ?? [];
 
 describe("kustomize resources", () => {

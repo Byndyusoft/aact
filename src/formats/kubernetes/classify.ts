@@ -78,8 +78,7 @@ export const getPodSpec = (
       spec.jobTemplate as Record<string, unknown> | undefined
     )?.spec as Record<string, unknown> | undefined;
     const template = jobTemplate?.template as
-      | Record<string, unknown>
-      | undefined;
+      Record<string, unknown> | undefined;
     return template?.spec as Record<string, unknown> | undefined;
   }
   const template = spec.template as Record<string, unknown> | undefined;

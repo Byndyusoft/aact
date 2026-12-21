@@ -12,11 +12,7 @@ export interface SelectableElement {
   readonly name: string;
   readonly label: string;
   readonly type:
-    | "person"
-    | "softwaresystem"
-    | "container"
-    | "component"
-    | "custom";
+    "person" | "softwaresystem" | "container" | "component" | "custom";
   readonly tags: readonly string[];
   readonly technology?: string;
   readonly properties?: Readonly<Record<string, string>>;

@@ -148,10 +148,7 @@ export interface ElementMacro extends RecoverableNode {
  * concept of "component boundary" exists in the C4 model).
  */
 export type BoundaryMacroName =
-  | "Enterprise_Boundary"
-  | "System_Boundary"
-  | "Container_Boundary"
-  | "Boundary"; // generic, has $type slot
+  "Enterprise_Boundary" | "System_Boundary" | "Container_Boundary" | "Boundary"; // generic, has $type slot
 
 /**
  * Boundary macro signature (per grammar.md §1.2 Boundary macros):

@@ -325,8 +325,7 @@ type BodyStatementNode = Exclude<
 >;
 
 type AggregateBodyStatementNode =
-  | BodyStatementNode
-  | Extract<ElementNode, { kind: "group" }>;
+  BodyStatementNode | Extract<ElementNode, { kind: "group" }>;
 
 const isGroupPropertyStatement = (
   node: ElementBodyNode,

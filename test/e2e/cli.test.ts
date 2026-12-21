@@ -219,8 +219,7 @@ describe("aact check", () => {
       summary: { failed: 2, violations: 2 },
     });
     const diagnostics = envelope.diagnostics as
-      | readonly { readonly kind: string }[]
-      | undefined;
+      readonly { readonly kind: string }[] | undefined;
     expect(diagnostics?.some((d) => d.kind === "fix.editConflict")).toBe(false);
   });
 

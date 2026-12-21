@@ -200,13 +200,11 @@ export interface ResolvedOptions {
 
 /** Mapping form `{ KEY: VALUE }` ИЛИ list form `[ "KEY=VALUE", ... ]`. */
 export type ComposeLabelsRaw =
-  | Readonly<Record<string, string>>
-  | readonly string[];
+  Readonly<Record<string, string>> | readonly string[];
 
 /** Short form `[name]` ИЛИ long form `{ name: { condition, ... } }`. */
 export type ComposeDependsOnRaw =
-  | readonly string[]
-  | Readonly<Record<string, ComposeDependsOnEntry>>;
+  readonly string[] | Readonly<Record<string, ComposeDependsOnEntry>>;
 
 export interface ComposeDependsOnEntry {
   readonly condition?: string;

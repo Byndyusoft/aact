@@ -69,16 +69,14 @@ export const ownCallers = (
   return [
     ...Object.values(model.elements)
       .filter((e) => isOwnSoftware(e))
-      .map(
-        (e): Caller => ({
-          name: e.name,
-          label: e.label,
-          tags: e.tags,
-          targetKind: "element",
-          relations: notDetailed(e.name, e.relations),
-          inside: [],
-        }),
-      ),
+      .map((e): Caller => ({
+        name: e.name,
+        label: e.label,
+        tags: e.tags,
+        targetKind: "element",
+        relations: notDetailed(e.name, e.relations),
+        inside: [],
+      })),
     ...Object.values(model.boundaries)
       .filter(
         (b) =>
@@ -86,16 +84,14 @@ export const ownCallers = (
           kinds.includes(b.kind) &&
           !nesting.isExternal(b),
       )
-      .map(
-        (b): Caller => ({
-          name: b.name,
-          label: b.label,
-          tags: b.tags,
-          targetKind: "boundary",
-          relations: notDetailed(b.name, b.relations ?? []),
-          inside: nesting.elementsIn(b),
-        }),
-      ),
+      .map((b): Caller => ({
+        name: b.name,
+        label: b.label,
+        tags: b.tags,
+        targetKind: "boundary",
+        relations: notDetailed(b.name, b.relations ?? []),
+        inside: nesting.elementsIn(b),
+      })),
   ];
 };
 

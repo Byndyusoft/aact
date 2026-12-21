@@ -73,10 +73,7 @@ export interface WorkspaceNode extends RecoverableNode {
 }
 
 export type WorkspaceBodyNode =
-  | ModelNode
-  | NameOverride
-  | DescriptionOverride
-  | DirectiveNode;
+  ModelNode | NameOverride | DescriptionOverride | DirectiveNode;
 
 export interface NameOverride extends AstNodeBase {
   readonly kind: "nameOverride";

@@ -83,8 +83,7 @@ vi.mock("@aact/view", () => ({
     // Happy path — trampoline through the per-test mock.
     return (...args: unknown[]) => {
       const rw = companionState.runWorkbench as
-        | ((...a: unknown[]) => unknown)
-        | undefined;
+        ((...a: unknown[]) => unknown) | undefined;
       if (typeof rw !== "function") {
         throw new TypeError("runWorkbench mock not configured for this test");
       }

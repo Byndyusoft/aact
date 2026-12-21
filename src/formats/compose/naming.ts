@@ -107,6 +107,4 @@ export const resolveNamingTransform = (
 };
 
 type ComposeLoadOptionsNamingField =
-  | NamingPreset
-  | { readonly transform: NamingTransform }
-  | undefined;
+  NamingPreset | { readonly transform: NamingTransform } | undefined;

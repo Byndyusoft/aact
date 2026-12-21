@@ -42,9 +42,7 @@ const offsetToPosition = (source: string, offset: number): SourcePosition => {
 export const rangeToLocation = (
   table: OffsetTable,
   range:
-    | CST.SourceToken["offset"]
-    | readonly [number, number, number?]
-    | undefined,
+    CST.SourceToken["offset"] | readonly [number, number, number?] | undefined,
 ): SourceLocation | undefined => {
   if (range === undefined) return undefined;
   // yaml CST stores triple [start, valueEnd, nodeEnd]; AST node.range

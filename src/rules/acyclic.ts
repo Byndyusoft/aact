@@ -89,7 +89,7 @@ const shortestCycle = (
       if (!members.has(rel.to)) continue;
       if (rel.to === start) {
         const path = [rel];
-        for (let at = node; at !== start; ) {
+        for (let at = node; at !== start;) {
           const step = via.get(at)!;
           path.unshift(step);
           at = fromOf.get(step)!;

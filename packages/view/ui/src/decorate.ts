@@ -41,14 +41,7 @@ export interface NodeDecoration {
 
 /** Edge tones, quietest first. `normal` is quieter than any node. */
 export type EdgeTone =
-  | "faint"
-  | "normal"
-  | "strong"
-  | "accent"
-  | "err"
-  | "add"
-  | "mod"
-  | "removed";
+  "faint" | "normal" | "strong" | "accent" | "err" | "add" | "mod" | "removed";
 
 export type EdgeFilter = "all" | "cross-boundary";
 

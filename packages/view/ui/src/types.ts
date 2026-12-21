@@ -155,11 +155,7 @@ export interface FieldChange {
 }
 
 export type ChangeAction =
-  | "added"
-  | "removed"
-  | "modified"
-  | "renamed"
-  | "moved";
+  "added" | "removed" | "modified" | "renamed" | "moved";
 export type ChangeSeverity = "structural" | "semantic" | "cosmetic";
 
 interface ChangeBase {
