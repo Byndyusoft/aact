@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import path from "pathe";
 
 import { computeDiff } from "../../../../src/diff";
-import { endOfOptions, loadBaseline } from "../../../../src/diff/baseline";
+import { loadBaseline } from "../../../../src/diff/baseline";
 
 // Real git repositories: a `<ref>:<path>` baseline must resolve relative
 // includes / directories against the ref's tree, never the working tree.
@@ -382,23 +382,6 @@ Rel(user, api, "uses")
       kind: "model.sourceNotFound",
       message: expect.stringContaining('must not start with "-"') as string,
     });
-  });
-});
-
-describe("endOfOptions", () => {
-  it.each([
-    ["git version 2.24.0", ["--end-of-options"]],
-    ["git version 2.54.0 (Apple Git-157)", ["--end-of-options"]],
-    ["git version 3.0.0", ["--end-of-options"]],
-    ["git version 2.23.4", []],
-    ["git version 1.99.0", []],
-    ["", []],
-  ])("%s → %j", (version, expected) => {
-    expect(endOfOptions(version)).toEqual(expected);
-  });
-
-  it("detects the installed git (cached)", () => {
-    expect(endOfOptions()).toEqual(endOfOptions());
   });
 });
 

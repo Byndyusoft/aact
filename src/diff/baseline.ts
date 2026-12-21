@@ -106,37 +106,6 @@ const runGit = (
 const runGitText = (args: readonly string[], cwd?: string): string =>
   runGit(args, cwd).toString("utf8");
 
-/** `--end-of-options` landed in git 2.24; older gits reject the flag. */
-const END_OF_OPTIONS_SINCE: readonly [number, number] = [2, 24];
-
-let endOfOptionsCache: readonly string[] | undefined;
-
-/**
- * Separator placed before user-supplied revisions so a ref can never be
- * read as an option. Empty on a git too old to know it — `assertSafeRef`
- * already rejects a leading `-`, which is the case it guards.
- */
-export const endOfOptions = (version?: string): readonly string[] => {
-  if (version === undefined && endOfOptionsCache) return endOfOptionsCache;
-  let text = version;
-  if (text === undefined) {
-    try {
-      text = runGitText(["--version"]);
-    } catch {
-      text = "";
-    }
-  }
-  const match = /version (\d{1,9})\.(\d{1,9})/.exec(text);
-  const [wantMajor, wantMinor] = END_OF_OPTIONS_SINCE;
-  const supported =
-    match !== null &&
-    (Number(match[1]) > wantMajor ||
-      (Number(match[1]) === wantMajor && Number(match[2]) >= wantMinor));
-  const result = supported ? ["--end-of-options"] : [];
-  if (version === undefined) endOfOptionsCache = result;
-  return result;
-};
-
 const assertSafeRef = (ref: string, gitPath: string): void => {
   // `HEAD:` names the root tree; loading it would silently read the
   // whole repository as an (empty) kubernetes directory.
@@ -147,6 +116,8 @@ const assertSafeRef = (ref: string, gitPath: string): void => {
       { ref, path: gitPath },
     );
   }
+  // Every git call below takes the ref as a positional argument (no shell),
+  // so a leading dash is the only way it could be read as an option.
   if (ref.startsWith("-")) {
     throw new DiffInputError(
       "model.sourceNotFound",
@@ -182,7 +153,7 @@ const resolveGitObject = (
   const objectPath = toGitObjectPath(gitPath);
   try {
     const type = runGitText(
-      ["cat-file", "-t", ...endOfOptions(), `${ref}:${objectPath}`],
+      ["cat-file", "-t", `${ref}:${objectPath}`],
       cwd,
     ).trim();
     const [toplevel, prefix = ""] = runGitText(
@@ -221,7 +192,7 @@ const listBlobs = (
   toplevel: string,
 ): TreeEntry[] => {
   const out = runGitText(
-    ["ls-tree", "-r", "-z", ...endOfOptions(), ref, "--", repoPath],
+    ["ls-tree", "-r", "-z", ref, "--", repoPath],
     toplevel,
   );
   const entries: TreeEntry[] = [];
