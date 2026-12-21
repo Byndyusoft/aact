@@ -4,6 +4,7 @@ import nodePath from "pathe";
 
 import type { ModelIssue } from "../../model";
 import type { LoadResult } from "../types";
+import { resolveEnvFiles } from "./envFiles";
 import { resolveExtends } from "./extends";
 import { resolveIncludes } from "./include";
 import { resolveLabelKeys } from "./labels";
@@ -63,15 +64,23 @@ export const load = async (
   options?: unknown,
 ): Promise<LoadResult> => {
   const composeOptions = (options ?? {}) as ComposeLoadOptions;
-  const resolved = await resolveIncludes(path, composeOptions.overrides);
+  const resolved = await resolveIncludes(
+    path,
+    composeOptions.overrides,
+    composeOptions.envFiles,
+  );
   const extended = await resolveExtends(
     resolved.files,
     resolveLabelKeys(composeOptions.labels),
   );
+  const { services, issues: envIssues } =
+    composeOptions.envRelations === false
+      ? { services: extended.services, issues: [] }
+      : await resolveEnvFiles(extended.services);
   const { model, issues } = toModel({
     entryFile: path,
     files: resolved.files,
-    services: extended.services,
+    services,
     options: composeOptions,
   });
   return {
@@ -80,6 +89,7 @@ export const load = async (
       ...(await unusedOverrideIssue(path, composeOptions)),
       ...resolved.issues,
       ...extended.issues,
+      ...envIssues,
       ...issues,
     ],
   };

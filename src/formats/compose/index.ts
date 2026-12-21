@@ -43,6 +43,7 @@ export const composeLoadOptionsSchema = v.strictObject({
   skip: optionalStrings,
   overrides: optionalStrings,
   profiles: optionalStrings,
+  envFiles: optionalStrings,
   envRelations: v.optional(v.boolean()),
   providers: v.optional(v.strictObject({ defaultTags: optionalStrings })),
   models: v.optional(
@@ -72,7 +73,9 @@ export const composeLoadOptionsSchema = v.strictObject({
  *
  * Load coverage:
  *  - services (`image` + `build` + `depends_on` + `labels`)
- *  - relations из `environment` (URL, `host:port`, `*_HOST`) и `links`
+ *  - relations из `environment` и `env_file` (URL, `host:port`,
+ *    `*_HOST`) и `links`
+ *  - `${NAME}` из `.env` или файлов из опции `envFiles`
  *  - `overrides` (как `-f base -f override`) и `profiles` options
  *  - provider services (Compose Spec 2026 extension) → external System
  *  - top-level `models:` (AI models 2026) → external System + relations
@@ -90,7 +93,8 @@ export const composeLoadOptionsSchema = v.strictObject({
  *    эмитятся — Model их не моделирует, dev-команда дополняет руками.
  *
  * Limits (Phase 1 → расширим если будет реальный запрос):
- *  - `env_file` / `.env` — не читаются
+ *  - переменные shell не подставляются: модель не должна зависеть от
+ *    того, кто её загружает
  *  - networks / volumes / configs / secrets / develop — silently ignored
  *  - `version` top-level — info ModelIssue (obsolete in current spec)
  */

@@ -4,6 +4,8 @@ import type { Document } from "yaml";
 import type { ModelIssue } from "../../model";
 import { findKeyPair, YamlParseError } from "../_shared/yamlSourceMap";
 import { normalizeDependsOn } from "./dependsOn";
+import type { EnvFileRef } from "./envFiles";
+import { envFileRefs } from "./envFiles";
 import { normalizeEnvironment, stringList } from "./environment";
 import type { IncludedFile } from "./include";
 import { loadComposeFile, pathKey } from "./include";
@@ -18,8 +20,8 @@ import type { ParsedService, ResolvedLabelKeys } from "./types";
  *    `extends.file`, resolved against the declaring file's directory. A
  *    service that came in through `include:` is not reachable by name;
  *  - `labels`, `environment`, `depends_on`, `models` and `provider` merge key by key
- *    whichever form (list / mapping) either side uses; `links` and
- *    `profiles` are appended; other attributes
+ *    whichever form (list / mapping) either side uses; `links`,
+ *    `env_file` and `profiles` are appended; other attributes
  *    are replaced; an attribute left empty keeps the base value;
  *  - `!reset` drops an attribute, `!override` replaces it whole.
  *
@@ -70,6 +72,21 @@ const omitKeys = (
 ): Record<string, string> =>
   Object.fromEntries(Object.entries(map).filter(([key]) => !drop(key)));
 
+/** Ties `environment` and `env_file` to the file they are written in,
+ *  before the service is merged with one from another file. */
+const withOwnContext = (
+  service: ParsedService,
+  { variables, projectDir }: IncludedFile,
+): ParsedService => ({
+  ...service,
+  ...(service.environment == null
+    ? {}
+    : { environment: normalizeEnvironment(service.environment, variables) }),
+  ...(service.env_file == null
+    ? {}
+    : { env_file: envFileRefs(service.env_file, projectDir, variables) }),
+});
+
 const mergeServices = (
   base: ParsedService,
   own: ParsedService,
@@ -116,6 +133,10 @@ const mergeServices = (
       },
       (key) => isReset(tags("environment", key)),
     ),
+    env_file: [
+      ...((from.env_file ?? []) as readonly EnvFileRef[]),
+      ...((to.env_file ?? []) as readonly EnvFileRef[]),
+    ],
     links: mergeKeys(stringList(from.links), stringList(to.links)),
     profiles: mergeKeys(stringList(from.profiles), stringList(to.profiles)),
     ...(from.provider && to.provider
@@ -162,7 +183,7 @@ class ExtendsResolver {
     const known = byName.get(name);
     if (known) return known;
 
-    const own = file.parsed.services?.[name] ?? {};
+    const own = withOwnContext(file.parsed.services?.[name] ?? {}, file);
     const layer: ServiceLayer = { file, name };
     const base =
       own.extends == null
@@ -249,7 +270,13 @@ class ExtendsResolver {
     const key = pathKey(absolute);
     if (!this.#files.has(key)) {
       try {
-        this.#files.set(key, await loadComposeFile(absolute));
+        this.#files.set(
+          key,
+          await loadComposeFile(absolute, {
+            variables: layer.file.variables,
+            directory: path.dirname(absolute),
+          }),
+        );
       } catch (error) {
         // Exists but does not parse — a tool error, same as `include:`.
         if (error instanceof YamlParseError) throw error;

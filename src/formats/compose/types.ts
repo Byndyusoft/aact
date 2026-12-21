@@ -99,8 +99,16 @@ export interface ComposeLoadOptions {
   readonly profiles?: readonly string[];
 
   /**
-   * Строить relations из `environment` и `links`, а не только из
-   * `depends_on`. Default `true`.
+   * Файлы с переменными для `${NAME}` в compose-файлах (как
+   * `docker compose --env-file`), пути — относительно основного
+   * compose-файла. Default — `.env` рядом с ним, если есть; `[]` —
+   * не читать. Переменные окружения shell не используются.
+   */
+  readonly envFiles?: readonly string[];
+
+  /**
+   * Строить relations из `environment`, `env_file` и `links`, а не
+   * только из `depends_on`. Default `true`.
    */
   readonly envRelations?: boolean;
 
@@ -219,6 +227,9 @@ export interface ParsedService {
   readonly depends_on?: ComposeDependsOnRaw;
   readonly profiles?: readonly string[];
   readonly environment?: unknown;
+  readonly env_file?: unknown;
+  /** What the `env_file` files hold; filled in by the loader. */
+  readonly envFileValues?: Readonly<Record<string, string>>;
   readonly links?: unknown;
   readonly provider?: ComposeProvider;
   /** Short form `[name]` or long form `{ name: { endpoint_var, ... } }`. */

@@ -9,6 +9,8 @@ import {
   YAML_PARSE_OPTIONS,
   YamlParseError,
 } from "../_shared/yamlSourceMap";
+import type { Variables } from "./envFiles";
+import { interpolateTree, readVariables } from "./envFiles";
 import type { ParsedComposeFile, ParsedIncludeEntry } from "./types";
 
 /**
@@ -42,6 +44,10 @@ export interface IncludedFile {
   /** Merged attribute by attribute over the files before it: a file from
    *  the `overrides` option, or a later path of one `include` entry. */
   readonly isOverride?: boolean;
+  /** What `${NAME}` stands for; already put into `parsed`. */
+  readonly variables: Variables;
+  /** What `env_file` paths are relative to. */
+  readonly projectDir: string;
   /** Возврат `Document` ленивый — caller сам решает нужен ли CST. */
   readonly documentFactory: () => ReturnType<typeof parseDocument>;
 }
@@ -68,7 +74,16 @@ export const pathKey = (
   platform: NodeJS.Platform = process.platform,
 ): string => (platform === "win32" ? absPath.toLowerCase() : absPath);
 
+/** A compose project: the main one, or one that came with `include`. */
+interface Project {
+  readonly variables: Variables;
+  readonly directory: string;
+}
+
 interface VisitorState {
+  readonly project: Project;
+  /** Read the `.env` of included projects. */
+  readonly implicitEnv: boolean;
   readonly visited: Set<string>;
   readonly stack: readonly string[];
   readonly out: IncludedFile[];
@@ -77,6 +92,7 @@ interface VisitorState {
 
 export const loadComposeFile = async (
   absPath: string,
+  { variables, directory }: Project,
 ): Promise<IncludedFile> => {
   const source = await fs.readFile(absPath, "utf8");
   const documentFactory = () => parseDocument(source, YAML_PARSE_OPTIONS);
@@ -86,9 +102,39 @@ export const loadComposeFile = async (
   return Object.freeze({
     file: absPath,
     source,
-    parsed,
+    parsed: variables.size === 0 ? parsed : interpolateTree(parsed, variables),
+    variables,
+    projectDir: directory,
     documentFactory,
   });
+};
+
+/** `include` runs with its own directory and `env_file`; variables of
+ *  the including project win over the included one's. */
+const includedProject = async (
+  entry: ParsedIncludeEntry,
+  firstPath: string,
+  baseDir: string,
+  state: VisitorState,
+): Promise<Project> => {
+  const { project_directory: ownDirectory, env_file: envFile } =
+    typeof entry === "string" ? ({} as Record<string, undefined>) : entry;
+  const directory = path.resolve(
+    baseDir,
+    ownDirectory ?? path.dirname(firstPath),
+  );
+  const outer = state.project.variables;
+  if (envFile === undefined && !state.implicitEnv) {
+    return { variables: outer, directory };
+  }
+  const files =
+    envFile === undefined
+      ? [path.join(directory, ".env")]
+      : [envFile].flat().map((file) => path.resolve(baseDir, file));
+  const optional = envFile === undefined;
+  const { variables, issues } = await readVariables(files, outer, optional);
+  state.issues.push(...issues);
+  return { variables, directory };
 };
 
 const visit = async (
@@ -117,7 +163,7 @@ const visit = async (
 
   let loaded: IncludedFile;
   try {
-    loaded = await loadComposeFile(absPath);
+    loaded = await loadComposeFile(absPath, state.project);
   } catch (error) {
     // A file that exists but does not parse is a tool error (exit 2),
     // like a PlantUML / Structurizr syntax error — not a skippable include.
@@ -150,11 +196,12 @@ const visit = async (
       });
       continue;
     }
+    const project = await includedProject(rawEntry, paths[0], baseDir, state);
     // `path: [base.yaml, override.yaml]` — each one over the previous.
     for (const [index, relative] of paths.entries()) {
       await visit(
         path.resolve(baseDir, relative),
-        { ...state, stack: childStack },
+        { ...state, project, stack: childStack },
         index > 0,
       );
     }
@@ -173,21 +220,30 @@ const visit = async (
 export const resolveIncludes = async (
   entryFile: string,
   overrides: readonly string[] = [],
+  envFiles?: readonly string[],
 ): Promise<ResolveIncludeResult> => {
   const abs = path.resolve(entryFile);
   // Probe entry file существование отдельно — если самой entry нет,
   // это hard error (как у структурайзера и c4-puml). Только нечитаемые
   // ВКЛЮЧЁННЫЕ файлы превращаются в loader-warning.
   await fs.access(abs);
+  const directory = path.dirname(abs);
+  const { variables, issues } = await readVariables(
+    (envFiles ?? [".env"]).map((file) => path.resolve(directory, file)),
+    new Map(),
+    envFiles === undefined,
+  );
   const state: VisitorState = {
+    project: { variables, directory },
+    implicitEnv: envFiles === undefined,
     visited: new Set<string>(),
     stack: [],
     out: [],
-    issues: [],
+    issues: [...issues],
   };
   await visit(abs, state);
   for (const override of overrides) {
-    await visit(path.resolve(path.dirname(abs), override), state, true);
+    await visit(path.resolve(directory, override), state, true);
   }
   return {
     files: Object.freeze(state.out),
