@@ -20,11 +20,12 @@ export const kubernetesLoadOptionsSchema = v.strictObject({
 /**
  * Kubernetes Format — `load` + `generate`.
  *
- * Phase 2 (current): `load` поддерживает workload kinds → C4
- * Container, namespace → Boundary, `aact.*` annotation conventions
- * для round-trip metadata. Helm templates rejected с понятной
- * ошибкой (Phase 3); kustomize.resources chase — Phase C of
- * Phase 2 ADR (next commit).
+ * `load`: workload kinds и любые ресурсы с pod template → C4 Container,
+ * базы и очереди под управлением операторов, namespace → Boundary,
+ * relations из env / ConfigMap / Secret через Service, `aact.*`
+ * annotation conventions для round-trip metadata. Kustomization
+ * собирается как `kubectl kustomize`; Helm templates rejected с
+ * понятной ошибкой.
  *
  * `generate` существует с v3.0 — Model → per-Container Deployment-style
  * YAML файлы (приближение для review). См. `generate.ts`.
@@ -37,9 +38,8 @@ export const kubernetesLoadOptionsSchema = v.strictObject({
  * Пользователь явно указывает `source.type: "kubernetes"` или
  * `--baseline-format kubernetes` в CLI.
  *
- * Out of scope (Phase 2): NetworkPolicy / Ingress / Gateway API /
- * NetworkPolicy / ConfigMap-ref edges / Helm rendering / kustomize
- * patches / CRDs (Crossplane / ArgoCD).
+ * Out of scope: NetworkPolicy / Ingress / Gateway API / Helm rendering /
+ * CRD без контейнеров (Crossplane / ArgoCD).
  */
 export const kubernetesFormat: Format = {
   name: "kubernetes",

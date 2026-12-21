@@ -37,6 +37,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a --https-> b`, chains and defaults of plain `->`. Using one was a
   syntax error.
 
+- **The PlantUML preprocessor runs**: variables, `!define`, procedures,
+  functions, `!if`, `!while` and `!foreach`. Elements declared through
+  your own macros used to be missing from the model. `--fix` does not
+  touch what a macro or loop made; such places are marked with the new
+  `SourceLocation.generated`.
+- **Structurizr `workspace extends`** loads the parent, DSL or JSON, and
+  merges it. `!element`, `!elements`, `!relationship` and
+  `!relationships` apply their body to what they select. Only URLs are
+  still left out, with a warning.
+- **Compose `.env` and `env_file`** are read: `${NAME}` gets its value,
+  and variables from `env_file` give relations. The new `envFiles`
+  option names other files, such as `.env.example` in CI. Shell
+  variables are not used, and values from `env_file` never reach the
+  output.
+- **Kustomize overlays are built** the way `kubectl kustomize` does it:
+  bases, components, patches, prefixes, namespace, labels, images and
+  generators. Only `resources` used to be read.
+- **More Kubernetes workloads**: any resource with a pod template (Argo
+  `Rollout`, Knative `Service`), and databases and queues run by the
+  CloudNativePG, Zalando, ECK, MongoDB Community, Strimzi and RabbitMQ
+  operators.
+
 ### Changed
 
 - **`check` on a model without elements exits with `2`** and a
@@ -47,7 +69,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `host:port` counts, whatever its name, including lists. Variables such
   as `CORS_ORIGIN` or `*_CALLBACK_URL` no longer count, and neither do
   public domains that start with a Service name.
-
+- **The main container of a Kubernetes pod** is the one marked with
+  `kubectl.kubernetes.io/default-container` or named like the workload,
+  not simply the first, which may be a sidecar.
 - **An empty `aact.technology` label in Compose** means "no technology",
   as it already did in Kubernetes. It used to fall back to the image.
 - **`analyze` reads relations once** instead of once per boundary: 75 ms
@@ -64,8 +88,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Compose: a dependency on a service renamed with `aact.element` was
   dangling; `${VAR:-default}` inside an image name ended up in the
   technology.
-- Kubernetes: an unknown `aact.kind` and workloads of custom kinds (Argo
-  `Rollout`) were ignored without a warning.
+- Kubernetes: an unknown `aact.kind` was ignored without a warning.
 - Structurizr: with `!identifiers hierarchical`, a relationship could not
   use a name relative to an outer element (`api.handler -> db`). An
   archetype now also inherits the description and technology of the one
@@ -75,8 +98,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead of dropped without a word.
 - PlantUML: `!include ICONS/user.puml` with `!define ICONS https://…`,
   the form icon packs recommend, failed with "file not found".
-- PlantUML: `$prefix + "_api"` is evaluated in macro arguments and
-  variables.
+- Structurizr: unquoted values (`name value`, `tag X`) were a syntax
+  error in places; a boundary reopened with new content could list
+  grandchildren as its own elements.
 
 ## v3.2.0 — 2026-12-12
 

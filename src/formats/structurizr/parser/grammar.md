@@ -116,17 +116,17 @@ group "Layer" }` sets `Component.properties.group = "Layer"`.
 - **Workspace name/description/extends** — surfaced in
   `Model.workspace` as `{ name?, description?, extendsTarget? }`.
   Workspace-body `name "..."` / `description "..."` overrides win
-  over the header positionals (last-wins). `extendsTarget` is metadata
-  only; a loader warning is emitted because aact does not merge the
-  referenced workspace.
-- **Archetypes block** — declaration is stripped opaque so
-  archetype-bearing fixtures parse cleanly.
+  over the header positionals (last-wins).
+- **`workspace extends`** — a DSL or JSON parent on disk is loaded and
+  merged by `load.ts` (chains too). A URL is not fetched: loader
+  warning `extends-not-expanded`.
+- **Archetypes block** — every `archetypes` block of the source is read;
+  see the alias entries below.
 - **Selectors `!element`/`!elements`/`!relationship`/
-  `!relationships`** — declaration blocks are stripped opaque so
-  selector-bearing fixtures parse cleanly; a loader warning is emitted
-  because the body is not propagated to selected model items. The
-  selector header may hold anything up to the `{` on the same line
-  (`!elements group {`, `!elements element.type==Container {`).
+  `!relationships`** — the body is applied to everything the identifier,
+  canonical name or expression picks (`selectors.ts`). An expression
+  aact cannot evaluate gives the warning `selector-not-applied`.
+- **Unquoted values** — `name value`, `tag X`, `properties { type x }`.
 - **Bare `impliedRelationships`** — accepted alongside
   `!impliedRelationships` (reference uses case-insensitive
   bang-stripping). Both feed the same toModel strategy.
@@ -160,16 +160,11 @@ description "…" } }` (no alias name on LHS) applies the body to
 
 ### Remaining gaps (deliberate)
 
-- **Include / workspace-extends expansion** — `!include` and
-  `workspace extends ...` are parsed and surfaced as loader warnings,
-  but referenced files/URLs/directories are not merged into the aact
-  Model yet. This avoids silent loss while keeping the pure string
-  parser independent from filesystem/network resolution.
-- **Selector body propagation** — `!element <ref> { tag "x" }` should
-  attach the body to the selected element. The block is stripped
-  today and a loader warning is emitted instead of silently losing
-  the body. Reference: `FindElement(s)Parser`, `ElementsParser` body
-  statements.
+- **URLs** — `!include` and `workspace extends` of a URL are not
+  fetched; a loader warning says so.
+- **`!identifiers` scope** — one setting for a whole `extends` chain.
+- **Relationship identifiers of a JSON parent** — JSON does not keep
+  them, so a child cannot select such a relationship by identifier.
 - **Empty `""` vs `undefined`** — reference returns `""` for missing
   description/technology/relation.description. Our Model carries
   `undefined`. Deliberate divergence: TS idioms favour `undefined`
@@ -198,16 +193,16 @@ description "…" } }` (no alias name on LHS) applies the body to
 
 ### Workspace and model
 
-| GRAMMAR                                     | Quoted from                                                | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workspace [name] [description]`            | `WorkspaceParser.GRAMMAR_STANDALONE`                       | Optional `extends <file\|url>` immediately after the `workspace` keyword. The reference parser then **loads and merges** the referenced workspace (JSON or DSL). aact diverges: we parse the syntax, do NOT fetch / merge, and emit `ModelIssue` severity=info ("`workspace extends` is not supported in aact; loaded only the local definitions"). This is an explicit scope-discipline deviation — merge complexity (HTTP fetching, JSON loader, recursive resolution) sits outside what a linter needs. The trailing `{` is dispatched separately by the line-based block-start mechanism, not part of `GRAMMAR_STANDALONE`. |
-| `model {`                                   | StructurizrDslParser dispatch — no `GRAMMAR` constant      | The `model` keyword switches context; the `{` opens a block via the generic block-start mechanism. Container for all elements and top-level relationships.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `!const <name> <value>`                     | `NameValueParser.GRAMMAR = "%s <name> <value>"` (template) | Defines a substitution variable usable as `${name}` afterwards. `<name>` must match `NAME_REGEX = [a-zA-Z0-9-_.]+`. Valid **at any scope** — `StructurizrDslParser.java:1255-1265` applies no context guard, so `!const`/`!var` work top-level, inside workspace, inside `model {}`, inside an element body, even inside views.                                                                                                                                                                                                                                                                                                 |
-| `!var <name> <value>`                       | same `NameValueParser` template                            | As `!const` but reassignable. Same any-scope rule.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `!constant <name> <value>`                  | `CONSTANT_TOKEN`                                           | **Hard parse error in the reference** — reference throws "`!constant` was previously deprecated, and has now been removed - please use !const or !var instead." Our parser MUST match: emit a parse error pointing the user to `!const` / `!var`.                                                                                                                                                                                                                                                                                                                                                                               |
-| `!identifiers <flat\|hierarchical>`         | `IdentifierScopeParser.GRAMMAR`                            | Switches identifier resolution mode. The reference dispatch gates on workspace / model context. Ordering against element declarations is convention (the canonical place is right after `model {`); the reference parser does **not** enforce that ordering — late placement retroactively switches lookup mode for subsequent registrations.                                                                                                                                                                                                                                                                                   |
-| `!impliedRelationships <true\|false\|fqcn>` | `ImpliedRelationshipsParser.GRAMMAR`                       | Also accepted as bare `impliedRelationships` (no `!`); the reference dispatch is `IMPLIED_RELATIONSHIPS_TOKEN.equalsIgnoreCase(t) \|\| IMPLIED_RELATIONSHIPS_TOKEN.substring(1).equalsIgnoreCase(t)`. The reference applies the strategy at parse time (calls `model.setImpliedRelationshipsStrategy(...)` immediately); aact captures the directive on the AST and applies it during toModel. Semantic effect on the resulting Model is identical.                                                                                                                                                                             |
-| `!include <file\|directory\|url>`           | `IncludeParser.GRAMMAR`                                    | Inlines another file at the include point. For a directory: every **visible** file is included (hidden files / dotfiles are skipped; the reference does NOT filter by `.dsl` extension). Leading UTF-8 BOM is stripped from each included file.                                                                                                                                                                                                                                                                                                                                                                                 |
+| GRAMMAR                                     | Quoted from                                                | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspace [name] [description]`            | `WorkspaceParser.GRAMMAR_STANDALONE`                       | Optional `extends <file\|url>` immediately after the `workspace` keyword. The referenced workspace (JSON or DSL) is loaded and merged, as in the reference parser; a URL is not fetched and gives a loader warning. The trailing `{` is dispatched separately by the line-based block-start mechanism, not part of `GRAMMAR_STANDALONE`.                                                                                                            |
+| `model {`                                   | StructurizrDslParser dispatch — no `GRAMMAR` constant      | The `model` keyword switches context; the `{` opens a block via the generic block-start mechanism. Container for all elements and top-level relationships.                                                                                                                                                                                                                                                                                          |
+| `!const <name> <value>`                     | `NameValueParser.GRAMMAR = "%s <name> <value>"` (template) | Defines a substitution variable usable as `${name}` afterwards. `<name>` must match `NAME_REGEX = [a-zA-Z0-9-_.]+`. Valid **at any scope** — `StructurizrDslParser.java:1255-1265` applies no context guard, so `!const`/`!var` work top-level, inside workspace, inside `model {}`, inside an element body, even inside views.                                                                                                                     |
+| `!var <name> <value>`                       | same `NameValueParser` template                            | As `!const` but reassignable. Same any-scope rule.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `!constant <name> <value>`                  | `CONSTANT_TOKEN`                                           | **Hard parse error in the reference** — reference throws "`!constant` was previously deprecated, and has now been removed - please use !const or !var instead." Our parser MUST match: emit a parse error pointing the user to `!const` / `!var`.                                                                                                                                                                                                   |
+| `!identifiers <flat\|hierarchical>`         | `IdentifierScopeParser.GRAMMAR`                            | Switches identifier resolution mode. The reference dispatch gates on workspace / model context. Ordering against element declarations is convention (the canonical place is right after `model {`); the reference parser does **not** enforce that ordering — late placement retroactively switches lookup mode for subsequent registrations.                                                                                                       |
+| `!impliedRelationships <true\|false\|fqcn>` | `ImpliedRelationshipsParser.GRAMMAR`                       | Also accepted as bare `impliedRelationships` (no `!`); the reference dispatch is `IMPLIED_RELATIONSHIPS_TOKEN.equalsIgnoreCase(t) \|\| IMPLIED_RELATIONSHIPS_TOKEN.substring(1).equalsIgnoreCase(t)`. The reference applies the strategy at parse time (calls `model.setImpliedRelationshipsStrategy(...)` immediately); aact captures the directive on the AST and applies it during toModel. Semantic effect on the resulting Model is identical. |
+| `!include <file\|directory\|url>`           | `IncludeParser.GRAMMAR`                                    | Inlines another file at the include point. For a directory: every **visible** file is included (hidden files / dotfiles are skipped; the reference does NOT filter by `.dsl` extension). Leading UTF-8 BOM is stripped from each included file.                                                                                                                                                                                                     |
 
 ### Elements
 
@@ -413,11 +408,7 @@ emit a parse error with the same upgrade hint.
 | `!extend <identifier>`     | element-reopen                           | same as `!ref`                                                                                             |
 | `!constant <name> <value>` | substitution variable (legacy spelling)  | "!constant was previously deprecated, and has now been removed - please use !const or !var instead."       |
 
-`extends` after `workspace` is **NOT** in this list. The reference still
-supports it (loads and merges the referenced workspace). aact's
-deviation — info-issue rather than merge — is documented in §1.2,
-driven by scope discipline (linter does not implement HTTP fetching /
-JSON loading / recursive merge).
+`extends` after `workspace` is **NOT** in this list: it is supported.
 
 ## 5. Error recovery
 

@@ -201,12 +201,12 @@ not architectural relations.
 
 ### Preprocessor
 
-| Construct                                                                                                          | Notes                                                                                                                                                                                                                                              |
-| ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `!include "path"` / `!include <url>`                                                                               | Inlines another `.puml` file. Path resolution: relative to the including file. URLs (e.g. C4-PlantUML library URL) are recognised but **not fetched** — we treat them as marker tokens declaring the dialect, equivalent to "this is C4-PlantUML". |
-| `!includeurl <url>`                                                                                                | Legacy alias of `!include` for URL arguments. Modern stdlib and samples use `!include` directly; `!includeurl` is accepted for compatibility but never appears in upstream C4-PlantUML.                                                            |
-| `!define`, `!procedure`, `!function`, `!unquoted procedure`, `!unquoted function`, `!endprocedure`, `!endfunction` | Macro definitions inside the input file. Tokenize-ignore — we do not interpret user-defined macros. If a user defines a macro that wraps a C4 element, the AST does not see it. Users should call C4-PUML stdlib macros directly.                  |
-| `!if`, `!else`, `!elseif`, `!endif`, `!ifndef`, `!variable_exists`, `!return`, `!global`                           | PlantUML host preprocessor directives. **C4-PlantUML stdlib itself uses these** (e.g. `C4_Dynamic.puml:2`), so a parser that does not tokenize-ignore them will choke on includes of the stdlib. Skip at lex; do not interpret.                    |
+| Construct                                                                            | Notes                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `!include "path"` / `!include <url>`                                                 | Inlines another `.puml` file. Path resolution: relative to the including file. URLs (e.g. C4-PlantUML library URL) are recognised but **not fetched** — we treat them as marker tokens declaring the dialect, equivalent to "this is C4-PlantUML". |
+| `!includeurl <url>`                                                                  | Legacy alias of `!include` for URL arguments. Modern stdlib and samples use `!include` directly; `!includeurl` is accepted for compatibility but never appears in upstream C4-PlantUML.                                                            |
+| `!define`, `!definelong`, `!procedure`, `!function`, `!return`                       | Run by `plantuml/preprocess` before parsing, as `plantuml -preproc` does: calls to user macros become the C4 calls they make.                                                                                                                      |
+| `!$var = …`, `!global`, `!local`, `!if` / `!ifdef` / `!ifndef`, `!while`, `!foreach` | Evaluated by the same step. Only the branch taken reaches the parser. Text a macro or loop made is marked `SourceLocation.generated`, and `--fix` leaves it alone.                                                                                 |
 
 ## 2. Opaque productions (round-trip via `LoadResult.raw`)
 
@@ -302,25 +302,13 @@ for the rest ("multiple diagrams found; using the first").
 
 - Full PlantUML syntax fidelity. We do not own the PlantUML grammar;
   we own the C4 macro layer on top.
-- User-defined macros that wrap C4 macros. If `MyContainer(name)` is a
-  user macro that expands to `Container(name, "...", "...")`, our
-  parser sees `MyContainer(...)` and treats it as an unknown call.
-  Users should call C4-PUML macros directly.
 - Mermaid C4 — separate format, separate phase.
 - Sequence-flavour diagrams (`C4_Sequence.puml`, `participant`,
   `actor`, `activate`, `deactivate`). Out of static + dynamic scope;
   files containing them surface parse errors rather than crash.
-- PlantUML preprocessor variable references in arg values (e.g.
-  `$index-1`, `increment()`, user-defined functions) are not
-  evaluated. The `samples/C4_Dynamic ... - old format.puml` fixture
-  relies on these for step ordering: it loads, but its relations get
-  no `order`. Statement-form counter procedures (`increment()`,
-  `setIndex(5)`) are stripped as opaque macros.
-- `!procedure` / `!function` / `!definelong` bodies are blanked up to
-  their `!end…` closer (info issue: body not expanded), and only the
-  first branch of an `!if` / `!ifdef` / `!ifndef` block is kept (info
-  issue when an `!else` / `!elseif` branch was dropped). Conditions
-  are never evaluated.
+- `increment()`, `setIndex(5)` and `$index-1` with the C4 counters are not
+  run: such relations load without an `order`.
+- `!include` of a URL. The file is not fetched.
 
 ### 8.1 PUML preprocessor arithmetic in arg values — stripped
 

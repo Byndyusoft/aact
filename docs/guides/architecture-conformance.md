@@ -160,11 +160,27 @@ k8s. Из значений переменных окружения извлек�
 
 ### Docker Compose: связи
 
-Кроме `depends_on`, связь дают `links` и переменные из `environment` — по тем же
-правилам, что в Kubernetes. Сервис узнаётся по ключу, `container_name`,
+Кроме `depends_on`, связь дают `links` и переменные из `environment` и
+`env_file` — по тем же правилам, что в Kubernetes. Сервис узнаётся по ключу, `container_name`,
 `hostname` и сетевым псевдонимам; у `${DATABASE_URL:-postgres://db/x}` берётся
 значение по умолчанию. Оставить только `depends_on`:
 `source.options.envRelations: false`.
+
+### Docker Compose: `.env`
+
+`${NAME}` в файле заменяется значением из `.env` рядом с ним. Переменные shell
+aact не читает: модель не должна зависеть от того, кто её собирает. По той же
+причине в CI удобнее указать файл, который лежит в репозитории:
+
+```ts
+options: {
+  envFiles: [".env.example"], // вместо .env; [] — не читать ничего
+}
+```
+
+Чего нет ни там, ни там, берётся из значения по умолчанию (`${NAME:-default}`).
+Сами значения из `env_file` в модель и вывод не попадают — по ним только ищутся
+связи.
 
 ### Docker Compose: несколько файлов и профили
 
@@ -279,14 +295,21 @@ probe'ов, секретов, ingress — это остаётся вашему H
 
 - **Helm** — aact не раскрывает шаблоны. Сначала
   `helm template <release> <chart> > rendered.yaml`, потом наводите aact на
-  результат. Kustomize (`kustomization.yaml` с полем `resources`) обходится
-  автоматически.
+  результат.
+- **Kustomize** собирается сам, наведите aact на каталог overlay: базы,
+  компоненты, патчи, префиксы, namespace, метки, образы и генераторы ConfigMap и
+  Secret дают то же, что `kubectl kustomize`. О `helmCharts`, `replacements`,
+  удалённых ресурсах и внешних плагинах aact предупредит — тогда соберите
+  манифесты через `kubectl kustomize` и наведите его на результат.
+- **Свои ресурсы (CRD)** — читаются те, у которых есть pod template (Argo
+  `Rollout`, Knative `Service`), а также базы и очереди операторов CloudNativePG,
+  Zalando, ECK, MongoDB Community, Strimzi и RabbitMQ. Остальные в модель не
+  попадают.
 - **Технология** — голый образ даёт `postgres:16`, а архитектура — `PostgreSQL`.
   Чтобы дифф по технологии был чистым, проставьте `aact.technology` на
   workload'ах (как в примере) либо не завязывайте гейт на технологию, а смотрите
   на структуру.
-- **Вне рамок** — `NetworkPolicy`, `Ingress`, ссылки на `ConfigMap`/`Secret`,
-  CRD, deployment-вью C4. aact — про статические C4-представления (System /
+- **Вне рамок** — `NetworkPolicy`, `Ingress`, deployment-вью C4. aact — про статические C4-представления (System /
   Container / Component).
 
 ## Дальше

@@ -203,6 +203,11 @@
         },
         "end": {
           "$ref": "#/definitions/SourcePosition"
+        },
+        "generated": {
+          "type": "boolean",
+          "const": true,
+          "description": "The construct was produced by a macro or a loop, so the range is the code that produced it (`$service(\"orders\")`), not a declaration that can be edited on its own. `check --fix` leaves such constructs alone."
         }
       },
       "required": [
