@@ -427,6 +427,5 @@ export const view = cliCommandWithConfig({
   },
   // No config anywhere: open the workbench on its "run aact init"
   // screen rather than failing; it picks the config up once written.
-  executeWithoutConfig: async (ctx) =>
-    executeView(null, ctx.args as ViewArgs, null),
+  executeWithoutConfig: async (ctx) => executeView(null, ctx.args, null),
 });

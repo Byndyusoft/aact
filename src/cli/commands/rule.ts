@@ -304,7 +304,7 @@ const listAction = cliCommand({
     },
   },
   renderText: renderRuleListText,
-  execute: (ctx) => executeRuleList(ctx.args as RuleListArgs),
+  execute: (ctx) => executeRuleList(ctx.args),
 });
 
 const explainAction = cliCommand({

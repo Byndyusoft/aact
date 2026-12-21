@@ -585,7 +585,7 @@ const install = cliCommand({
   },
   args: installArgs,
   renderText: renderSkillText,
-  execute: (ctx) => executeSkill(ctx.args as SkillInstallArgs),
+  execute: (ctx) => executeSkill(ctx.args),
 });
 
 export const skill = defineCommand({

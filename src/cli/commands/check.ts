@@ -1816,5 +1816,5 @@ export const check = cliCommandWithConfig({
   },
   renderText: renderCheckText,
   sarifAdapter: checkSarifAdapter,
-  execute: (ctx, config) => executeCheck(config, ctx.args as CheckArgs),
+  execute: (ctx, config) => executeCheck(config, ctx.args),
 });
