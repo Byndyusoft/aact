@@ -159,9 +159,18 @@ describe("AactConfigSchema — rule options accepted/rejected", () => {
     ).toBe(false);
   });
 
+  it("acyclic: accepts includeAsync (boolean) and rejects other types / keys", () => {
+    const acyclic = (opts: unknown) =>
+      parses({ ...baseSource, rules: { acyclic: opts } }).success;
+    expect(acyclic(true)).toBe(true);
+    expect(acyclic({})).toBe(true);
+    expect(acyclic({ includeAsync: true })).toBe(true);
+    expect(acyclic({ includeAsync: "yes" })).toBe(false);
+    expect(acyclic({ unknown: 1 })).toBe(false);
+  });
+
   it("option-less rules accept boolean and `{}` but reject unknown keys", () => {
     for (const name of [
-      "acyclic",
       "cohesion",
       "stableDependencies",
       "commonReuse",

@@ -176,12 +176,9 @@ describe("loadAndValidateConfig", () => {
     });
   });
 
-  it("accepts empty-object form for option-less rules (symmetry with option-bearing)", async () => {
-    // After the AcyclicOptions/CohesionOptions/etc. additions, the
-    // four rules that have no options today still accept `rules:
-    // { acyclic: {} }` so the user can be explicit without
-    // resorting to `true`. The strict-empty shape rejects any
-    // unknown key — test that part separately.
+  it("accepts empty-object form for rules with no required options", async () => {
+    // `rules: { cohesion: {} }` lets the user be explicit without
+    // resorting to `true`. Unknown keys are rejected — tested below.
     mockLoadConfig.mockResolvedValue({
       config: {
         source: { type: "plantuml", path: "test.puml" },
@@ -198,13 +195,12 @@ describe("loadAndValidateConfig", () => {
     expect(config.rules?.cohesion).toEqual({});
   });
 
-  it("rejects unknown keys inside an option-less rule object", async () => {
+  it("rejects unknown keys inside a rule object", async () => {
     mockLoadConfig.mockResolvedValue({
       config: {
         source: { type: "plantuml", path: "test.puml" },
         rules: {
-          // `bogus` is not a valid key on AcyclicOptions —
-          // strictObject({}) refuses any property.
+          // strictObject refuses any undeclared property.
           acyclic: { bogus: 42 },
         },
       },

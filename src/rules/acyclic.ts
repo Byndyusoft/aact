@@ -3,22 +3,24 @@ import { allElements, getElement } from "../model";
 import { isAsyncRelation, isOwnSoftware } from "./lib/elementRoles";
 import type { RelatedLocation, RuleDefinition, Violation } from "./types";
 
-/**
- * No options today. The shape is exported as `Record<string, never>`
- * (strict empty) so unknown keys in `aact.config.ts` surface as
- * compile errors instead of being silently accepted. When the rule
- * gains real options, this becomes an interface with optional
- * fields — that transition is breaking and goes in release notes.
- */
-export type AcyclicOptions = Record<string, never>;
+export interface AcyclicOptions {
+  /**
+   * Count relations tagged `async` as dependencies too. Catches services
+   * that ping-pong events at each other. With a broker drawn as a node
+   * and delivery drawn as `broker → consumer`, services that both publish
+   * to it and consume from it are on a cycle through the broker.
+   * Default `false`.
+   */
+  readonly includeAsync?: boolean;
+}
 
 /**
  * Acyclic Dependencies Principle: dependency graph не должен иметь циклов.
  * The graph is our own software only: Persons and external elements are
  * left out (a user who receives an e-mail from an external system doesn't
  * close a loop between our services), and so are relations tagged `async`
- * — an asynchronous hop is how a cycle is meant to be broken. Dangling
- * refs (rel.to не в model.elements) are skipped; validateModel surface'ит
+ * — an asynchronous hop is how a cycle is meant to be broken — unless
+ * `includeAsync` is set. Dangling refs (rel.to не в model.elements) are skipped; validateModel surface'ит
  * их отдельно.
  *
  * One violation per strongly connected component (Tarjan, iterative), not
@@ -36,8 +38,11 @@ const MAX_MEMBERS_SHOWN = 10;
 /** Cycle edges reported as related locations. */
 const MAX_RELATED = 25;
 
-/** Dependency edges between our own software, async relations left out. */
-const buildGraph = (model: Model): Map<string, readonly Relation[]> => {
+/** Dependency edges between our own software. */
+const buildGraph = (
+  model: Model,
+  includeAsync: boolean,
+): Map<string, readonly Relation[]> => {
   const graph = new Map<string, readonly Relation[]>();
   for (const element of allElements(model)) {
     if (!isOwnSoftware(element)) continue;
@@ -45,7 +50,8 @@ const buildGraph = (model: Model): Map<string, readonly Relation[]> => {
       element.name,
       element.relations.filter(
         (rel) =>
-          !isAsyncRelation(rel) && isOwnSoftware(getElement(model, rel.to)),
+          (includeAsync || !isAsyncRelation(rel)) &&
+          isOwnSoftware(getElement(model, rel.to)),
       ),
     );
   }
@@ -180,7 +186,7 @@ export const acyclicRule: RuleDefinition<AcyclicOptions> = {
   description:
     "Dependency graph between our containers must be acyclic (no cycles); async relations and people / external systems don't count",
   rationale:
-    "Cycles in the dependency graph are the load-bearing signal of a distributed monolith. Every node in a cycle now has to release together, can't be reasoned about in isolation, and reverses the direction of any layering attempt (Stable Dependencies, Hexagonal, Onion — all assume a DAG). Robert Martin's Acyclic Dependencies Principle: 'the dependency graph of packages or components must have no cycles.' Two services that need to know about each other should either be one container, or communicate asynchronously through an event store that breaks the cycle at compile time. Accordingly, relations tagged `async` (the same tag `aact analyze` reads) are not dependencies for this rule, and only our own software is in the graph: Persons and external systems are left out, so `customer → spa → api → email system → customer` is not a cycle. Each tangle of mutually dependent elements (a strongly connected component) is reported once, on its first element, with the shortest cycle through it and the other members.",
+    "Cycles in the dependency graph are the load-bearing signal of a distributed monolith. Every node in a cycle now has to release together, can't be reasoned about in isolation, and reverses the direction of any layering attempt (Stable Dependencies, Hexagonal, Onion — all assume a DAG). Robert Martin's Acyclic Dependencies Principle: 'the dependency graph of packages or components must have no cycles.' Two services that need to know about each other should either be one container, or communicate asynchronously through an event store that breaks the cycle at compile time. Accordingly, relations tagged `async` (the same tag `aact analyze` reads) are not dependencies for this rule unless `includeAsync: true` is set (to catch services that ping-pong events at each other), and only our own software is in the graph: Persons and external systems are left out, so `customer → spa → api → email system → customer` is not a cycle. Each tangle of mutually dependent elements (a strongly connected component) is reported once, on its first element, with the shortest cycle through it and the other members.",
   examples: [
     {
       label: "bad",
@@ -202,9 +208,9 @@ Rel(a, events, "subscribes", $tags="async")`,
     },
   ],
 
-  check(model) {
+  check(model, options) {
     const violations: Violation[] = [];
-    const graph = buildGraph(model);
+    const graph = buildGraph(model, options?.includeAsync ?? false);
 
     for (const members of cyclicComponents(graph)) {
       const start = members[0];

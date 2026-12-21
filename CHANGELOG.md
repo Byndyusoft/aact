@@ -4,6 +4,14 @@ All notable changes to `aact` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **`acyclic: { includeAsync: true }`** counts relations tagged `async` as
+  dependencies, to catch services that ping-pong events at each other. Off
+  by default, so existing results do not change.
+
 ## v3.2.0 — 2026-12-12
 
 > Windows test failures reported after 3.1.0 led to a wide audit:

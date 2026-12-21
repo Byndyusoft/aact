@@ -71,13 +71,19 @@ export const AactConfigSchema = v.strictObject({
         // without the explicit tag if its name matches a pattern.
         namePatterns: v.optional(v.array(v.string())),
       }),
-      // The four option-less rules accept `boolean | {}` so the
+      // The option-less rules accept `boolean | {}` so the
       // config shape is symmetric with the option-bearing rules.
       // `ruleOption({})` produces `boolean | strictObject({})` —
       // empty object literal is the only accepted object form
       // until any of these rules grows real options (at which
       // point the entry widens additively).
-      acyclic: ruleOption({}),
+      cohesion: ruleOption({}),
+      stableDependencies: ruleOption({}),
+      commonReuse: ruleOption({}),
+      acyclic: ruleOption({
+        // Count `async`-tagged relations as dependencies. Default false.
+        includeAsync: v.optional(v.boolean()),
+      }),
       apiGateway: ruleOption({
         aclTag: v.optional(v.string()),
         gatewayPattern: v.optional(v.instance(RegExp)),
@@ -96,9 +102,6 @@ export const AactConfigSchema = v.strictObject({
         // Name-convention fallback for owner detection (mirrors crud.repoNamePatterns).
         ownerNamePatterns: v.optional(v.array(v.string())),
       }),
-      cohesion: ruleOption({}),
-      stableDependencies: ruleOption({}),
-      commonReuse: ruleOption({}),
     }),
   ),
   // RuleDefinition содержит function fields (check/fix) — valibot не валидирует
