@@ -154,6 +154,30 @@ export interface RuleExample {
   readonly note?: string;
 }
 
+/**
+ * Validator for a rule's options: the part of the Standard Schema v1
+ * interface (https://standardschema.dev) aact calls. Valibot, Zod 3.24+
+ * and ArkType schemas implement it, so a rule can use any of them as is.
+ */
+export interface RuleOptionsSchema {
+  readonly "~standard": {
+    readonly version: 1;
+    readonly vendor: string;
+    readonly validate: (
+      value: unknown,
+    ) => RuleOptionsResult | Promise<RuleOptionsResult>;
+  };
+}
+
+export type RuleOptionsResult =
+  | { readonly value: unknown; readonly issues?: never }
+  | { readonly issues: readonly RuleOptionsIssue[] };
+
+export interface RuleOptionsIssue {
+  readonly message: string;
+  readonly path?: readonly (PropertyKey | { readonly key: PropertyKey })[];
+}
+
 export interface RuleDefinition<O = unknown> {
   readonly name: string;
   /** Human-readable one-liner — for CLI `rule list`, JSON envelopes,
@@ -180,6 +204,14 @@ export interface RuleDefinition<O = unknown> {
    * formal ADR yet.
    */
   readonly adrPath?: string;
+  /**
+   * Schema of a custom rule's options. With it, aact rejects a wrong
+   * `rules.<name>` entry when the config loads (exit code 2) and hands
+   * `check` / `fix` the schema's output, defaults applied. Without it
+   * the options reach the rule unchecked. Built-in rules don't need one:
+   * the config schema covers them.
+   */
+  readonly optionsSchema?: RuleOptionsSchema;
   // Method syntax (не arrow property) — bivariant под strictFunctionTypes,
   // чтобы typed RuleDefinition<O> упаковывался в RuleDefinition[] arrays
   // (customRules, registry) без манипуляций.

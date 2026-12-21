@@ -1,5 +1,6 @@
 import { loadConfig } from "c12";
 import path from "pathe";
+import * as v from "valibot";
 
 import {
   configPathOfFailure,
@@ -434,4 +435,84 @@ describe("loadAndValidateConfig — source.options", () => {
 
     expect(config.generate).toEqual({ plantuml: { boundaryLabel: "X" } });
   });
+});
+
+describe("custom rule optionsSchema", () => {
+  const rule = (optionsSchema?: unknown) => ({
+    name: "owner",
+    description: "d",
+    check: () => [],
+    ...(optionsSchema === undefined ? {} : { optionsSchema }),
+  });
+  const schema = v.strictObject({
+    prefix: v.optional(v.string(), "owner:"),
+    nested: v.optional(v.strictObject({ min: v.number() })),
+  });
+  const loadRules = async (optionsSchema: unknown, options: unknown) => {
+    mockLoadConfig.mockResolvedValue({
+      config: {
+        source: "a.puml",
+        customRules: [rule(optionsSchema)],
+        rules: { owner: options },
+      },
+      configFile: "/proj/aact.config.ts",
+    });
+    return (await loadAndValidateConfig()).config.rules?.owner;
+  };
+
+  it("passes the rule the schema's output, defaults applied", async () => {
+    expect(await loadRules(schema, {})).toEqual({ prefix: "owner:" });
+    expect(await loadRules(schema, { prefix: "team:" })).toEqual({
+      prefix: "team:",
+    });
+  });
+
+  it.each([true, false])("leaves the on/off switch %s alone", async (value) => {
+    expect(await loadRules(schema, value)).toBe(value);
+  });
+
+  it("leaves options alone without a schema", async () => {
+    expect(await loadRules(undefined, { anything: 1 })).toEqual({
+      anything: 1,
+    });
+  });
+
+  it("names the rule and the option in the error", async () => {
+    await expect(
+      loadRules(schema, { nested: { min: "1" } }),
+    ).rejects.toMatchObject({
+      kind: "config.invalidSchema",
+      message: expect.stringContaining("rules.owner.nested.min: ") as string,
+    });
+    await expect(loadRules(schema, { prefx: "x" })).rejects.toThrow(
+      /rules\.owner\.prefx: /,
+    );
+    await expect(loadRules(schema, "owner:")).rejects.toThrow(/rules\.owner: /);
+  });
+
+  it("accepts function schemas, async validation and plain path keys", async () => {
+    const validate = (value: unknown) =>
+      Promise.resolve(
+        value === null
+          ? { issues: [{ message: "no", path: ["a", 0] }] }
+          : { value: "ok" },
+      );
+    const callable = Object.assign(() => null, {
+      "~standard": { version: 1, vendor: "test", validate },
+    });
+    expect(await loadRules(callable, {})).toBe("ok");
+    await expect(loadRules(callable, null)).rejects.toThrow(
+      "rules.owner.a.0: no",
+    );
+  });
+
+  it.each([null, {}, { type: "object" }, { "~standard": {} }])(
+    "rejects a schema of another kind: %j",
+    async (notASchema) => {
+      await expect(loadRules(notASchema, {})).rejects.toMatchObject({
+        kind: "config.invalidCustomRule",
+        message: expect.stringContaining("Standard Schema") as string,
+      });
+    },
+  );
 });

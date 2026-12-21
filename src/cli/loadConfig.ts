@@ -9,7 +9,7 @@ import type { AactConfig } from "../config";
 import { AactConfigSchema } from "../config";
 import { knownFormatNames, loadFormat } from "../formats/registry";
 import { canLoad } from "../formats/types";
-import type { RuleDefinition } from "../rules/types";
+import type { RuleDefinition, RuleOptionsIssue } from "../rules/types";
 import { ToolError } from "./output";
 
 /**
@@ -84,9 +84,63 @@ const validateCustomRules = (
         { index: String(i), name: rule.name },
       );
     }
+    if (rule.optionsSchema !== undefined && !isStandardSchema(rule)) {
+      throw new ToolError(
+        "config.invalidCustomRule",
+        `customRules[${i}] "${rule.name}": "optionsSchema" must be a Standard Schema (Valibot, Zod 3.24+, ArkType)`,
+        { index: String(i), name: rule.name },
+      );
+    }
     validated.push(rule as unknown as RuleDefinition);
   }
   return validated;
+};
+
+/** ArkType schemas are functions, the others are objects. */
+const isStandardSchema = (rule: Record<string, unknown>): boolean => {
+  const schema = rule.optionsSchema as RuleDefinition["optionsSchema"] | null;
+  return typeof schema?.["~standard"]?.validate === "function";
+};
+
+const describeOptionsIssue = (
+  ruleName: string,
+  issue: RuleOptionsIssue,
+): string => {
+  const at = ["rules", ruleName, ...(issue.path ?? [])]
+    .map((part) => String(typeof part === "object" ? part.key : part))
+    .join(".");
+  return `${at}: ${issue.message}`;
+};
+
+/**
+ * Check `rules.<name>` of custom rules that declare an `optionsSchema`
+ * and replace the options with the schema's output. `true` / `false`
+ * only switch a rule on and off, so they are not options.
+ */
+const applyOptionsSchemas = async (
+  rules: AactConfig["rules"],
+  customRules: readonly RuleDefinition[] | undefined,
+  configPath: string | undefined,
+): Promise<AactConfig["rules"]> => {
+  if (!rules) return rules;
+  const checked: Record<string, unknown> = { ...rules };
+  for (const { name, optionsSchema } of customRules ?? []) {
+    const options = checked[name];
+    if (!optionsSchema || options === undefined || typeof options === "boolean")
+      continue;
+    const result = await optionsSchema["~standard"].validate(options);
+    if (result.issues) {
+      throw new ToolError(
+        "config.invalidSchema",
+        `aact config failed schema validation: ${result.issues
+          .map((issue) => describeOptionsIssue(name, issue))
+          .join("; ")}`,
+        { ...(configPath ? { path: configPath } : {}), rule: name },
+      );
+    }
+    checked[name] = result.value;
+  }
+  return checked;
 };
 
 const inferSourceType = async (filePath: string): Promise<string> => {
@@ -404,6 +458,11 @@ const validateLoaded = async (
   const customRules = parsed.customRules
     ? validateCustomRules(parsed.customRules)
     : undefined;
+  const rules = await applyOptionsSchemas(
+    parsed.rules,
+    customRules,
+    configFile ?? undefined,
+  );
 
   // `generate.kubernetes.path` is a filesystem location written next to
   // the config, like `source.path` — resolve it the same way so
@@ -426,6 +485,7 @@ const validateLoaded = async (
     config: {
       ...parsed,
       ...(generate === undefined ? {} : { generate }),
+      ...(rules === undefined ? {} : { rules }),
       customRules,
       source: {
         path: sourcePath,

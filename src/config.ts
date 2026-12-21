@@ -31,10 +31,9 @@ const ruleOption = <T extends v.ObjectEntries>(entries: T) =>
  *
  * Rules — looseObject: typed entries для built-ins (autocomplete +
  * options валидация через valibot strictObject), extra keys разрешены
- * для custom rules. Custom rule options сейчас не валидируются
- * runtime'ом — авторы кастомных правил отвечают за собственный
- * type narrowing внутри `check()` / `fix()`. Per-rule options schema
- * на `RuleDefinition` — open extension point, не реализован.
+ * для custom rules. Их опции проверяет `loadConfig` по
+ * `RuleDefinition.optionsSchema`, если правило её объявило; без схемы
+ * опции доходят до `check()` / `fix()` как есть.
  *
  * Built-in rules — **opt-in**: правило бежит только если перечислено здесь
  * (`<name>: true` / options-объект). Пустой/отсутствующий `rules` → ни одно
