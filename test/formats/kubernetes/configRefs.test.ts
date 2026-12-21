@@ -112,15 +112,4 @@ describe("kubernetes relations through ConfigMap and Secret", () => {
     ]);
     expect(model.elements.api.kind).toBe("Container");
   });
-
-  it("reports a workload of a kind it does not read", async () => {
-    const rollout = (kind: string) =>
-      workload("api").replace("kind: Deployment", `kind: ${kind}`);
-    const { issues, model } = await loadDocs(rollout("Rollout"));
-    expect(issues).toMatchObject([
-      { code: "unknown-workload", element: "api" },
-    ]);
-    expect(Object.keys(model.elements)).toEqual([]);
-    expect((await loadDocs(rollout("ReplicaSet"))).issues).toEqual([]);
-  });
 });

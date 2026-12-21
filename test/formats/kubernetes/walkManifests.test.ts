@@ -174,7 +174,7 @@ describe("walkManifests — entry resolution", () => {
     expect(manifests.map((m) => m.metadata.name)).toEqual(["app"]);
   });
 
-  it("avoids cycles via visited set when kustomization references same file twice", async () => {
+  it("takes a file a kustomization lists twice once", async () => {
     const dir = await make();
     await writeFile(
       join(dir, "kustomization.yaml"),

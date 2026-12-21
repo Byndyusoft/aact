@@ -1,147 +1,524 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import fs from "node:fs/promises";
+import os from "node:os";
 
-import { join } from "pathe";
+import path from "pathe";
 
 import { YamlParseError } from "../../../src/formats/_shared/yamlSourceMap";
-import { resolveKustomization } from "../../../src/formats/kubernetes/kustomize";
+import { load } from "../../../src/formats/kubernetes/load";
+import type { ParsedManifest } from "../../../src/formats/kubernetes/types";
+import { walkManifests } from "../../../src/formats/kubernetes/walkManifests";
+import type { ModelIssue } from "../../../src/model";
 
-const make = (): Promise<string> => mkdtemp(join(tmpdir(), "aact-k8s-kustom-"));
+/** Expected results are those of `kubectl kustomize`. */
 
-describe("resolveKustomization — resources extraction", () => {
-  it("resolves relative paths against kustomization.yaml directory", async () => {
-    const dir = await make();
-    const file = join(dir, "kustomization.yaml");
-    await writeFile(
-      file,
-      "resources:\n  - ./deploy.yaml\n  - ../base/svc.yaml",
+let dir: string;
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), "aact-kustomize-"));
+});
+
+afterEach(async () => {
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+const write = async (files: Record<string, string>): Promise<void> => {
+  for (const [name, text] of Object.entries(files)) {
+    const file = path.join(dir, name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, text);
+  }
+};
+
+const codes = (issues: readonly ModelIssue[]): string[] =>
+  issues.map((i) => (i.kind === "loader-warning" ? i.code : i.kind));
+
+const build = async (files: Record<string, string>, entry = ".") => {
+  await write(files);
+  const { manifests, issues } = await walkManifests(path.join(dir, entry));
+  const find = (kind: string, name?: string): ParsedManifest | undefined =>
+    manifests.find(
+      (m) =>
+        m.kind === kind && (name === undefined || m.metadata.name === name),
     );
-    const { resourcePaths, issues } = await resolveKustomization(file);
-    expect(resourcePaths).toEqual([
-      join(dir, "deploy.yaml"),
-      join(dir, "..", "base", "svc.yaml"),
-    ]);
+  return {
+    manifests,
+    issues,
+    find,
+    names: manifests.map((m) => `${m.kind}/${m.metadata.name}`),
+  };
+};
+
+const DEPLOY = `apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, labels: { tier: back } }
+spec:
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+        - name: api
+          image: registry:5000/api:1
+          env:
+            - { name: DB_HOST, value: db }
+            - { name: KEY, valueFrom: { configMapKeyRef: { name: cfg, key: K } } }
+`;
+const SERVICE = `apiVersion: v1
+kind: Service
+metadata: { name: api }
+spec: { selector: { app: api } }
+`;
+
+type Container = Record<string, unknown> & {
+  readonly env?: readonly { readonly name: string }[];
+};
+const containersOf = (manifest: ParsedManifest | undefined): Container[] =>
+  (
+    manifest?.spec as
+      | { template: { spec: { containers: Container[] } } }
+      | undefined
+  )?.template.spec.containers ?? [];
+
+describe("kustomize resources", () => {
+  it("reads files, directories, bases and other kustomizations", async () => {
+    const { names, issues } = await build({
+      "kustomization.yaml":
+        "resources: [./deploy.yaml, plain, { url: bad }]\nbases: [base]\n",
+      "deploy.yaml": DEPLOY,
+      "ignored.yaml": DEPLOY.replace("name: api", "name: ignored"),
+      "plain/svc.yaml": SERVICE,
+      "base/Kustomization": "resources: [ns.yaml]",
+      "base/ns.yaml": "apiVersion: v1\nkind: Namespace\nmetadata: { name: n }",
+    });
+    expect(names).toEqual(["Deployment/api", "Service/api", "Namespace/n"]);
     expect(issues).toEqual([]);
   });
 
-  it("returns empty list when resources field absent", async () => {
-    const dir = await make();
-    const file = join(dir, "kustomization.yaml");
-    await writeFile(file, "namespace: shop");
-    const { resourcePaths } = await resolveKustomization(file);
-    expect(resourcePaths).toEqual([]);
-  });
-
-  it("flags advanced features with single combined issue", async () => {
-    const dir = await make();
-    const file = join(dir, "kustomization.yaml");
-    await writeFile(
-      file,
-      [
-        "resources:",
-        "  - deploy.yaml",
-        "patches:",
-        "  - target:",
-        "      kind: Deployment",
-        "    patch: |",
-        "      - op: replace",
-        "namePrefix: prod-",
-        "commonLabels:",
-        "  env: prod",
-      ].join("\n"),
-    );
-    const { resourcePaths, issues } = await resolveKustomization(file);
-    expect(resourcePaths).toHaveLength(1);
-    expect(issues).toHaveLength(1);
-    expect(issues[0]).toMatchObject({
-      kind: "loader-warning",
-      source: "kubernetes",
-      code: "kustomize-advanced-unsupported",
+  it("points a manifest at the file it comes from", async () => {
+    const { find } = await build({
+      "kustomization.yaml": "resources: [deploy.yaml]\nnamePrefix: p-",
+      "deploy.yaml": DEPLOY,
     });
-    expect(issues[0].kind === "loader-warning" && issues[0].message).toMatch(
-      /patches/,
-    );
-  });
-
-  it("warns + skips remote resources", async () => {
-    const dir = await make();
-    const file = join(dir, "kustomization.yaml");
-    await writeFile(
-      file,
-      [
-        "resources:",
-        "  - https://example.com/manifest.yaml",
-        "  - github.com/org/repo/path",
-        "  - ./local.yaml",
-      ].join("\n"),
-    );
-    const { resourcePaths, issues } = await resolveKustomization(file);
-    expect(resourcePaths).toHaveLength(1);
-    expect(resourcePaths[0]).toContain("local.yaml");
-    expect(
-      issues.filter(
-        (i) =>
-          i.kind === "loader-warning" &&
-          i.code === "kustomize-remote-unsupported",
-      ),
-    ).toHaveLength(2);
+    expect(find("Deployment")?.sourceLocation).toMatchObject({
+      file: path.join(dir, "deploy.yaml"),
+      start: { line: 3 },
+    });
   });
 
   it.each([
+    "https://example.com/manifest.yaml",
+    "github.com/org/repo/path",
     "git@github.com:org/repo.git",
     "ssh://git@gitlab.com/team/manifests",
-  ])("warns + skips git/ssh remote ref %s", async (ref) => {
-    const dir = await make();
-    const file = join(dir, "kustomization.yaml");
-    await writeFile(file, `resources:\n  - ${ref}`);
-    const { resourcePaths, issues } = await resolveKustomization(file);
-    expect(resourcePaths).toEqual([]);
-    expect(
-      issues.some(
-        (i) =>
-          i.kind === "loader-warning" &&
-          i.code === "kustomize-remote-unsupported",
-      ),
-    ).toBe(true);
+    "git::https://example.com/r.git",
+  ])("warns about the remote resource %s", async (ref) => {
+    const { issues } = await build({
+      "kustomization.yaml": `resources: ["${ref}"]\ncomponents: ["${ref}"]`,
+    });
+    expect(codes(issues)).toEqual([
+      "kustomize-remote-unsupported",
+      "kustomize-remote-unsupported",
+    ]);
   });
 
-  it("ignores non-string entries in resources array", async () => {
-    const dir = await make();
-    const file = join(dir, "kustomization.yaml");
-    // resources mixed with map-form (kustomize allows component refs)
-    await writeFile(
-      file,
-      ["resources:", "  - ./local.yaml", "  - {url: bad}"].join("\n"),
+  it("warns about what it cannot find or apply", async () => {
+    const { issues } = await build({
+      "kustomization.yaml": `resources: [gone.yaml]
+components: [gone]
+patches: [{ path: gone.yaml }]
+helmCharts: [{ name: x }]
+replacements: []`,
+    });
+    expect(codes(issues)).toEqual([
+      "kustomize-advanced-unsupported",
+      "kustomize-resource-missing",
+      "kustomize-resource-missing",
+      "kustomize-resource-missing",
+    ]);
+    expect(issues[0]).toMatchObject({
+      message: expect.stringContaining("uses helmCharts, replacements,"),
+    });
+  });
+
+  it("stops at kustomizations that refer to each other", async () => {
+    const { issues } = await build(
+      {
+        "a/kustomization.yaml": "resources: [../b]",
+        "b/kustomization.yaml": "resources: [../a]",
+      },
+      "a",
     );
-    const { resourcePaths } = await resolveKustomization(file);
-    expect(resourcePaths).toHaveLength(1);
+    expect(codes(issues)).toEqual(["kustomize-cycle"]);
   });
 
-  it("returns empty when kustomization.yaml content is malformed (not an object)", async () => {
-    const dir = await make();
-    const file = join(dir, "kustomization.yaml");
-    await writeFile(file, "not-a-map");
-    const { resourcePaths, issues } = await resolveKustomization(file);
-    expect(resourcePaths).toEqual([]);
-    expect(issues).toEqual([]);
+  it("throws on broken YAML, takes merge keys and an empty file", async () => {
+    await write({ "bad/kustomization.yaml": "resources:\n  - a\n bad: [" });
+    await expect(walkManifests(path.join(dir, "bad"))).rejects.toBeInstanceOf(
+      YamlParseError,
+    );
+    const { names } = await build(
+      {
+        "ok/kustomization.yaml":
+          "x: &x\n  resources: [a.yaml, empty]\n<<: *x\n",
+        "ok/a.yaml": SERVICE,
+        "ok/empty/kustomization.yaml": "not-a-map",
+      },
+      "ok",
+    );
+    expect(names).toEqual(["Service/api"]);
+  });
+
+  it("uses a base once per variant, and once across separate overlays", async () => {
+    const files = {
+      "base/kustomization.yaml": "resources: [deploy.yaml]",
+      "base/deploy.yaml": DEPLOY,
+      "overlays/dev/kustomization.yaml":
+        "resources: [../../base]\nnamePrefix: dev-",
+      "overlays/prod/kustomization.yaml":
+        "resources: [../../base]\nnamePrefix: prod-",
+      "all/kustomization.yaml":
+        "resources: [../overlays/dev, ../overlays/prod]",
+    };
+    const all = await build(files, "all");
+    expect(all.names).toEqual(["Deployment/dev-api", "Deployment/prod-api"]);
+    const tree = await build(files);
+    expect(tree.names).toEqual(["Deployment/dev-api", "Deployment/prod-api"]);
+    await fs.rm(path.join(dir, "all"), { recursive: true });
+    expect((await build({})).names).toEqual(["Deployment/api"]);
   });
 });
 
-describe("resolveKustomization — YAML handling", () => {
-  it("throws YamlParseError on a syntax error", async () => {
-    const dir = await make();
-    const file = join(dir, "kustomization.yaml");
-    await writeFile(file, "resources:\n  - ./a.yaml\n bad: [");
-    await expect(resolveKustomization(file)).rejects.toBeInstanceOf(
-      YamlParseError,
+describe("kustomize transformers", () => {
+  it("renames, moves to a namespace, and lets references follow", async () => {
+    const { names, find, manifests } = await build(
+      {
+        "base/kustomization.yaml": `resources: [all.yaml]
+namePrefix: b-
+configMapGenerator: [{ name: cfg, literals: ["K='v=1'"] }]`,
+        "base/all.yaml": `${DEPLOY}---
+apiVersion: v1
+kind: Namespace
+metadata: { name: old }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: role }
+`,
+        "top/kustomization.yaml": `resources: [../base]
+namespace: shop
+nameSuffix: -s
+patches:
+  - { target: { kind: Deployment, name: api }, patch: '[{ op: add, path: /metadata/labels/a~1b, value: x }]' }`,
+      },
+      "top",
     );
+    expect(names).toEqual([
+      "Deployment/b-api-s",
+      "Namespace/shop",
+      "ClusterRole/b-role-s",
+      "ConfigMap/b-cfg-s",
+    ]);
+    expect(find("ClusterRole")?.metadata.namespace).toBeUndefined();
+    expect(manifests[0]?.metadata).toMatchObject({
+      namespace: "shop",
+      labels: { "a/b": "x" },
+    });
+    expect(containersOf(manifests[0])[0]?.env?.[1]).toMatchObject({
+      valueFrom: { configMapKeyRef: { name: "b-cfg-s" } },
+    });
+    expect(find("ConfigMap")?.raw.data).toEqual({ K: "v=1" });
   });
 
-  it("resolves merge keys", async () => {
-    const dir = await make();
-    const file = join(dir, "kustomization.yaml");
-    await writeFile(file, "x: &x\n  resources: [./a.yaml]\n<<: *x\n");
-    const { resourcePaths } = await resolveKustomization(file);
-    expect(resourcePaths).toEqual([join(dir, "a.yaml")]);
+  it("adds labels and annotations where Kubernetes looks for them", async () => {
+    const { find } = await build({
+      "kustomization.yaml": `resources: [all.yaml]
+commonLabels: { env: prod }
+labels:
+  - { pairs: { only: meta } }
+  - { pairs: { pod: "yes" }, includeTemplates: true }
+commonAnnotations: { aact.tags: core }`,
+      "all.yaml": `${DEPLOY}---\n${SERVICE}---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: job }
+spec: { jobTemplate: { spec: { template: { spec: { containers: [] } } } } }
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata: { name: r }
+spec: { selector: { matchLabels: { app: r } }, template: { spec: { containers: [] } } }
+`,
+    });
+    const deploy = find("Deployment");
+    expect(deploy?.metadata).toMatchObject({
+      labels: { tier: "back", env: "prod", only: "meta", pod: "yes" },
+      annotations: { "aact.tags": "core" },
+    });
+    expect(deploy?.spec).toMatchObject({
+      selector: { matchLabels: { app: "api", env: "prod" } },
+      template: {
+        metadata: { labels: { app: "api", env: "prod", pod: "yes" } },
+      },
+    });
+    expect(find("Service")?.spec?.selector).toEqual({
+      app: "api",
+      env: "prod",
+    });
+    expect(find("CronJob")?.spec).toMatchObject({
+      jobTemplate: {
+        spec: { template: { metadata: { labels: { env: "prod" } } } },
+      },
+    });
+    // Kustomize does not know the fields of a custom resource.
+    expect(find("Rollout")?.spec?.selector).toEqual({
+      matchLabels: { app: "r" },
+    });
+  });
+
+  it.each([
+    ["{ newTag: 1.27 }", "registry:5000/api:1.27"],
+    ["{ newName: mirror/api }", "mirror/api:1"],
+    ["{ newName: x, digest: 'sha256:f' }", "x@sha256:f"],
+  ])("replaces an image: %s", async (change, expected) => {
+    const { find } = await build({
+      "kustomization.yaml": `resources: [d.yaml]
+images:
+  - { name: other, newTag: "9" }
+  - { name: "registry:5000/api", ${change.slice(1)}`,
+      "d.yaml": DEPLOY,
+    });
+    expect(containersOf(find("Deployment"))[0]?.image).toBe(expected);
+  });
+});
+
+describe("kustomize generators", () => {
+  it("reads literals, files and env files, and merges into a base", async () => {
+    const { find } = await build(
+      {
+        "base/kustomization.yaml": `configMapGenerator:
+  - { name: cfg, literals: [A=1, B=1, broken] }
+  - { name: gone, literals: [A=1] }
+secretGenerator:
+  - { name: sec, env: s.env, files: [f.txt, key=f.txt], namespace: shop }
+  - { literals: [A=1] }`,
+        "base/s.env": '# c\nP="q" # x\nbroken\n',
+        "base/f.txt": "text",
+        "top/kustomization.yaml": `resources: [../base]
+configMapGenerator:
+  - { name: cfg, behavior: merge, literals: [B=2] }
+  - { name: gone, behavior: replace, literals: [C=3] }`,
+      },
+      "top",
+    );
+    expect(find("ConfigMap", "cfg")?.raw.data).toEqual({ A: "1", B: "2" });
+    expect(find("ConfigMap", "gone")?.raw.data).toEqual({ C: "3" });
+    const base64 = (text: string) => Buffer.from(text).toString("base64");
+    expect(find("Secret")?.raw.data).toEqual({
+      P: base64('"q" # x'),
+      "f.txt": base64("text"),
+      key: base64("text"),
+    });
+  });
+
+  it("draws relations from the generated values", async () => {
+    await write({
+      "kustomization.yaml": `resources: [all.yaml]
+configMapGenerator: [{ name: cfg, literals: ["K=http://store:80"] }]
+namePrefix: x-`,
+      "all.yaml": `${DEPLOY}---
+apiVersion: v1
+kind: Service
+metadata: { name: store }
+spec: { selector: { app: store } }
+---
+${DEPLOY.replaceAll(": api", ": store")}`,
+    });
+    const { model } = await load(dir);
+    // The host in the value stays `store`, the Service is `x-store` now.
+    expect(model.elements["x-api"]?.relations).toEqual([]);
+    await write({
+      "kustomization.yaml": `resources: [all.yaml]
+configMapGenerator: [{ name: cfg, literals: ["K=http://store:80"] }]`,
+    });
+    const plain = await load(dir);
+    expect(plain.model.elements.api?.relations).toMatchObject([
+      { to: "store" },
+    ]);
+  });
+});
+
+describe("kustomize components", () => {
+  it("apply to everything gathered so far", async () => {
+    const { names, find } = await build(
+      {
+        "deploy.yaml": DEPLOY,
+        "top/kustomization.yaml":
+          "resources: [../base]\ncomponents: [../comp]\n",
+        "base/kustomization.yaml": "resources: [svc.yaml, d.yaml]",
+        "base/svc.yaml": SERVICE,
+        "base/d.yaml": DEPLOY,
+        "comp/kustomization.yaml": `kind: Component
+resources: [ns.yaml]
+patches: [{ path: patch.yaml }]`,
+        "comp/ns.yaml":
+          "apiVersion: v1\nkind: Namespace\nmetadata: { name: n }",
+        "comp/patch.yaml": `apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, annotations: { patched: "1" } }`,
+      },
+      "top",
+    );
+    expect(names).toEqual(["Service/api", "Deployment/api", "Namespace/n"]);
+    expect(find("Deployment")?.metadata.annotations).toEqual({ patched: "1" });
+  });
+});
+
+describe("kustomize patches", () => {
+  const patched = async (patches: string, extra = {}) => {
+    const { find, issues, names } = await build({
+      "kustomization.yaml": `resources: [d.yaml, s.yaml]\n${patches}`,
+      "d.yaml": DEPLOY,
+      "s.yaml": SERVICE,
+      ...extra,
+    });
+    const deploy = find("Deployment");
+    return { deploy, containers: containersOf(deploy), issues, names };
+  };
+  const merge = (spec: string): string => `patchesStrategicMerge:
+  - |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata: { name: api }
+    spec: { template: { spec: ${spec} } }`;
+
+  it("merges containers and variables by name, the patch's first", async () => {
+    const { containers } = await patched(
+      merge(
+        "{ containers: [{ name: side, image: envoy, env: [{ name: X, $patch: delete }] }, { name: api, image: null, env: [{ name: NEW, value: n }, { name: DB_HOST, value: other }] }] }",
+      ),
+    );
+    expect(containers).toEqual([
+      { name: "side", image: "envoy", env: [] },
+      {
+        name: "api",
+        env: [
+          { name: "NEW", value: "n" },
+          { name: "DB_HOST", value: "other" },
+          {
+            name: "KEY",
+            valueFrom: { configMapKeyRef: { name: "cfg", key: "K" } },
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("deletes and replaces on request", async () => {
+    const gone = await patched(
+      merge(
+        "{ containers: [{ name: api, env: [{ name: KEY, $patch: delete }] }], dnsConfig: { $patch: delete } }",
+      ),
+    );
+    expect(gone.containers[0]?.env?.map((e) => e.name)).toEqual(["DB_HOST"]);
+    const replaced = await patched(
+      merge("{ $patch: replace, containers: [{ name: b }] }"),
+    );
+    expect(replaced.containers).toEqual([{ name: "b" }]);
+    const list = await patched(
+      merge("{ containers: [{ $patch: replace }, { name: c }] }"),
+    );
+    expect(list.containers).toEqual([{ name: "c" }]);
+  });
+
+  it("removes a whole resource", async () => {
+    const { names } = await patched(`patches:
+  - patch: |
+      { apiVersion: apps/v1, kind: Deployment, metadata: { name: api }, $patch: delete }`);
+    expect(names).toEqual(["Service/api"]);
+  });
+
+  it("replaces a list without names, and every list of a custom resource", async () => {
+    const { containers } = await patched(merge("{ containers: [plain] }"));
+    expect(containers).toEqual(["plain"]);
+    const { find } = await build({
+      "kustomization.yaml": `resources: [r.yaml]
+patches: [{ target: { kind: Rollout }, path: p.yaml }]`,
+      "r.yaml": DEPLOY.replace("apps/v1", "argoproj.io/v1alpha1").replace(
+        "Deployment",
+        "Rollout",
+      ),
+      "p.yaml":
+        "metadata: { name: any }\nspec: { template: { spec: { containers: [{ name: new }] } } }",
+    });
+    expect(containersOf(find("Rollout", "api"))).toEqual([{ name: "new" }]);
+  });
+
+  it("runs JSON patches from both fields", async () => {
+    const { deploy, containers } = await patched(
+      `patches:
+  - target: { kind: Deployment }
+    path: ops.yaml
+patchesJson6902:
+  - target: { group: apps, version: v1, kind: Deployment, name: api }
+    patch: '[{ "op": "add", "path": "/spec/template/spec/containers/0", "value": { "name": "first" } }]'`,
+      {
+        "ops.yaml": `- { op: test, path: /metadata/name, value: api }
+- { op: replace, path: /spec/template/spec/containers/0/image, value: new }
+- { op: remove, path: /spec/template/spec/containers/0/env/0 }
+- { op: add, path: /spec/template/spec/containers/0/env/-, value: { name: Z } }
+- { op: copy, from: /metadata/name, path: /metadata/labels/copied }
+- { op: move, from: /metadata/labels/tier, path: /metadata/labels/moved }`,
+      },
+    );
+    expect(deploy?.metadata.labels).toEqual({ copied: "api", moved: "back" });
+    expect(containers.map((c) => c.name)).toEqual(["first", "api"]);
+    expect(containers[1]).toMatchObject({ image: "new" });
+    expect(containers[1]?.env?.map((e) => e.name)).toEqual(["KEY", "Z"]);
+  });
+
+  it.each([
+    "{ op: test, path: /kind, value: X }",
+    "{ op: replace, path: /none, value: 1 }",
+    "{ op: remove, path: /a/b/c }",
+    "{ op: jump, path: /kind }",
+    "{ op: add, path: kind }",
+  ])("warns about an operation that does not fit: %s", async (operation) => {
+    const { issues, deploy } = await patched(
+      `patches: [{ target: { kind: Deployment }, patch: "[${operation}]" }]`,
+    );
+    expect(codes(issues)).toEqual(["kustomize-patch-not-applied"]);
+    expect(deploy?.metadata.name).toBe("api");
+  });
+
+  it("warns about a patch for a resource that is not there", async () => {
+    const { issues } = await patched(
+      merge("{}").replace("name: api", "name: nobody"),
+    );
+    expect(issues).toMatchObject([
+      {
+        code: "kustomize-patch-not-applied",
+        message: expect.stringContaining('Deployment "nobody"'),
+      },
+    ]);
+  });
+
+  it.each([
+    ["kind: Deploy.*", true],
+    ["kind: Deploy", false],
+    ["name: '('", false],
+    ["group: apps, version: v1", true],
+    ["namespace: default", true],
+    ["namespace: shop", false],
+    ["labelSelector: 'tier=back'", true],
+    ["labelSelector: 'tier==front'", false],
+    ["labelSelector: 'tier!=front,tier'", true],
+    ["labelSelector: 'tier in (front, back),!gone'", true],
+    ["labelSelector: 'tier notin (back)'", false],
+    ["annotationSelector: some", false],
+  ])("picks the target by { %s }", async (target, matches) => {
+    const { deploy } = await patched(
+      `patches: [{ target: { ${target} }, patch: '[{ op: add, path: /metadata/labels, value: { hit: "1" } }]' }]`,
+    );
+    expect("hit" in (deploy?.metadata.labels ?? {})).toBe(matches);
   });
 });

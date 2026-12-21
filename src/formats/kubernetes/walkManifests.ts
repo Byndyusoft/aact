@@ -12,7 +12,12 @@ import {
   rangeToLocation,
   YAML_PARSE_OPTIONS,
 } from "../_shared/yamlSourceMap";
-import { resolveKustomization } from "./kustomize";
+import type { KustomizeHost } from "./kustomize/build";
+import {
+  buildKustomization,
+  findKustomization,
+  isKustomizationFile,
+} from "./kustomize/build";
 import type { ParsedManifest, ParsedMetadata } from "./types";
 
 /**
@@ -94,24 +99,26 @@ const byName = (a: { name: string }, b: { name: string }): number => {
 /**
  * Walk entry path (file или dir) → flat list manifests.
  *
- * Kustomization chase: если встретили `kustomization.yaml` (как
- * entry-point ИЛИ в директории) — читаем `resources` поле и chase'им
- * каждый path рекурсивно. Cycle protection через `visited` set по
- * absolute paths — kustomize allows overlay-references на base
- * directories, потенциальный source циклов.
+ * A kustomization is built the way `kubectl kustomize` does it. Within
+ * one build a base may be used several times (`dev` and `prod` variants
+ * of it), each time as a separate copy. Between independent builds — a
+ * directory that holds `base/` and `overlays/` side by side — `visited`
+ * keeps it to one: the same application, not two.
  */
 export const walkManifests = async (entryPath: string): Promise<WalkResult> => {
   const resolved = path.resolve(entryPath);
   const stat = await fs.stat(resolved);
 
-  const manifests: ParsedManifest[] = [];
-  const issues: ModelIssue[] = [];
-  const visited = new Set<string>();
+  const state: WalkState = {
+    manifests: [],
+    issues: [],
+    visited: new Set<string>(),
+  };
 
   if (stat.isFile()) {
-    await parseEntry(resolved, manifests, issues, visited);
+    await parseEntry(resolved, state);
   } else if (stat.isDirectory()) {
-    await walkDirectory(resolved, manifests, issues, visited);
+    await walkDirectory(resolved, state);
   } else {
     throw new Error(
       `Kubernetes source must be a file or directory: ${entryPath}.`,
@@ -119,95 +126,92 @@ export const walkManifests = async (entryPath: string): Promise<WalkResult> => {
   }
 
   return {
-    manifests: Object.freeze(manifests),
-    issues: Object.freeze(issues),
+    manifests: Object.freeze(state.manifests),
+    issues: Object.freeze(state.issues),
   };
 };
 
-/**
- * Entry-point dispatcher: kustomization.yaml → resources chase,
- * regular YAML → parse как manifest file. Используется И на entry
- * level, И когда recursive directory walk натыкается на отдельный
- * файл.
- */
-const parseEntry = async (
-  absPath: string,
-  manifests: ParsedManifest[],
-  issues: ModelIssue[],
-  visited: Set<string>,
-): Promise<void> => {
-  const key = pathKey(absPath);
-  if (visited.has(key)) return;
-  visited.add(key);
+interface WalkState {
+  readonly manifests: ParsedManifest[];
+  readonly issues: ModelIssue[];
+  readonly visited: Set<string>;
+}
 
-  const base = path.basename(absPath).toLowerCase();
-  if (base === "kustomization.yaml" || base === "kustomization.yml") {
-    const result = await resolveKustomization(absPath);
-    issues.push(...result.issues);
-    for (const resourcePath of result.resourcePaths) {
-      try {
-        const stat = await fs.stat(resourcePath);
-        if (stat.isDirectory()) {
-          await walkDirectory(resourcePath, manifests, issues, visited);
-        } else if (stat.isFile()) {
-          await parseEntry(resourcePath, manifests, issues, visited);
-        }
-      } catch {
-        issues.push({
-          kind: "loader-warning",
-          source: "kubernetes",
-          code: "kustomize-resource-missing",
-          message: `Kustomize resource not found: ${resourcePath} (referenced from ${absPath}).`,
-        });
-      }
-    }
+/** A kustomization is built, any other YAML file parsed as manifests. */
+const parseEntry = async (absPath: string, state: WalkState): Promise<void> => {
+  if (isKustomizationFile(path.basename(absPath))) {
+    await loadKustomization(absPath, state);
     return;
   }
+  const key = pathKey(absPath);
+  if (state.visited.has(key)) return;
+  state.visited.add(key);
+  await parseFile(absPath, state.manifests, state.issues);
+};
 
-  await parseFile(absPath, manifests, issues);
+const loadKustomization = async (
+  file: string,
+  state: WalkState,
+): Promise<void> => {
+  const { manifests, issues, visited } = state;
+  const claimed = new Set<string>();
+  const parsed = new Map<string, readonly ParsedManifest[]>();
+  const host: KustomizeHost = {
+    issues,
+    claim: (used) => {
+      const key = pathKey(used);
+      if (visited.has(key)) return false;
+      claimed.add(key);
+      return true;
+    },
+    readManifests: async (used) => {
+      const known = parsed.get(used);
+      if (known) return known;
+      const own: ParsedManifest[] = [];
+      await parseFile(used, own, issues);
+      parsed.set(used, own);
+      return own;
+    },
+    readDirectory: async (directory) => {
+      const own: ParsedManifest[] = [];
+      await walkDirectory(directory, { ...state, manifests: own });
+      return own;
+    },
+  };
+  const resources = await buildKustomization(file, host);
+  for (const { filePath, docIndex, raw, sourceLocation } of resources) {
+    pushManifest(filePath, docIndex, raw, sourceLocation, manifests, issues);
+  }
+  for (const key of claimed) visited.add(key);
 };
 
 /**
  * Recursive YAML walker. Если в директории есть `kustomization.yaml`,
- * следуем ТОЛЬКО за её `resources` field (kustomize convention —
- * sibling файлы НЕ авто-applied, только referenced). Если нет —
- * walk siblings + recurse в поддиректории как обычно.
+ * собираем ТОЛЬКО её (kustomize convention — sibling файлы НЕ
+ * авто-applied, только referenced). Если нет — walk siblings + recurse
+ * в поддиректории как обычно.
  */
-const walkDirectory = async (
-  dir: string,
-  manifests: ParsedManifest[],
-  issues: ModelIssue[],
-  visited: Set<string>,
-): Promise<void> => {
-  // Sorted: readdir order is filesystem-dependent (ext4 hash order vs
-  // APFS / NTFS name order), and toModel is first-wins on duplicate names.
-  const entries = (await fs.readdir(dir, { withFileTypes: true })).sort(byName);
-  const kustomization = entries.find(
-    (e) =>
-      e.isFile() &&
-      (e.name === "kustomization.yaml" || e.name === "kustomization.yml"),
-  );
+const walkDirectory = async (dir: string, state: WalkState): Promise<void> => {
+  const kustomization = await findKustomization(dir);
   if (kustomization) {
-    await parseEntry(
-      path.join(dir, kustomization.name),
-      manifests,
-      issues,
-      visited,
-    );
+    await loadKustomization(kustomization, state);
     return;
   }
 
+  // Sorted: readdir order is filesystem-dependent (ext4 hash order vs
+  // APFS / NTFS name order), and toModel is first-wins on duplicate names.
+  const entries = (await fs.readdir(dir, { withFileTypes: true })).sort(byName);
   for (const entry of entries) {
     if (entry.name.startsWith(HIDDEN_DIR_PREFIX)) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      await walkDirectory(full, manifests, issues, visited);
+      await walkDirectory(full, state);
       continue;
     }
     if (!entry.isFile()) continue;
     const ext = path.extname(entry.name).toLowerCase();
     if (!YAML_EXT.has(ext)) continue;
-    await parseEntry(full, manifests, issues, visited);
+    await parseEntry(full, state);
   }
 };
 

@@ -6,14 +6,15 @@ import {
   technologyLabel,
 } from "../_shared/imageHeuristic";
 import { getPrimaryContainer } from "./classify";
+import { operatorOf } from "./operators";
 import type { ParsedManifest } from "./types";
 
 /**
  * Container-image из k8s podSpec → ElementKind через `_shared`
  * heuristic. Если image отсутствует / unknown — `Container` fallback.
  *
- * Multi-container pods игнорируются по design — берём primary
- * (`containers[0]`). Sidecar/init handling — Phase 3.
+ * Из нескольких контейнеров берём главный, см. `getPrimaryContainer`.
+ * Ресурс оператора (`operators.ts`) образа не называет — вид известен.
  *
  * StatefulSet с `volumeClaimTemplates` НЕ форсирует ContainerDb —
  * image-keyword разруливает correctly (`image: postgres` → DB
@@ -25,6 +26,8 @@ export const inferElementKindFromManifest = (
   manifest: ParsedManifest,
   compiled: readonly CompiledPattern[],
 ): ElementKind => {
+  const operator = operatorOf(manifest);
+  if (operator) return operator.kind;
   const container = getPrimaryContainer(manifest);
   if (!container) return "Container";
   const image = container.image;
@@ -40,6 +43,8 @@ export const inferElementKindFromManifest = (
 export const technologyFromManifest = (
   manifest: ParsedManifest,
 ): string | undefined => {
+  const operator = operatorOf(manifest);
+  if (operator) return operator.technology;
   const container = getPrimaryContainer(manifest);
   if (!container) return undefined;
   const image = container.image;

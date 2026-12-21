@@ -15,11 +15,12 @@ import {
   parseSkipFlag,
   resolveAnnotationKeys,
 } from "./annotations";
-import { classify, isUnknownWorkload } from "./classify";
+import { classify } from "./classify";
 import {
   inferElementKindFromManifest,
   technologyFromManifest,
 } from "./inferKind";
+import { operatorOf } from "./operators";
 import { buildRelationsFor, collectConfigSources } from "./relations";
 import { buildServiceMap } from "./serviceMap";
 import type {
@@ -134,6 +135,14 @@ const isExternalService = (
     manifest.metadata.annotations[resolved.annotations.external],
   );
 
+/** Hosts that lead to an element without a Service that selects it. */
+const ownServices = (manifest: ParsedManifest): readonly string[] => {
+  const { name } = manifest.metadata;
+  // External, or Knative's: a `Service` that is the element itself.
+  if (manifest.kind === "Service") return [name];
+  return operatorOf(manifest)?.services(name) ?? [];
+};
+
 const buildElement = (
   manifest: ParsedManifest,
   resolved: ResolvedOptions,
@@ -232,18 +241,6 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
     (m) => isInNamespaceFilter(m, resolved) && !isSkipped(m, resolved),
   );
 
-  for (const m of input.manifests) {
-    if (!isUnknownWorkload(m) || !isInNamespaceFilter(m, resolved)) continue;
-    if (isSkipped(m, resolved)) continue;
-    issues.push({
-      kind: "loader-warning",
-      source: "kubernetes",
-      code: "unknown-workload",
-      message: `${m.kind} "${m.metadata.name}" runs containers but aact does not read this kind; it is not in the model.`,
-      element: m.metadata.name,
-    });
-  }
-
   // Pre-pass: derive element name для каждого visible workload'а, чтобы
   // serviceMap резолвил selector → element name (не raw metadata.name).
   // Это нужно потому что aact.element annotation может переименовать.
@@ -268,12 +265,9 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
   }
 
   const workloadMap = buildServiceMap(input.manifests, workloadElementNames);
-  // An external Service is its own target: `https://<name>` → that element.
   const byName = new Map(workloadMap.byName);
   for (const [manifest, name] of workloadElementNames) {
-    if (classify(manifest) === "service") {
-      byName.set(manifest.metadata.name, [name]);
-    }
+    for (const service of ownServices(manifest)) byName.set(service, [name]);
   }
   const serviceMap = { byName };
   const configSources = collectConfigSources(input.manifests);
