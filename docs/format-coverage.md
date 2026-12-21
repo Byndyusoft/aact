@@ -1,96 +1,78 @@
-# Format coverage matrix (v3.0)
+# Что какой формат умеет хранить
 
-Какие поля Model заполняются при load и emit'ятся при generate для каждого
-формата. `✓` = full support, `⚠` = partial / known limitation, `—` = field
-not applicable to this format, `gap` = silent drop (документировано).
+Какие поля модели aact читает из формата и пишет в него. `✓` — поле
+сохраняется, `—` — в формате ему нет места, остальное описано словами.
 
-PUML-сторона теперь обрабатывается собственным chevrotain-based parser'ом
-(`src/formats/plantuml/parser/`). Structurizr (JSON и DSL) тоже идёт через
-chevrotain — общая инфраструктура.
+Чтение и запись:
 
-## Element
+| Формат        | Чтение | Запись | `check --fix`                       |
+| ------------- | ------ | ------ | ----------------------------------- |
+| `plantuml`    | ✓      | ✓      | ✓                                   |
+| `structurizr` | ✓      | ✓ DSL  | ✓ (для JSON — в `source.writePath`) |
+| `kubernetes`  | ✓      | ✓      | —                                   |
+| `compose`     | ✓      | ✓      | —                                   |
+| `model-json`  | ✓      | ✓      | —                                   |
 
-| Field            | PUML load                                           | PUML generate                            | Structurizr load                                    |
-| ---------------- | --------------------------------------------------- | ---------------------------------------- | --------------------------------------------------- |
-| `name`           | ✓ alias                                             | ✓                                        | ✓ via `structurizr.dsl.identifier` или raw id       |
-| `label`          | ✓                                                   | ✓                                        | ✓ `name` field                                      |
-| `kind`           | ✓ macro lookup                                      | ✓ reverse map                            | ✓ inferKindFromTechnology                           |
-| `external`       | ✓ `_Ext` suffix                                     | ✓                                        | ✓ `location: External` или tag                      |
-| `description`    | ✓ positional 4 / `$descr=`                          | ✓ positional 4                           | ✓ `description`                                     |
-| `technology`     | ✓ positional 3 / `$techn=`                          | ✓ positional 3                           | ✓ `technology`                                      |
-| `tags`           | ✓ `$tags=` или positional                           | ✓ `$tags=`                               | ✓ CSV `tags`                                        |
-| `sprite`         | ✓ `$sprite=` или positional                         | ✓ `$sprite=`                             | —                                                   |
-| `link`           | ✓ `$link=` или positional                           | ✓ `$link=`                               | ✓ `url`                                             |
-| `relations`      | ✓ Rel + BiRel expansion + RelIndex                  | ✓ Rel each                               | ✓ Pass 3 mapping                                    |
-| `properties`     | ✓ `AddProperty` rows attached by preParse line scan | ✓ emits `AddProperty` lines before macro | ✓ user properties + `group` + `perspectives.<name>` |
-| `sourceLocation` | ✓ chevrotain populates per element (file/start/end) | —                                        | ✓ chevrotain populates per element                  |
+`model-json` хранит модель целиком, поэтому в таблицах ниже его нет.
 
-## Boundary
+## Элемент
 
-| Field            | PUML load                                                                       | PUML generate                            | Structurizr load                                                        |
-| ---------------- | ------------------------------------------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------- |
-| `name`           | ✓ alias                                                                         | ✓                                        | ✓ dslId                                                                 |
-| `label`          | ✓                                                                               | ✓                                        | ✓ `name` field                                                          |
-| `kind`           | ✓ `Boundary` / `System_Boundary` / `Container_Boundary` / `Enterprise_Boundary` | ✓ reverse map                            | hardcoded `"System"` (internal system → Boundary)                       |
-| `description`    | ✓ positional / `$descr=`                                                        | ⚠ gap                                    | ✓ `description`                                                         |
-| `tags`           | ✓                                                                               | ✓                                        | ✓ CSV                                                                   |
-| `elementNames`   | ✓ via children scan                                                             | ✓                                        | ✓ s.containers                                                          |
-| `boundaryNames`  | ✓ nested boundaries                                                             | ✓                                        | always `[]` — Structurizr не nests softwareSystem inside softwareSystem |
-| `link`           | ✓                                                                               | ✓ `$link=`                               | ✓ `url`                                                                 |
-| `properties`     | ✓ `AddProperty` rows attached by preParse line scan                             | ✓ emits `AddProperty` lines before macro | ✓ user + group + perspectives                                           |
-| `sourceLocation` | ✓ spans `{` … `}` block                                                         | —                                        | ✓ spans the body block                                                  |
+| Поле             | PlantUML        | Structurizr                            | Kubernetes                         | Compose                         |
+| ---------------- | --------------- | -------------------------------------- | ---------------------------------- | ------------------------------- |
+| `name`           | ✓ псевдоним     | ✓ идентификатор                        | ✓ `metadata.name` / `aact.element` | ✓ ключ сервиса / `aact.element` |
+| `label`          | ✓               | ✓                                      | ✓ `aact.label`                     | ✓ `aact.label`                  |
+| `kind`           | ✓ имя макроса   | `Db` / `Queue` выводится из технологии | ✓ образ / `aact.kind`              | ✓ образ / `aact.kind`           |
+| `external`       | ✓ `_Ext`        | ✓ тег `External` / `location`          | ✓ `Service` типа `ExternalName`    | читается из `aact.external`     |
+| `description`    | ✓               | ✓                                      | ✓ `aact.description`               | ✓ `aact.description`            |
+| `technology`     | ✓               | ✓                                      | ✓ образ / `aact.technology`        | ✓ образ / `aact.technology`     |
+| `tags`           | ✓               | ✓                                      | ✓ `aact.tags`                      | ✓ `aact.tags`                   |
+| `link`           | ✓               | ✓ `url`                                | ✓ `aact.link`                      | ✓ `aact.link`                   |
+| `sprite`         | ✓               | —                                      | —                                  | —                               |
+| `properties`     | ✓ `AddProperty` | ✓, сюда же `group` и `perspectives`    | —                                  | —                               |
+| `sourceLocation` | только чтение   | только чтение                          | только чтение                      | только чтение                   |
 
-## Relation
+Людей в Kubernetes и Compose нет: `generate` их не пишет и сообщает об этом.
+Внешние системы в Compose — только AI-модели и provider-сервисы.
 
-| Field            | PUML load                                              | PUML generate                            | Structurizr load                                                           |
-| ---------------- | ------------------------------------------------------ | ---------------------------------------- | -------------------------------------------------------------------------- |
-| `to`             | ✓                                                      | ✓                                        | ✓ targetName via idToName                                                  |
-| `description`    | ✓ `label`                                              | ✓ positional 3                           | ✓ `description`                                                            |
-| `technology`     | ✓ `techn`                                              | ✓ positional 4                           | ✓ `technology`                                                             |
-| `tags`           | ✓ `$tags=` или positional 7                            | ✓ `$tags=`                               | ✓ CSV + `async` для async interactionStyle                                 |
-| `sprite`         | ✓ `$sprite=` или positional 6                          | ✓ `$sprite=`                             | —                                                                          |
-| `order`          | ✓ `RelIndex*` first positional или `$index=` named arg | ✓ — (default order preserved)            | ⚠ `gap` — Structurizr step order живёт в `views[].dynamic`, не на relation |
-| `link`           | ✓ `$link=` или positional 8                            | ✓ `$link=`                               | ✓ `url`                                                                    |
-| `properties`     | ✓ `AddProperty` rows attached by preParse line scan    | ✓ emits `AddProperty` lines before macro | ✓ user + perspectives prefix                                               |
-| `sourceLocation` | ✓ points at the `Rel(…)` call                          | —                                        | ✓ points at the relationship statement                                     |
+## Граница
 
-## Workspace metadata (Structurizr-only)
+| Поле            | PlantUML | Structurizr                                    | Kubernetes                       |
+| --------------- | -------- | ---------------------------------------------- | -------------------------------- |
+| `name`, `label` | ✓        | ✓                                              | ✓ namespace / `aact.*` аннотации |
+| `kind`          | ✓        | `softwareSystem` или `container` с содержимым  | ✓ `aact.kind`                    |
+| `description`   | ✓        | ✓                                              | ✓                                |
+| `tags`, `link`  | ✓        | ✓                                              | ✓                                |
+| `properties`    | ✓        | ✓                                              | —                                |
+| вложенность     | ✓        | контейнеры внутри системы, остальное — `group` | namespace не вкладываются        |
 
-| Field         | Structurizr load                                       |
-| ------------- | ------------------------------------------------------ |
-| `name`        | ✓ `workspace "name"`                                   |
-| `description` | ✓ `workspace "name" "description"`                     |
-| `extends`     | ✓ `workspace extends "url"` / via `!extends` directive |
+В Compose границ нет.
 
-PUML и Kubernetes форматы workspace не имеют — `Model.workspace` остаётся
-`undefined`.
+## Связь
 
-## Known gaps and their resolution
+| Поле                        | PlantUML                        | Structurizr                 | Kubernetes                                            | Compose                                |
+| --------------------------- | ------------------------------- | --------------------------- | ----------------------------------------------------- | -------------------------------------- |
+| `to`                        | ✓                               | ✓                           | ✓ переменные окружения + `Service`, `aact.depends-on` | ✓ `depends_on`, `environment`, `links` |
+| `description`, `technology` | ✓                               | ✓                           | —                                                     | —                                      |
+| `tags`, `link`              | ✓                               | ✓                           | —                                                     | —                                      |
+| `sprite`                    | ✓                               | —                           | —                                                     | —                                      |
+| `properties`                | ✓                               | ✓                           | —                                                     | —                                      |
+| `order`                     | читается (`$index`, `RelIndex`) | — (порядок живёт в `views`) | —                                                     | —                                      |
 
-| Gap                             | Workaround в v3.0                                | Resolution                                                |
-| ------------------------------- | ------------------------------------------------ | --------------------------------------------------------- |
-| Boundary description (generate) | none — generator не пишет `descr=`               | Add positional/named arg в `renderBoundary`               |
-| `Relation.order` (Structurizr)  | none — dynamic views живут отдельно от relations | Surface step order через `Model.workspace.views[]` в v3.x |
+## Что не раскрывается
 
-### Closed gaps (post v3.0.0-beta.17)
+aact читает исходник, а не исполняет его. Обо всём перечисленном он
+предупреждает, кроме последней строки.
 
-- **`Element.properties` / `Relation.properties` from PUML** —
-  `preParse.extractAttachedProperties` walks the source for
-  `AddProperty(...)` rows preceding any in-scope macro (Container /
-  Person / System / Boundary / Rel / BiRel / RelIndex) and attaches
-  the key=value map by 1-based target line. `SetPropertyHeader` and
-  `WithoutPropertyHeader` are header-only protocol; they reset the
-  pending row buffer but do not surface on `Model.properties`. The
-  generator emits one `AddProperty(...)` line per entry before each
-  macro on round-trip.
+| Формат      | Не раскрывается                                                                                              |
+| ----------- | ------------------------------------------------------------------------------------------------------------ |
+| PlantUML    | тела `!procedure` / `!function`, циклы, `!if`; `!include` по URL; обычные стрелки `a --> b` между элементами |
+| Structurizr | `workspace extends`; селекторы `!element`, `!elements`, `!relationships`; узлы развёртывания                 |
+| Kubernetes  | Helm; в Kustomize всё, кроме `resources`; Argo `Rollout` и другие чужие kinds                                |
+| Compose     | `compose.override.yaml` без `overrides`                                                                      |
+| Compose     | `.env` и `env_file`: переменная без значения по умолчанию не даёт связи (без предупреждения)                 |
 
-## Capability matrix (capability-based Format API)
+Если на входе не осталось ни одного элемента, `aact check` завершается с
+кодом `2`, а не сообщает, что нарушений нет.
 
-| Format        | load | generate | fix                                                   |
-| ------------- | ---- | -------- | ----------------------------------------------------- |
-| `plantuml`    | ✓    | ✓        | ✓ `plantumlSyntax` for in-place edits                 |
-| `structurizr` | ✓    | —        | ✓ `structurizrDslSyntax` (пишет в `source.writePath`) |
-| `kubernetes`  | —    | ✓        | —                                                     |
-
-Adding new format = `src/formats/<name>/` папка + строка в `src/formats/registry.ts`.
-См. `test/formats/registry.test.ts` для contract.
+Новый формат — папка `src/formats/<name>/` и строка в
+`src/formats/registry.ts`; контракт проверяет `test/formats/registry.test.ts`.

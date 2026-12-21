@@ -110,9 +110,18 @@ Relations: 4
 ### Связи: переменные окружения + Service
 
 aact не выдумывает связи — он повторяет то, как сервисы находят друг друга в
-k8s. Для каждой переменной окружения с суффиксом `_URL` / `_DB_URL` / `_HOST` /
-`_SERVICE` / `_ADDR` (и т.п.) из значения извлекается хост, ищется одноимённый
+k8s. Из значений переменных окружения извлекается хост, ищется одноимённый
 `Service`, и связь ведётся к workload'у, который этот `Service` обслуживает.
+
+- URL, `host:port` и строки подключения (`Host=db;Port=5432`) учитываются при
+  любом имени переменной, списки через запятую — целиком.
+- Голое имя (`orders-svc`) — только у переменных вида `*_HOST`, `*_URL`,
+  `*_SERVICE`, `*_ADDR`, `*_BROKERS`.
+- Значения берутся и из `ConfigMap` / `Secret` (`envFrom`, `configMapKeyRef`,
+  `secretKeyRef`), если их манифесты лежат рядом. Сами значения секретов никуда
+  не выводятся.
+- Переменные обратного направления (`CORS_ORIGIN`, `ALLOWED_HOSTS`,
+  `*_CALLBACK_URL`) связью не считаются.
 
 В примере `orders-api` объявляет `BILLING_URL=http://billing-svc:8080`, а
 `Service billing-svc` выбирает поды `billing-service` — aact выводит связь
@@ -148,6 +157,31 @@ k8s. Для каждой переменной окружения с суффик
 На манифесте `Namespace` те же ключи `element`, `kind`, `label`, `description`,
 `tags` и `link` описывают границу. `aact generate` пишет их сам, если название
 границы не выводится из имени namespace.
+
+### Docker Compose: связи
+
+Кроме `depends_on`, связь дают `links` и переменные из `environment` — по тем же
+правилам, что в Kubernetes. Сервис узнаётся по ключу, `container_name`,
+`hostname` и сетевым псевдонимам; у `${DATABASE_URL:-postgres://db/x}` берётся
+значение по умолчанию. Оставить только `depends_on`:
+`source.options.envRelations: false`.
+
+### Docker Compose: несколько файлов и профили
+
+```ts
+source: {
+  type: "compose",
+  path: "./compose.yaml",
+  options: {
+    overrides: ["compose.prod.yaml"], // как docker compose -f … -f …
+    profiles: ["prod"],               // как docker compose --profile prod
+  },
+}
+```
+
+Пути в `overrides` — относительно основного файла. `compose.override.yaml` сам не
+подхватывается: aact предупредит о нём, пока не задан `overrides` (можно `[]`).
+Без `profiles` в модель попадают сервисы всех профилей.
 
 ### Docker Compose: `extends`
 

@@ -24,8 +24,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`optionsSchema` on a custom rule** validates its options when the
   config loads. Takes any Standard Schema validator: Valibot, Zod 3.24+,
   ArkType.
+- **Relations from Compose `environment` and `links`.** A URL,
+  `host:port` or `*_HOST` naming another service is now a relation, not
+  only `depends_on`. Turn it off with `envRelations: false`.
+- **Compose `overrides` and `profiles` options** work; they used to be
+  accepted and ignored. A list of paths in one `include` entry is merged
+  too, and `compose.override.yaml` left unmerged is reported.
+- **Kubernetes relations through ConfigMap and Secret**: `envFrom`,
+  `configMapKeyRef` and `secretKeyRef` are followed when the manifests
+  are loaded. Secret values are only compared with Service names.
+- **Structurizr relationship archetypes**: `https = -> { … }`,
+  `a --https-> b`, chains and defaults of plain `->`. Using one was a
+  syntax error.
 
 ### Changed
+
+- **`check` on a model without elements exits with `2`** and a
+  `model.empty` diagnostic. It used to report no violations, so a wrong
+  path or an unsupported source looked like a clean architecture.
+- **More relations are found in Compose and Kubernetes**, so rules and
+  `diff` may report more there. Any variable holding a URL or
+  `host:port` counts, whatever its name, including lists. Variables such
+  as `CORS_ORIGIN` or `*_CALLBACK_URL` no longer count, and neither do
+  public domains that start with a Service name.
 
 - **An empty `aact.technology` label in Compose** means "no technology",
   as it already did in Kubernetes. It used to fall back to the image.
@@ -40,6 +61,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `analyze` crashed with a stack overflow on call chains thousands of
   elements long.
 - The long form of a Compose service's `models:` made loading fail.
+- Compose: a dependency on a service renamed with `aact.element` was
+  dangling; `${VAR:-default}` inside an image name ended up in the
+  technology.
+- Kubernetes: an unknown `aact.kind` and workloads of custom kinds (Argo
+  `Rollout`) were ignored without a warning.
+- Structurizr: with `!identifiers hierarchical`, a relationship could not
+  use a name relative to an outer element (`api.handler -> db`). An
+  archetype now also inherits the description and technology of the one
+  it extends, and the defaults of its base kind.
+- PlantUML: `a -left-> b` was a syntax error. Plain arrows between C4
+  elements and `!include` of a URL with a model in it are now reported
+  instead of dropped without a word.
+- PlantUML: `!include ICONS/user.puml` with `!define ICONS https://…`,
+  the form icon packs recommend, failed with "file not found".
+- PlantUML: `$prefix + "_api"` is evaluated in macro arguments and
+  variables.
 
 ## v3.2.0 — 2026-12-12
 
