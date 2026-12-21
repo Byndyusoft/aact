@@ -1,7 +1,12 @@
 import YAML from "yaml";
 
 import type { Boundary, Element, Model, Relation } from "../../model";
-import { getBoundary, getElement, isDatabaseKind } from "../../model";
+import {
+  allRelations,
+  getBoundary,
+  getElement,
+  isDatabaseKind,
+} from "../../model";
 import { humanizeName } from "../_shared/humanize";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { FormatGenerationError } from "../types";
@@ -217,6 +222,10 @@ const plan = (model: Model): Plan => {
     const list = liftedRelations.get(owner) ?? [];
     list.push(...e.relations);
     liftedRelations.set(owner, list);
+  }
+  for (const name of folded) {
+    const own = model.boundaries[name].relations ?? [];
+    liftedRelations.set(name, [...own, ...(liftedRelations.get(name) ?? [])]);
   }
   const retarget = (from: string, relations: readonly Relation[]) =>
     relations
@@ -532,24 +541,22 @@ const collectIssues = (
   const resolve = (n: string): string => plan.ownerOf.get(n) ?? n;
   const relationsDropped: string[] = [];
   const detailsDropped: string[] = [];
-  for (const e of elements) {
-    for (const r of e.relations) {
-      const subject = `${e.name} -> ${r.to}`;
-      const from = resolve(e.name);
-      const to = resolve(r.to);
-      if (!workloadNames.has(from) || !emitted.has(to) || from === to) {
-        relationsDropped.push(subject);
-        continue;
-      }
-      if (
-        r.description ||
-        r.technology ||
-        r.tags.length > 0 ||
-        r.link ||
-        Object.keys(r.properties ?? {}).length > 0
-      ) {
-        detailsDropped.push(subject);
-      }
+  for (const { from: source, relation: r } of allRelations(model)) {
+    const subject = `${source.name} -> ${r.to}`;
+    const from = resolve(source.name);
+    const to = resolve(r.to);
+    if (!workloadNames.has(from) || !emitted.has(to) || from === to) {
+      relationsDropped.push(subject);
+      continue;
+    }
+    if (
+      r.description ||
+      r.technology ||
+      r.tags.length > 0 ||
+      r.link ||
+      Object.keys(r.properties ?? {}).length > 0
+    ) {
+      detailsDropped.push(subject);
     }
   }
   const used = new Set([...plan.namespaceBoundaries, ...plan.folded]);

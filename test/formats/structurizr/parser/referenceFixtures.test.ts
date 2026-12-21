@@ -103,17 +103,14 @@ maybe("Structurizr parser — reference DSL fixtures", () => {
     expect(model.elements["securityComponent"]?.kind).toBe("Component");
 
     // customer → internetBankingSystem targets a system with containers,
-    // which aact models as a boundary; boundaries can't receive relations,
-    // so the edge is dropped with an explaining issue instead of dangling.
+    // which aact models as a boundary; the relation stays as written.
     const customer = model.elements["customer"];
     expect(customer?.relations.length).toBeGreaterThan(0);
-    expect(customer?.relations.map((r) => r.to)).not.toContain(
+    expect(customer?.relations.map((r) => r.to)).toContain(
       "internetBankingSystem",
     );
-    expect(issues).toContainEqual(
-      expect.objectContaining({
-        code: "relationship-destination-not-represented",
-      }),
+    expect(issues).not.toContainEqual(
+      expect.objectContaining({ kind: "dangling-relation" }),
     );
 
     // Only the user-authored tag survives — no implicit styling tags

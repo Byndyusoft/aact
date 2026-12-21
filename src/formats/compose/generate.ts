@@ -1,6 +1,7 @@
 import YAML from "yaml";
 
 import type { Element, Model } from "../../model";
+import { allRelations } from "../../model";
 import { humanizeName } from "../_shared/humanize";
 import {
   compileImageHeuristic,
@@ -135,16 +136,13 @@ const collectIssues = (
   const modelNames = new Set(models.map((el) => el.name));
   // Represented: service → service (`depends_on`), service → AI model
   // (`models:`). Anything else has nowhere to go.
-  const relations = elements
-    .flatMap((el) =>
-      el.relations
-        .filter(
-          (rel) =>
-            !serviceNames.has(el.name) ||
-            !(serviceNames.has(rel.to) || modelNames.has(rel.to)),
-        )
-        .map((rel) => `${el.name} -> ${rel.to}`),
+  const relations = allRelations(model)
+    .filter(
+      ({ from, relation }) =>
+        !serviceNames.has(from.name) ||
+        !(serviceNames.has(relation.to) || modelNames.has(relation.to)),
     )
+    .map(({ from, relation }) => `${from.name} -> ${relation.to}`)
     .toSorted(byName);
   const boundaries = Object.keys(model.boundaries).toSorted(byName);
 

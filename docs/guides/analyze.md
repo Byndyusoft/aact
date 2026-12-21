@@ -57,6 +57,8 @@ Cycles: 1
 - **Boundaries: cohesion / coupling / ratio** — `cohesion` это связи, оба конца
   которых лежат **внутри** boundary (вложенные boundary считаются частью
   родителя), `coupling` — связи, **уходящие** из неё наружу (с разбивкой sync/async).
+  Связь, написанная на самой системе (`shop → crm`), тоже считается, если её не
+  уточняет связь между вложенными элементами.
   `ratio = cohesion / (cohesion + coupling)`: чем выше, тем boundary
   самодостаточнее. Здесь Orders `0.67` (2 внутренних / 1 внешняя), Billing `0.50`.
   Правило `cohesion` срабатывает, когда coupling строго больше cohesion

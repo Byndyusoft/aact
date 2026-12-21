@@ -1,6 +1,20 @@
-import type { Boundary, Element, ElementKind, Model, Relation } from "./model";
-import { allElements, getBoundary, isDatabaseElement } from "./model";
-import { cyclicComponents } from "./rules/lib/cycles";
+import type {
+  Boundary,
+  Element,
+  ElementKind,
+  Model,
+  Relation,
+  SourcedRelation,
+} from "./model";
+import {
+  allElements,
+  allRelations,
+  boundaryEnd,
+  getBoundary,
+  isDatabaseElement,
+  nestingOf,
+} from "./model";
+import { cyclicComponents, isDetailedCycle } from "./rules/lib/cycles";
 import { matchesAnyName } from "./rules/lib/namingPatterns";
 
 export interface CouplingRelation {
@@ -102,11 +116,6 @@ export interface AnalyzedArchitecture {
   readonly report: AnalysisReport;
 }
 
-interface RelationWithSource {
-  from: Element;
-  relation: Relation;
-}
-
 /**
  * Analyzer configuration. All fields optional — defaults give pure
  * tag-driven classification with no exclude filter and `topN = 5`.
@@ -159,10 +168,14 @@ const classifyStyle = (
   return "unspecified";
 };
 
-const allRelations = (model: Model): RelationWithSource[] =>
-  allElements(model).flatMap((element) =>
-    element.relations.map((relation) => ({ from: element, relation })),
+/** Relations of the model, each dependency once: one written on both
+ *  levels (`shop -> crm` and `shop.api -> crm.web`) counts on the lower. */
+const distinctRelations = (model: Model): SourcedRelation[] => {
+  const nesting = nestingOf(model);
+  return allRelations(model).filter(
+    (r) => !nesting.isDetailed(r.from.name, r.relation),
   );
+};
 
 const incrementStyleBucket = (
   boundary: MutableBoundaryAnalysis,
@@ -175,7 +188,8 @@ const incrementStyleBucket = (
 
 /**
  * Boundaries each element belongs to, at any depth: the ones that list
- * it plus everything they are nested in. The `visited` guard keeps a
+ * it plus everything they are nested in. A boundary belongs to itself, so
+ * that relations written on it count as its own. The `visited` guard keeps a
  * malformed (cyclic) nesting from recursing forever — `validateModel`
  * reports the cycle separately.
  */
@@ -190,7 +204,7 @@ const boundariesByElement = (
   ): void => {
     if (visited.has(boundary.name)) return;
     visited.add(boundary.name);
-    for (const name of boundary.elementNames) {
+    for (const name of [boundary.name, ...boundary.elementNames]) {
       const owners = byElement.get(name) ?? new Set();
       owners.add(owner);
       byElement.set(name, owners);
@@ -224,7 +238,7 @@ const NO_BOUNDARIES: ReadonlySet<string> = new Set();
  */
 const analyzeBoundaries = (
   model: Model,
-  relations: readonly RelationWithSource[],
+  relations: readonly SourcedRelation[],
   styles: ReadonlyMap<Relation, RelationStyle>,
 ): BoundaryAnalysis[] => {
   const results = new Map<string, MutableBoundaryAnalysis>(
@@ -263,18 +277,16 @@ const analyzeBoundaries = (
   return [...results.values()];
 };
 
-const analyzeDatabases = (model: Model): DatabasesInfo => {
+const analyzeDatabases = (
+  model: Model,
+  relations: readonly SourcedRelation[],
+): DatabasesInfo => {
   const dbNames = new Set(
     allElements(model)
       .filter((it) => isDatabaseElement(it))
       .map((it) => it.name),
   );
-  let consumes = 0;
-  for (const element of allElements(model)) {
-    for (const r of element.relations) {
-      if (dbNames.has(r.to)) consumes++;
-    }
-  }
+  const consumes = relations.filter((r) => dbNames.has(r.relation.to)).length;
   return { count: dbNames.size, consumes };
 };
 
@@ -312,6 +324,7 @@ const topN = <T extends { count: number }>(
 
 const analyzeHotspots = (
   model: Model,
+  relations: readonly SourcedRelation[],
   options: AnalyzeOptions | undefined,
 ): { fanIn: ElementCoupling[]; fanOut: ElementCoupling[] } => {
   const elements = allElements(model);
@@ -322,16 +335,14 @@ const analyzeHotspots = (
     outCounts.set(el.name, 0);
     inCounts.set(el.name, 0);
   }
-  for (const el of elements) {
-    for (const r of el.relations) {
-      // Edges to dangling targets still count as outgoing — the relation
-      // exists in source; validateModel surfaces the danglingness
-      // separately. We just don't credit a non-existent element with
-      // an incoming edge.
-      outCounts.set(el.name, (outCounts.get(el.name) ?? 0) + 1);
-      if (elementNames.has(r.to)) {
-        inCounts.set(r.to, (inCounts.get(r.to) ?? 0) + 1);
-      }
+  for (const { from, relation } of relations) {
+    // Edges to dangling targets still count as outgoing — the relation
+    // exists in source; validateModel surfaces the danglingness
+    // separately. We just don't credit a non-existent element with
+    // an incoming edge. Boundaries are not ranked.
+    outCounts.set(from.name, (outCounts.get(from.name) ?? 0) + 1);
+    if (elementNames.has(relation.to)) {
+      inCounts.set(relation.to, (inCounts.get(relation.to) ?? 0) + 1);
     }
   }
   const limit = options?.topN ?? DEFAULT_TOP_N;
@@ -354,12 +365,22 @@ const analyzeHotspots = (
  * intentionally excluded here.
  */
 const findCycles = (model: Model): CyclesInfo => {
-  const elements = allElements(model);
-  const names = new Set(elements.map((e) => e.name));
+  const nodes = [
+    ...allElements(model),
+    ...Object.values(model.boundaries).filter((b) =>
+      boundaryEnd(model, b.name),
+    ),
+  ];
+  const names = new Set(nodes.map((e) => e.name));
   const graph = new Map<string, readonly Relation[]>(
-    elements.map((e) => [e.name, e.relations.filter((r) => names.has(r.to))]),
+    nodes.map((e) => [
+      e.name,
+      (e.relations ?? []).filter((r) => names.has(r.to)),
+    ]),
   );
-  const cycles = cyclicComponents(graph).filter((c) => c.length > 1);
+  const cycles = cyclicComponents(graph).filter(
+    (c) => c.length > 1 && !isDetailedCycle(model, graph, c),
+  );
   let smallest: readonly string[] | null = null;
   for (const members of cycles) {
     smallest = shortestCycleIn(members, graph, smallest);
@@ -425,7 +446,7 @@ const analyzeModel = (
   model: Model,
   options?: AnalyzeOptions,
 ): AnalysisReport => {
-  const relations = allRelations(model);
+  const relations = distinctRelations(model);
   const styles = new Map<Relation, RelationStyle>(
     relations.map(({ relation }) => [
       relation,
@@ -442,12 +463,12 @@ const analyzeModel = (
   }
 
   const boundaries = analyzeBoundaries(model, relations, styles);
-  const { fanIn, fanOut } = analyzeHotspots(model, options);
+  const { fanIn, fanOut } = analyzeHotspots(model, relations, options);
 
   return {
     elementsCount: allElements(model).length,
     elementsByKind: countByKind(model),
-    databases: analyzeDatabases(model),
+    databases: analyzeDatabases(model, relations),
     relationsByStyle: counts,
     boundaries,
     fanIn,

@@ -1,5 +1,5 @@
 import type { ModelIssue } from "../../model";
-import { issueKindMap } from "../loadModel";
+import { issueKindMap, nestingIssueMessage } from "../loadModel";
 import type {
   SarifAdapter,
   SarifArtifactLocation,
@@ -45,6 +45,10 @@ const ISSUE_DESCRIPTIONS: Record<ModelIssue["kind"], string> = {
   "duplicate-identifier":
     "Two Structurizr DSL identifiers map to the same element",
   "self-relation": "Element has a relation pointing at itself",
+  "relation-to-own-part":
+    "Relation between a system or container and something nested in it — dropped",
+  "relations-not-detailed":
+    "Relations of a system or container that do not say which nested element takes part",
   "unknown-kind":
     "Element declares a kind outside the C4 stdlib (Person / System / Container / Component variants)",
   "loader-warning":
@@ -76,6 +80,10 @@ const issueMessage = (i: ModelIssue): string => {
     }
     case "self-relation": {
       return `Element "${i.element}" has a relation to itself`;
+    }
+    case "relation-to-own-part":
+    case "relations-not-detailed": {
+      return nestingIssueMessage(i);
     }
     case "unknown-kind": {
       return `Element "${i.element}" has unknown kind "${i.raw}"`;

@@ -1,12 +1,17 @@
 import { parseSource } from "../../../../src/formats/structurizr/parser";
 
 // A softwareSystem with containers (or a container with components)
-// becomes a Boundary in aact, and a Boundary cannot own or receive a
-// Relation. Such relationships are dropped with a warning that says
-// what to write instead — never left behind as a dangling relation.
+// becomes a Boundary. Relationships written on it stay in the model:
+// they are how Structurizr says "something inside takes part".
 
-const SRC = `workspace {
-  model {
+const parse = (model: string) =>
+  parseSource(`workspace {\n  model {\n${model}\n  }\n}`, "w.dsl");
+
+const targets = (
+  node: { relations?: readonly { to: string }[] } | undefined,
+): string[] | undefined => node?.relations?.map((r) => r.to);
+
+const SRC = `
     u = person "User"
     ss = softwareSystem "Shop" {
       api = container "API" {
@@ -16,87 +21,64 @@ const SRC = `workspace {
     }
     u -> ss "uses"
     u -> api "calls"
-    ss -> u "notifies"
+    ss -> u "notifies" "SMTP" "async"
     api -> db "reads"
     db -> api "callback"
-    u -> db "inspects"
-  }
-}`;
+    u -> db "inspects"`;
 
 describe("Structurizr DSL — relationships at a boundary endpoint", () => {
-  const result = parseSource(SRC, "w.dsl");
+  const { model, issues, parseErrors } = parse(SRC);
 
-  it("keeps relations between elements and drops the rest", () => {
-    expect(result.parseErrors).toEqual([]);
-    expect(result.model.elements["u"].relations.map((r) => r.to)).toEqual([
-      "db",
+  it("keeps them on either side", () => {
+    expect(parseErrors).toEqual([]);
+    expect(targets(model.elements.u)).toEqual(["ss", "api", "db"]);
+    expect(targets(model.elements.db)).toEqual(["api"]);
+    expect(targets(model.boundaries.api)).toEqual(["db"]);
+    expect(model.boundaries.ss.relations).toEqual([
+      expect.objectContaining({
+        to: "u",
+        description: "notifies",
+        technology: "SMTP",
+        tags: ["async"],
+        sourceLocation: expect.objectContaining({ file: "w.dsl" }),
+      }),
     ]);
-    expect(result.model.elements["db"].relations).toEqual([]);
-    expect(result.issues).not.toContainEqual(
-      expect.objectContaining({ kind: "dangling-relation" }),
-    );
   });
 
-  it("explains each dropped destination", () => {
-    const destinations = result.issues.filter(
-      (i) =>
-        i.kind === "loader-warning" &&
-        i.code === "relationship-destination-not-represented",
-    );
-    expect(
-      destinations.map((i) => i.kind === "loader-warning" && i.element),
-    ).toEqual(["u", "u", "db"]);
-    const toSs = destinations[0];
-    expect(toSs.kind === "loader-warning" && toSs.message).toBe(
-      'Relationship "u -> ss" was dropped: "ss" contains nested elements, ' +
-        "so aact models it as a boundary, and boundaries cannot be the " +
-        "destination of a relationship. To keep the dependency in the " +
-        'checks, point it at the container or component inside "ss" that ' +
-        "receives the call.",
-    );
+  it("hints at those that do not say which nested element takes part", () => {
+    // `u -> ss` is detailed by `u -> api` and `u -> db`.
+    expect(issues).toEqual([
+      {
+        kind: "relations-not-detailed",
+        boundary: "api",
+        relations: [
+          { from: "db", to: "api" },
+          { from: "u", to: "api" },
+          { from: "api", to: "db" },
+        ],
+      },
+      {
+        kind: "relations-not-detailed",
+        boundary: "ss",
+        relations: [{ from: "ss", to: "u" }],
+      },
+    ]);
   });
 
-  it("explains each dropped source", () => {
-    const sources = result.issues.filter(
-      (i) =>
-        i.kind === "loader-warning" &&
-        i.code === "relationship-source-not-represented",
-    );
-    expect(sources).toHaveLength(2);
-    const messages = sources.map((i) =>
-      i.kind === "loader-warning" ? i.message : "",
-    );
-    expect(messages[0]).toContain('Relationship "ss -> u" was dropped');
-    expect(messages[0]).toContain(
-      'start it at the container or component inside "ss" that makes the call',
-    );
-    expect(messages[1]).toContain('Relationship "api -> db" was dropped');
+  it("names an undeclared source as undeclared", () => {
+    const result = parse(`b = softwareSystem "B"\nghost -> b`);
+    expect(result.issues).toEqual([
+      expect.objectContaining({
+        code: "relationship-source-not-represented",
+        message: expect.stringContaining(
+          'no element "ghost" is declared before it',
+        ),
+      }),
+    ]);
   });
 
-  it("names an undeclared source as undeclared, not as a boundary", () => {
-    const { issues } = parseSource(
-      `workspace {
-  model {
-    b = softwareSystem "B"
-    ghost -> b
-  }
-}`,
-      "w.dsl",
-    );
-    const issue = issues.find(
-      (i) =>
-        i.kind === "loader-warning" &&
-        i.code === "relationship-source-not-represented",
-    );
-    expect(issue?.kind === "loader-warning" && issue.message).toContain(
-      'no element "ghost" is declared before it',
-    );
-  });
-
-  it("drops implied edges to boundaries without warnings", () => {
-    const { model, issues } = parseSource(
-      `workspace {
-  model {
+  it("does not add the relationships Structurizr implies", () => {
+    const result = parse(`
     !impliedRelationships true
     u = person "U"
     other = softwareSystem "O"
@@ -104,13 +86,52 @@ describe("Structurizr DSL — relationships at a boundary endpoint", () => {
       api = container "A"
     }
     u -> api "x"
-    api -> other "y"
-  }
-}`,
-      "w.dsl",
-    );
-    expect(model.elements["u"].relations.map((r) => r.to)).toEqual(["api"]);
-    expect(model.elements["api"].relations.map((r) => r.to)).toEqual(["other"]);
-    expect(issues).toEqual([]);
+    api -> other "y"`);
+    expect(targets(result.model.elements.u)).toEqual(["api"]);
+    expect(targets(result.model.elements.api)).toEqual(["other"]);
+    expect(result.model.boundaries.ss).not.toHaveProperty("relations");
+    expect(result.issues).toEqual([]);
+  });
+
+  it("drops a relationship between a parent and its own part", () => {
+    const result = parse(`
+    ss = softwareSystem "S" {
+      api = container "A" {
+        ctl = component "C"
+      }
+    }
+    ss -> ctl "x"
+    ctl -> api "y"`);
+    expect(result.model.boundaries.ss).not.toHaveProperty("relations");
+    expect(result.model.elements.ctl.relations).toEqual([]);
+    expect(result.issues).toEqual([
+      { kind: "relation-to-own-part", from: "ctl", to: "api" },
+      { kind: "relation-to-own-part", from: "ss", to: "ctl" },
+    ]);
+  });
+
+  it("reads one written inside a nested element", () => {
+    const result = parse(`
+    u = person "U"
+    ss = softwareSystem "S" {
+      api = container "A" {
+        ss -> u "tells"
+      }
+    }`);
+    expect(targets(result.model.boundaries.ss)).toEqual(["u"]);
+    expect(result.model.boundaries.ss.elementNames).toEqual(["api"]);
+  });
+
+  it("applies !relationships to them", () => {
+    const result = parse(`
+    u = person "U"
+    ss = softwareSystem "S" {
+      api = container "A"
+      -> u "tells"
+    }
+    !relationships "*->*" {
+      tag Seen
+    }`);
+    expect(result.model.boundaries.ss.relations?.[0].tags).toEqual(["Seen"]);
   });
 });

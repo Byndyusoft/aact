@@ -91,6 +91,7 @@ const BoundarySchema = v.object({
   tags: StringList,
   elementNames: StringList,
   boundaryNames: StringList,
+  relations: v.optional(v.array(RelationSchema)),
   link: v.optional(v.string()),
   properties: v.optional(PropertiesSchema),
   sourceLocation: v.optional(SourceLocationSchema),

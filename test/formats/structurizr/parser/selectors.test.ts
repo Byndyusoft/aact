@@ -128,15 +128,23 @@ describe("Structurizr selectors — bodies", () => {
       properties: { tier: "backend" },
     });
     expect(model.boundaries.pay?.properties).toEqual({ tier: "backend" });
-    const reports = Object.values(model.elements).filter((e) =>
-      e.relations.some((r) => r.to === "mail" && r.description === "Reports"),
+    const reports = [
+      ...Object.values(model.elements),
+      ...Object.values(model.boundaries),
+    ].filter((e) =>
+      e.relations?.some((r) => r.to === "mail" && r.description === "Reports"),
     );
-    expect(reports.map((e) => e.name).sort()).toEqual(["api", "db", "web"]);
+    expect(reports.map((e) => e.name).sort()).toEqual([
+      "api",
+      "db",
+      "pay",
+      "web",
+    ]);
     expect(
       model.elements.user?.relations
         .filter((r) => r.description === "Inspects")
         .map((r) => r.to),
-    ).toEqual(["api", "web", "db"]);
+    ).toEqual(["pay", "api", "web", "db"]);
   });
 
   it("finds an element by its canonical name", () => {
@@ -190,7 +198,10 @@ describe("Structurizr selectors — bodies", () => {
     });
     expect(model.elements.handler?.external).toBe(true);
     expect(model.elements.worker?.properties?.group).toBe("Jobs");
-    expect(codes(issues)).toContain("relationship-source-not-represented");
+    expect(model.boundaries.api?.relations).toEqual([
+      expect.objectContaining({ to: "user", description: "Answers" }),
+    ]);
+    expect(codes(issues)).toEqual([]);
   });
 
   it("keeps grandchildren out of the reopened element", () => {

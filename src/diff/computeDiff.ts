@@ -5,7 +5,7 @@ import type {
   Relation,
   WorkspaceMetadata,
 } from "../model";
-import { meaningfulTags } from "../model";
+import { allRelations, meaningfulTags } from "../model";
 import { hungarian } from "./hungarian";
 import {
   boundarySimilarity,
@@ -857,15 +857,13 @@ interface IndexedRelation {
 
 const indexRelations = (model: Model): IndexedRelation[] => {
   const out: IndexedRelation[] = [];
-  for (const el of Object.values(model.elements)) {
-    for (const rel of el.relations) {
-      const tech = normTech(rel.technology);
-      out.push({
-        from: el.name,
-        rel,
-        id: tech ? `${el.name}\0${rel.to}\0${tech}` : `${el.name}\0${rel.to}\0`,
-      });
-    }
+  for (const { from, relation: rel } of allRelations(model)) {
+    const tech = normTech(rel.technology);
+    out.push({
+      from: from.name,
+      rel,
+      id: `${from.name}\0${rel.to}\0${tech ?? ""}`,
+    });
   }
   return out;
 };
@@ -1366,20 +1364,24 @@ const buildSummary = (changes: readonly Change[]): DiffSummary => {
 // RFC 6902 patch (opt-in)
 // -----------------------------------------------------------------------------
 
+const stripRelationLocations = (relations: readonly Relation[]): Relation[] =>
+  relations.map((r) => {
+    const copy: Record<string, unknown> = { ...r };
+    delete copy.sourceLocation;
+    return copy as unknown as Relation;
+  });
+
 const stripElementLocation = (el: Element): Element => {
   const copy: Record<string, unknown> = { ...el };
   delete copy.sourceLocation;
-  copy.relations = el.relations.map((r) => {
-    const rc: Record<string, unknown> = { ...r };
-    delete rc.sourceLocation;
-    return rc as unknown as Element["relations"][number];
-  });
+  copy.relations = stripRelationLocations(el.relations);
   return copy as unknown as Element;
 };
 
 const stripBoundaryLocation = (b: Boundary): Boundary => {
   const copy: Record<string, unknown> = { ...b };
   delete copy.sourceLocation;
+  if (b.relations) copy.relations = stripRelationLocations(b.relations);
   return copy as unknown as Boundary;
 };
 

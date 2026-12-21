@@ -27,7 +27,6 @@ import {
   inferKindFromTechnology,
 } from "../../_shared/kindHeuristics";
 import type { LoadResult } from "../../types";
-import { boundaryRelationMessage } from "../boundaryRelation";
 import { hasExternalTag } from "../types";
 import type {
   ElementBodyNode,
@@ -128,15 +127,6 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
     }
   }
 
-  dropBoundaryDestinations(containers, boundaries, parserIssues);
-  if (impliedRelationshipsEnabled(workspace)) {
-    applyImpliedRelationships(containers, boundaries);
-    // Implied edges climb to every ancestor, so most of them end at a
-    // boundary. The author never wrote those, so drop them quietly
-    // instead of reporting relations to unknown elements.
-    dropBoundaryDestinations(containers, boundaries);
-  }
-
   const built = buildModel({
     elements: containers,
     boundaries,
@@ -147,34 +137,6 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
     model: built.model,
     issues: [...parserIssues, ...built.issues],
   };
-};
-
-/**
- * Remove relations whose destination maps to a Boundary — see
- * `boundaryRelationMessage`. With `issues`, each dropped relation is
- * reported.
- */
-const dropBoundaryDestinations = (
-  containers: Element[],
-  boundaries: readonly Boundary[],
-  issues?: ModelIssue[],
-): void => {
-  const boundaryNames = new Set(boundaries.map((b) => b.name));
-  for (const [i, c] of containers.entries()) {
-    const kept = c.relations.filter((r) => !boundaryNames.has(r.to));
-    if (kept.length === c.relations.length) continue;
-    for (const r of c.relations) {
-      if (!boundaryNames.has(r.to)) continue;
-      issues?.push({
-        kind: "loader-warning",
-        source: "structurizr",
-        code: "relationship-destination-not-represented",
-        message: boundaryRelationMessage("destination", r.to, c.name, r.to),
-        element: c.name,
-      });
-    }
-    containers[i] = { ...c, relations: kept };
-  }
 };
 
 /**
@@ -337,125 +299,6 @@ const MODEL_SCOPE: Omit<WalkContext, "groupSeparator"> = {
   inheritedExternal: false,
 };
 
-/**
- * Walk every model block and look for an `!impliedRelationships true`
- * directive. The reference parser supports several strategy strings,
- * but the linter only needs the simple boolean `true` case today —
- * the default strategy is no-op and FQCN strategies are out of scope.
- */
-const impliedRelationshipsEnabled = (workspace: WorkspaceNode): boolean => {
-  for (const model of pickModels(workspace)) {
-    for (const child of model.children) {
-      if (
-        child.kind === "impliedRelationships" &&
-        child.value.value === "true"
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
-};
-
-/**
- * Apply the reference parser's
- * `CreateImpliedRelationshipsUnlessAnyRelationshipExistsStrategy`:
- *
- *   for every existing relation (source → destination):
- *     for every ancestor of source S' (S' != source, walking up boundaries):
- *       for every ancestor of destination D' (D' != destination):
- *         add an implied relation S' → D' inheriting the original
- *         description and technology, with empty tags — unless an
- *         identical relation already exists between S' and D'.
- *
- * Boundaries can have child containers (`Boundary.elementNames`)
- * and child boundaries (`Boundary.boundaryNames`); the parent chain
- * is reversed by scanning every boundary once.
- */
-const applyImpliedRelationships = (
-  containers: Element[],
-  boundaries: Boundary[],
-): void => {
-  // Build a child-name → parent-name index for both containers and
-  // boundaries. Boundaries are also Model elements in the reference;
-  // we treat them as containers for the purpose of edge attachment
-  // and add the implied edge by inserting a synthesized leaf if the
-  // ancestor itself isn't a Container today.
-  const parentOf = new Map<string, string>();
-  for (const b of boundaries) {
-    for (const c of b.elementNames) parentOf.set(c, b.name);
-    for (const nested of b.boundaryNames) parentOf.set(nested, b.name);
-  }
-
-  const ancestorsOf = (name: string): readonly string[] => {
-    const out: string[] = [];
-    let cur = parentOf.get(name);
-    while (cur) {
-      out.push(cur);
-      cur = parentOf.get(cur);
-    }
-    return out;
-  };
-
-  const relationExists = (
-    fromName: string,
-    toName: string,
-    description: string | undefined,
-  ): boolean => {
-    const i = indexByName(containers, fromName);
-    if (i === -1) return false;
-    const c = containers[i];
-    return c.relations.some(
-      (r) => r.to === toName && r.description === description,
-    );
-  };
-
-  // Snapshot the existing explicit relations BEFORE we start mutating,
-  // so implied edges don't trigger further implied edges.
-  type SourceRel = {
-    sourceName: string;
-    rel: Relation;
-  };
-  const seeds: SourceRel[] = [];
-  for (const c of containers) {
-    for (const rel of c.relations) {
-      seeds.push({ sourceName: c.name, rel });
-    }
-  }
-
-  for (const { sourceName, rel } of seeds) {
-    const srcAncestors = ancestorsOf(sourceName);
-    const dstAncestors = ancestorsOf(rel.to);
-    // Pairs include (ancestor, dest), (source, ancestor), and
-    // (ancestor, ancestor), excluding the original (source, dest).
-    const pairs: { from: string; to: string }[] = [];
-    for (const sa of srcAncestors) pairs.push({ from: sa, to: rel.to });
-    for (const da of dstAncestors) pairs.push({ from: sourceName, to: da });
-    for (const sa of srcAncestors) {
-      for (const da of dstAncestors) {
-        pairs.push({ from: sa, to: da });
-      }
-    }
-    for (const { from, to } of pairs) {
-      if (from === to) continue;
-      if (relationExists(from, to, rel.description)) continue;
-      const idx = indexByName(containers, from);
-      if (idx === -1) continue;
-      const impliedRel: Relation = {
-        to,
-        description: rel.description,
-        technology: rel.technology,
-        tags: [], // implied relations have empty tags per reference
-        sourceLocation: rel.sourceLocation,
-      };
-      containers[idx] = {
-        ...containers[idx],
-        relations: [...containers[idx].relations, impliedRel],
-      };
-    }
-  }
-};
-
 /** Workspaces have at most one model block, but the AST permits MANY
  * for forward-compatibility. */
 const pickModels = (workspace: WorkspaceNode): readonly ModelNode[] =>
@@ -503,7 +346,13 @@ const collectModelChild = (
   ctx: WalkContext,
 ): void => {
   if (child.kind === "relationship") {
-    handleRelationship(child, containers, identifiers, parserIssues);
+    handleRelationship(
+      child,
+      containers,
+      boundaries,
+      identifiers,
+      parserIssues,
+    );
     return;
   }
   if (child.kind === "reopen") {
@@ -595,6 +444,7 @@ const handleGroup = (
       handleRelationship(
         member,
         containers,
+        boundaries,
         identifiers,
         parserIssues,
         undefined,
@@ -702,6 +552,25 @@ const handleBoundary = (
     parent: { kind: element.kind, name },
     inheritedExternal: ctx.inheritedExternal || hasExternalTag(agg.tags),
   };
+  // Aggregate the parent element's own body statements onto the
+  // Boundary. The reference parser treats softwareSystem/container
+  // promoted to a boundary as the same element with the same
+  // description/tags/url/properties — body statements should not
+  // disappear just because the element gained nested children.
+  // Added before its children, whose bodies may hold its relationships.
+  const at = boundaries.length;
+  boundaries.push({
+    name,
+    label: displayName,
+    kind: element.kind === "softwareSystem" ? "System" : "Container",
+    description: agg.description,
+    tags: agg.tags,
+    elementNames: [],
+    boundaryNames: [],
+    link: agg.link,
+    properties: withGroup(agg.properties, ctx.currentGroupPath),
+    sourceLocation: element.range,
+  });
   const childContainerNames: string[] = [];
   const childBoundaryNames: string[] = [];
   for (const child of children) {
@@ -740,6 +609,7 @@ const handleBoundary = (
       handleRelationship(
         child,
         containers,
+        boundaries,
         identifiers,
         parserIssues,
         name,
@@ -747,23 +617,12 @@ const handleBoundary = (
       );
     }
   }
-  // Aggregate the parent element's own body statements onto the
-  // Boundary. The reference parser treats softwareSystem/container
-  // promoted to a boundary as the same element with the same
-  // description/tags/url/properties — body statements should not
-  // disappear just because the element gained nested children.
-  boundaries.push({
-    name,
-    label: displayName,
-    kind: element.kind === "softwareSystem" ? "System" : "Container",
-    description: agg.description,
-    tags: agg.tags,
-    elementNames: childContainerNames,
-    boundaryNames: childBoundaryNames,
-    link: agg.link,
-    properties: withGroup(agg.properties, ctx.currentGroupPath),
-    sourceLocation: element.range,
-  });
+  const built = boundaries[at];
+  boundaries[at] = {
+    ...built,
+    elementNames: [...built.elementNames, ...childContainerNames],
+    boundaryNames: [...built.boundaryNames, ...childBoundaryNames],
+  };
 };
 
 /**
@@ -869,6 +728,7 @@ const handleLeaf = (
   element: Exclude<ElementNode, { kind: "group" }>,
   children: readonly (ElementNode | RelationshipNode)[],
   containers: Element[],
+  boundaries: Boundary[],
   identifiers: IdentifierContext,
   name: string,
   parentIdentifierPath: string | undefined,
@@ -899,6 +759,7 @@ const handleLeaf = (
       handleRelationship(
         child,
         containers,
+        boundaries,
         identifiers,
         parserIssues,
         name,
@@ -999,6 +860,7 @@ const handleElement = (
       element,
       children,
       containers,
+      boundaries,
       identifiers,
       modelName,
       parentIdentifierPath,
@@ -1181,6 +1043,7 @@ const kindFromAstKind = (k: ElementNode["kind"]): ElementKind => {
 const handleRelationship = (
   rel: RelationshipNode,
   containers: Element[],
+  boundaries: Boundary[],
   identifiers: IdentifierContext,
   parserIssues: ModelIssue[],
   enclosingElementName?: string,
@@ -1228,7 +1091,9 @@ const handleRelationship = (
     return;
   }
 
-  const idx = indexByName(containers, sourceName);
+  const nodes: (Element | Boundary)[] =
+    indexByName(containers, sourceName) === -1 ? boundaries : containers;
+  const idx = indexByName(nodes, sourceName);
   if (idx === -1) {
     parserIssues.push({
       kind: "loader-warning",
@@ -1269,14 +1134,14 @@ const handleRelationship = (
     sourceLocation: rel.range,
   };
 
-  // Container.relations is readonly in the public Model type, but the
-  // collection arrays inside this builder are mutable. Replace the
-  // entry in the containers list with a fresh object whose relations
-  // include the new one. buildModel takes the final list once.
-  const sourceContainer = containers[idx];
-  containers[idx] = {
-    ...sourceContainer,
-    relations: [...sourceContainer.relations, relation],
+  // `relations` is readonly in the public Model type, but the arrays
+  // inside this builder are mutable. Replace the entry with a fresh
+  // object whose relations include the new one; buildModel takes the
+  // final lists once.
+  const source = nodes[idx];
+  nodes[idx] = {
+    ...source,
+    relations: [...(source.relations ?? []), relation],
   };
   if (rel.assignedIdentifier) {
     identifiers.relations.set(rel.assignedIdentifier.name.toLowerCase(), {
@@ -1341,14 +1206,6 @@ const sourceNotRepresentedMessage = (
   destinationName: string,
   identifiers: IdentifierContext,
 ): string => {
-  if ([...identifiers.map.values()].includes(sourceName)) {
-    return boundaryRelationMessage(
-      "source",
-      sourceName,
-      sourceName,
-      destinationName,
-    );
-  }
   const dropped = droppedReason(sourceName, identifiers);
   if (dropped !== undefined) {
     return `Relationship from "${sourceName}" to "${destinationName}" was ignored: "${sourceName}" was dropped because ${dropped}.`;
@@ -1503,7 +1360,15 @@ const applyBody = (
 
   for (const rel of body) {
     if (rel.kind === "relationship") {
-      handleRelationship(rel, containers, identifiers, issues, name, name);
+      handleRelationship(
+        rel,
+        containers,
+        boundaries,
+        identifiers,
+        issues,
+        name,
+        name,
+      );
     }
   }
   setGroup(name, ctx.currentGroupPath, state);
@@ -1520,11 +1385,11 @@ const PROMOTABLE: Partial<Record<ElementKind, Boundary["kind"]>> = {
 
 /**
  * A software system or container that gets its first child becomes a
- * boundary, as if it had been declared with children. Boundaries have
- * no relations, so those it already had are reported.
+ * boundary, as if it had been declared with children. The relations it
+ * already has stay on it.
  */
 const promoteToBoundary = (index: number, state: ModelState): void => {
-  const { containers, boundaries, identifiers, issues } = state;
+  const { containers, boundaries, identifiers } = state;
   const leaf = containers[index];
   const kind = PROMOTABLE[leaf.kind];
   if (kind === undefined || identifiers.custom.has(leaf.name)) return;
@@ -1546,24 +1411,11 @@ const promoteToBoundary = (index: number, state: ModelState): void => {
     tags: leaf.tags,
     elementNames: [],
     boundaryNames: [],
+    relations: leaf.relations,
     link: leaf.link,
     properties: leaf.properties,
     sourceLocation: leaf.sourceLocation,
   });
-  for (const relation of leaf.relations) {
-    issues.push({
-      kind: "loader-warning",
-      source: STRUCTURIZR_LOADER,
-      code: "relationship-source-not-represented",
-      message: boundaryRelationMessage(
-        "source",
-        leaf.name,
-        leaf.name,
-        relation.to,
-      ),
-      element: leaf.name,
-    });
-  }
 };
 
 /** True when the boundary, or one around it, is tagged external. */
@@ -1644,8 +1496,8 @@ const handleSelector = (
     });
   };
   const elements = selectables(containers, boundaries, identifiers.custom);
-  const relations = containers.flatMap((c) =>
-    c.relations.map((relation) => ({ from: c.name, relation })),
+  const relations = [...containers, ...boundaries].flatMap((c) =>
+    (c.relations ?? []).map((relation) => ({ from: c.name, relation })),
   );
   const resolve = (ref: string): string | undefined => {
     const name = resolveIdentifierRef({ name: ref }, identifiers, path);
@@ -1720,7 +1572,7 @@ const handleSelector = (
 const mergeIntoRelations = (
   selected: ReadonlySet<SelectableRelation>,
   body: readonly ElementBodyNode[],
-  { containers }: ModelState,
+  { containers, boundaries }: ModelState,
 ): void => {
   const delta = aggregateRelationshipBody(
     body.filter(
@@ -1734,11 +1586,13 @@ const mergeIntoRelations = (
   );
   const chosen = new Set([...selected].map((s) => s.relation));
   for (const from of new Set([...selected].map((s) => s.from))) {
-    const index = indexByName(containers, from);
-    const source = containers[index];
-    containers[index] = {
+    const nodes: (Element | Boundary)[] =
+      indexByName(containers, from) === -1 ? boundaries : containers;
+    const index = indexByName(nodes, from);
+    const source = nodes[index];
+    nodes[index] = {
       ...source,
-      relations: source.relations.map((r) =>
+      relations: (source.relations ?? []).map((r) =>
         chosen.has(r)
           ? {
               ...r,

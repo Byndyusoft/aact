@@ -36,6 +36,7 @@
     withoutTechnology,
     type EdgeData,
     type RelationRef,
+    allRelations,
   } from "./layout.ts";
   import type { IconName } from "./icons.ts";
   import type {
@@ -660,9 +661,11 @@
     readonly description?: string;
     readonly technology?: string;
   }
+  /** Relations written on the selection itself, whichever it is. */
+  const selectedNode = $derived<Element | Boundary | null>(selectedElement ?? selectedBoundary);
   const outgoing = $derived<readonly RelationRow[]>(
-    selectedElement
-      ? selectedElement.relations.map((r) => ({
+    selectedNode
+      ? (selectedNode.relations ?? []).map((r) => ({
           other: r.to,
           description: r.description,
           technology: r.technology,
@@ -670,12 +673,10 @@
       : [],
   );
   const incoming = $derived<readonly RelationRow[]>(
-    selectedElement && model
-      ? Object.values(model.elements).flatMap((el) =>
-          el.relations
-            .filter((r) => r.to === selectedElement.name)
-            .map((r) => ({ other: el.name, description: r.description, technology: r.technology })),
-        )
+    selectedNode && model
+      ? allRelations(model)
+          .filter((r) => r.relation.to === selectedNode.name)
+          .map(({ from, relation: r }) => ({ other: from, description: r.description, technology: r.technology }))
       : [],
   );
   /** Rule violations (errors) and loader issues (warnings) in one list. */
@@ -766,7 +767,7 @@
     const names = analysis?.cycles.smallest ?? [];
     return names.map((from, i) => {
       const to = names[(i + 1) % names.length]!;
-      const rel = model?.elements[from]?.relations.find((r) => r.to === to);
+      const rel = (model?.elements[from] ?? model?.boundaries[from])?.relations?.find((r) => r.to === to);
       return { from, to, rel };
     });
   });
@@ -890,8 +891,14 @@
 
   const sentence = (text: string): string =>
     text ? text[0]!.toUpperCase() + text.slice(1) : text;
-  const issueText = (issue: ModelIssue): string =>
-    issue.message ? sentence(issue.message) : issue.kind;
+  const issueText = (issue: ModelIssue): string => {
+    if (issue.message) return sentence(issue.message);
+    if (issue.relations) {
+      const list = issue.relations.map((r) => `${labelOf(r.from)} → ${labelOf(r.to)}`).join(", ");
+      return `No nested element is named in: ${list}`;
+    }
+    return issue.kind;
+  };
 
   const propertyEntries = (
     properties: Readonly<Record<string, string>> | undefined,
@@ -1338,6 +1345,14 @@
           {#if b.elementNames.length}
             <h3>Elements <span class="n">{b.elementNames.length}</span></h3>
             {@render relationList(b.elementNames.map((n) => ({ other: n })))}
+          {/if}
+          {#if outgoing.length}
+            <h3>Outgoing <span class="n">{outgoing.length}</span></h3>
+            {@render relationList(outgoing)}
+          {/if}
+          {#if incoming.length}
+            <h3>Incoming <span class="n">{incoming.length}</span></h3>
+            {@render relationList(incoming)}
           {/if}
           {#if issues.length}
             <h3>Issues <span class="n">{issues.length}</span></h3>

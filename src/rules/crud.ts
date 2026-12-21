@@ -8,14 +8,26 @@ import type {
   Relation,
   SourceLocation,
 } from "../model";
-import { allElements, getElement, isDatabaseElement, targetOf } from "../model";
+import {
+  allElements,
+  boundaryEnd,
+  getElement,
+  isDatabaseElement,
+  targetOf,
+} from "../model";
 import type { PlannedRelations } from "./lib/boundaryUtils";
 import {
   buildElementContextMap,
   createPlannedRelations,
   resolveRedirectTarget,
 } from "./lib/boundaryUtils";
-import { hasAnyTag, hasTag, isOwnSoftware } from "./lib/elementRoles";
+import type { Caller } from "./lib/elementRoles";
+import {
+  hasAnyTag,
+  hasTag,
+  isOwnSoftware,
+  ownCallers,
+} from "./lib/elementRoles";
 import { insertLinesAfter, replaceRelation } from "./lib/fixText";
 import {
   DEFAULT_RELAY_NAME_PATTERNS,
@@ -68,9 +80,12 @@ const isQueueElement = (element: Element | undefined): boolean =>
 const isOwnDatabase = (element: Element | undefined): element is Element =>
   isDatabaseElement(element) && isOwnSoftware(element);
 
+/** What role detection reads: elements and boundaries have both. */
+type Named = Pick<Element, "name" | "tags">;
+
 /** Relay identity, when the configured role tags include `relay`: the
  *  `relay` tag or a `*_relay` / `*Relay` name. */
-const isRelay = (element: Element, options: CrudOptions | undefined): boolean =>
+const isRelay = (element: Named, options: CrudOptions | undefined): boolean =>
   hasTag(options?.repoTags ?? DEFAULT_REPO_TAGS, RELAY_TAG) &&
   (hasTag(element.tags, RELAY_TAG) ||
     matchesAnyName(element.name, DEFAULT_RELAY_NAME_PATTERNS));
@@ -81,7 +96,7 @@ const isRelay = (element: Element, options: CrudOptions | undefined): boolean =>
  * pattern: read the outbox table, push to the broker).
  */
 const forbiddenRepoRelations = (
-  repo: Element,
+  repo: Caller,
   model: Model,
   options: CrudOptions | undefined,
 ): readonly Relation[] => {
@@ -89,20 +104,29 @@ const forbiddenRepoRelations = (
   return repo.relations.filter((r) => {
     const target = targetOf(model, r);
     if (isDatabaseElement(target)) return false;
+    const boundary = boundaryEnd(model, r.to);
+    if (boundary && looksLikeStore(boundary)) return false;
     return !(relay && isQueueElement(target));
   });
 };
 
+/** A store drawn with its schemas or tables inside is a boundary, and a
+ * boundary has no `ContainerDb` kind — recognise it the way it is named. */
+const looksLikeStore = (boundary: Boundary): boolean =>
+  [boundary.name, boundary.label, ...boundary.tags].some((text) =>
+    /database|storage|cache|queue|(?:^|[^a-z])db|(?:db$)/i.test(text),
+  );
+
 /** Explicit repo/relay tag (case-insensitive). */
 const hasRepoTag = (
-  element: Element,
+  element: Named,
   options: CrudOptions | undefined,
 ): boolean => hasAnyTag(element.tags, options?.repoTags ?? DEFAULT_REPO_TAGS);
 
 /** Repo identity: explicit tag OR name-convention match. Used by both
  *  check (to decide whether direct-db access from `c` is allowed) and
  *  fix (to spot an existing repo by name when offering to rewire). */
-const isRepo = (element: Element, options: CrudOptions | undefined): boolean =>
+const isRepo = (element: Named, options: CrudOptions | undefined): boolean =>
   hasRepoTag(element, options) ||
   isRelay(element, options) ||
   matchesAnyName(
@@ -120,7 +144,8 @@ const declarationsOf = (
   label: string,
 ): RelatedLocation[] =>
   names.flatMap((name) => {
-    const location = getElement(model, name)?.sourceLocation;
+    const location = (getElement(model, name) ?? model.boundaries[name])
+      ?.sourceLocation;
     return location
       ? [{ sourceLocation: location, message: `${label}: ${name}` }]
       : [];
@@ -268,7 +293,8 @@ const dbsGettingNewRepo = (
       if (!db.sourceLocation || !rel.sourceLocation) continue;
       if (isCrossBoundary(probe, accessor, db)) continue;
       if (findExistingRepo(probe, accessor, db)) continue;
-      if (deriveRepoName(db.name, run.convention) in run.model.elements)
+      const repoName = deriveRepoName(db.name, run.convention);
+      if (repoName in run.model.elements || repoName in run.model.boundaries)
         continue;
       out.add(db.name);
     }
@@ -360,6 +386,21 @@ const fixNonRepoAccessesDb = (
       return [...tagEdits, reroute(located, redirectTarget.name)];
     }
 
+    // A repo drawn with its components is a boundary: adding a second repo
+    // next to it would be wrong, and there is no single element to call.
+    const repoContainer = ownCallers(model, ["Container"]).find(
+      (c) =>
+        c.targetKind === "boundary" &&
+        isRepo(c, options) &&
+        c.relations.some((r) => r.to === db.name),
+    );
+    if (repoContainer) {
+      consola.warn(
+        `fix crud: "${repoContainer.name}" already fronts "${db.name}" and has components inside — point "${accessor.name}" at it manually`,
+      );
+      return [];
+    }
+
     if (isCrossBoundary(run, accessor, db)) {
       // No repo yet, but this run adds one inside the DB's context: the
       // cross-context accessor then calls that context's API.
@@ -393,7 +434,7 @@ const fixNonRepoAccessesDb = (
     }
 
     const repoName = deriveRepoName(db.name, run.convention);
-    if (repoName in model.elements) {
+    if (repoName in model.elements || repoName in model.boundaries) {
       consola.warn(
         `fix crud: cannot create repo for "${db.name}" — "${repoName}" already exists`,
       );
@@ -480,14 +521,16 @@ Rel(orders_repo, orders_db, "SQL")`,
   check(model, options) {
     const violations: Violation[] = [];
 
-    for (const element of allElements(model)) {
-      if (!isOwnSoftware(element)) continue;
+    for (const element of ownCallers(model, ["Container"])) {
       const dbRelations = element.relations.filter((r) =>
         isOwnDatabase(targetOf(model, r)),
       );
       const isRepoContainer = isRepo(element, options);
+      // A container whose relation doesn't say which component makes the
+      // call may well go through the repository it contains.
+      const hasRepoInside = element.inside.some((e) => isRepo(e, options));
 
-      if (!isRepoContainer && dbRelations.length > 0) {
+      if (!isRepoContainer && !hasRepoInside && dbRelations.length > 0) {
         // Anchor on the first direct-db edge — lint-style click jumps
         // to the `Rel(...)` that broke the rule. Related anchors list
         // every DB this element directly touches.
@@ -496,7 +539,7 @@ Rel(orders_repo, orders_db, "SQL")`,
         const related = declarationsOf(model, dbNames, "database");
         violations.push({
           target: element.name,
-          targetKind: "element" as const,
+          targetKind: element.targetKind,
           message: `directly accesses database ${dbNames.join(", ")} — add a repo or relay`,
           ...(firstEdge.sourceLocation
             ? { sourceLocation: firstEdge.sourceLocation }
@@ -515,7 +558,7 @@ Rel(orders_repo, orders_db, "SQL")`,
         const related = declarationsOf(model, nonDbNames, "non-db dependency");
         violations.push({
           target: element.name,
-          targetKind: "element" as const,
+          targetKind: element.targetKind,
           message: `repo has non-database dependencies: ${nonDbTargets} — repos should only access databases`,
           ...(firstEdge.sourceLocation
             ? { sourceLocation: firstEdge.sourceLocation }

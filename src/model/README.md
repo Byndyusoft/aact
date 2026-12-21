@@ -37,6 +37,13 @@ Element↔Relation cycle, makes the Model serialisable (`JSON.stringify`
 works natively), and keeps test fixtures readable
 (`relations: [{ to: "db" }]` instead of object literals).
 
+A system with containers (or a container with components) is a
+`Boundary`, and the source may still have relations written on it:
+`customer -> shop`. They are kept in `Boundary.relations`, and
+`Relation.to` may name a boundary. `allRelations(model)` walks both, and
+`nestingOf(model).isDetailed(from, relation)` tells whether a relation
+between nested elements already says the same, so it is counted once.
+
 ## Core types
 
 ```mermaid
@@ -65,6 +72,7 @@ classDiagram
     +BoundaryKind kind
     +string[] elementNames
     +string[] boundaryNames
+    +Relation[]? relations
     +Record~string~? properties
     +SourceLocation? sourceLocation
   }
@@ -165,7 +173,7 @@ emits `ModelIssue[]`. The full list of issue kinds:
 
 | Kind                               | What it means                                                                                                                                                  |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dangling-relation`                | `Relation.to` doesn't exist in `model.elements`. Usually a typo in source.                                                                                     |
+| `dangling-relation`                | `Relation.to` is neither in `model.elements` nor in `model.boundaries`. Usually a typo in source.                                                              |
 | `element-in-boundary-not-in-model` | Boundary lists an `elementNames` entry that's not in `model.elements`. Loader bug or hand-built test fixture.                                                  |
 | `boundary-not-in-model`            | A child boundary referenced by `boundaryNames` is missing from `model.boundaries`.                                                                             |
 | `boundary-cycle`                   | DFS found a cycle in the boundary tree. The full path is in the issue payload.                                                                                 |
@@ -173,11 +181,14 @@ emits `ModelIssue[]`. The full list of issue kinds:
 | `duplicate-boundary-name`          | Same as above for boundaries.                                                                                                                                  |
 | `duplicate-identifier`             | Two distinct elements registered under the same DSL identifier (`api = container "X"` then `api = container "Y"`). Reference Structurizr throws; we report.    |
 | `self-relation`                    | `Relation.to === source.name`. Surfaced separately so the cycle finder in `aact analyze` can exclude self-loops from distributed-monolith detection.           |
+| `relation-to-own-part`             | A relation between a system or container and something nested in it. Dropped: a whole does not depend on its own part, and Structurizr rejects it.             |
+| `relations-not-detailed`           | Relations that end at one of our own systems or containers with nested elements without saying which of those takes part. Kept and checked; a hint.            |
 | `unknown-kind`                     | Element carries a `kind` outside the declared `ElementKind` union. Format bug; should never reach `validateModel` in practice.                                 |
 | `loader-warning`                   | Generic format-specific warning that doesn't fit the fixed kinds (`source: "compose"`, `code: "version-obsolete"`, `message: "..."`).                          |
 
 The CLI maps these to severity: dangling / duplicate / cycle → fail;
-unknown-kind / self-relation / loader-warning → warn. Issues are
+unknown-kind / self-relation / loader-warning and the two nesting
+kinds → warn. Issues are
 visible in `aact check --json` / `--sarif` envelopes and in the
 view's loader-issues sidebar.
 

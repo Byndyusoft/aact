@@ -101,7 +101,11 @@ export interface SourceLocation {
  * сериализуемой и упрощает test fixtures (`to: "elementB"` вместо ref'а).
  */
 export interface Relation {
-  /** Имя целевого element. Lookup через `model.elements[rel.to]` или helper `targetOf(model, rel)`. */
+  /**
+   * Name of the target: an element (`model.elements[rel.to]`, helper
+   * `targetOf(model, rel)`) or, when the target has nested elements, a
+   * boundary (`model.boundaries[rel.to]`).
+   */
   readonly to: string;
   /** Описание/label. PlantUML `Rel(from, to, label, ...)`, Structurizr `rel.description`. */
   readonly description?: string;
@@ -174,6 +178,12 @@ export interface Boundary {
   readonly elementNames: readonly string[];
   /** Имена вложенных boundaries. Lookup через `model.boundaries[name]`. */
   readonly boundaryNames: readonly string[];
+  /**
+   * Relations written on the system or container itself although it has
+   * nested elements (`shop -> stripe` where `shop` has containers).
+   * Absent when there are none.
+   */
+  readonly relations?: readonly Relation[];
   readonly link?: string;
   /** Structurizr softwareSystem properties (archetypes etc.). */
   readonly properties?: Readonly<Record<string, string>>;

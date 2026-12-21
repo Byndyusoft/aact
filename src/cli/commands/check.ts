@@ -491,9 +491,8 @@ const withoutGeneratedLocations = (model: Model): Model => {
   const elements = Object.values(model.elements);
   const boundaries = Object.values(model.boundaries);
   if (
-    !boundaries.some((b) => isGenerated(b)) &&
-    !elements.some(
-      (e) => isGenerated(e) || e.relations.some((r) => isGenerated(r)),
+    ![...elements, ...boundaries].some(
+      (e) => isGenerated(e) || e.relations?.some((r) => isGenerated(r)),
     )
   ) {
     return model;
@@ -510,7 +509,15 @@ const withoutGeneratedLocations = (model: Model): Model => {
       ]),
     ),
     boundaries: Object.fromEntries(
-      boundaries.map((b) => [b.name, withoutLocation(b)]),
+      boundaries.map((b) => [
+        b.name,
+        {
+          ...withoutLocation(b),
+          ...(b.relations
+            ? { relations: b.relations.map((r) => withoutLocation(r)) }
+            : {}),
+        },
+      ]),
     ),
   };
 };
@@ -1086,6 +1093,7 @@ const modelFiles = (model: Model): Set<string> => {
   }
   for (const boundary of Object.values(model.boundaries)) {
     add(boundary.sourceLocation);
+    for (const rel of boundary.relations ?? []) add(rel.sourceLocation);
   }
   return files;
 };

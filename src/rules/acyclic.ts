@@ -1,6 +1,6 @@
 import type { Model, Relation } from "../model";
-import { allElements, getElement } from "../model";
-import { cyclicComponents } from "./lib/cycles";
+import { allElements, boundaryEnd, getElement, nestingOf } from "../model";
+import { cyclicComponents, isDetailedCycle } from "./lib/cycles";
 import { isAsyncRelation, isOwnSoftware } from "./lib/elementRoles";
 import type { RelatedLocation, RuleDefinition, Violation } from "./types";
 
@@ -39,22 +39,34 @@ const MAX_MEMBERS_SHOWN = 10;
 /** Cycle edges reported as related locations. */
 const MAX_RELATED = 25;
 
-/** Dependency edges between our own software. */
+/**
+ * Dependency edges between our own software. A system or container with
+ * nested elements is a node too, for the relations written on it.
+ */
 const buildGraph = (
   model: Model,
   includeAsync: boolean,
 ): Map<string, readonly Relation[]> => {
   const graph = new Map<string, readonly Relation[]>();
+  const nesting = nestingOf(model);
+  const isOwn = (name: string): boolean => {
+    const boundary = boundaryEnd(model, name);
+    return boundary
+      ? !nesting.isExternal(boundary)
+      : isOwnSoftware(getElement(model, name));
+  };
+  const dependencies = (relations: readonly Relation[]): Relation[] =>
+    relations.filter(
+      (rel) => (includeAsync || !isAsyncRelation(rel)) && isOwn(rel.to),
+    );
   for (const element of allElements(model)) {
     if (!isOwnSoftware(element)) continue;
-    graph.set(
-      element.name,
-      element.relations.filter(
-        (rel) =>
-          (includeAsync || !isAsyncRelation(rel)) &&
-          isOwnSoftware(getElement(model, rel.to)),
-      ),
-    );
+    graph.set(element.name, dependencies(element.relations));
+  }
+  for (const { name } of Object.values(model.boundaries)) {
+    const boundary = boundaryEnd(model, name);
+    if (!boundary || !isOwn(name)) continue;
+    graph.set(name, dependencies(boundary.relations ?? []));
   }
   return graph;
 };
@@ -143,6 +155,7 @@ Rel(a, events, "subscribes", $tags="async")`,
     const graph = buildGraph(model, options?.includeAsync ?? false);
 
     for (const members of cyclicComponents(graph)) {
+      if (isDetailedCycle(model, graph, members)) continue;
       const start = members[0];
       const cycle = shortestCycle(graph, start, new Set(members));
       const names = [start, ...cycle.map((r) => r.to)];
@@ -163,7 +176,9 @@ Rel(a, events, "subscribes", $tags="async")`,
       const others = members.length > cycle.length;
       violations.push({
         target: start,
-        targetKind: "element" as const,
+        targetKind: boundaryEnd(model, start)
+          ? ("boundary" as const)
+          : ("element" as const),
         message:
           `participates in a dependency cycle: ${formatPath(names)}` +
           (others

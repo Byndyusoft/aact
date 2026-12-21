@@ -16,8 +16,14 @@
  *   - `!include` reconstruction
  */
 
-import type { Boundary, Element, Model, Relation } from "../../model";
-import { getElement } from "../../model";
+import type {
+  Boundary,
+  Element,
+  Model,
+  Relation,
+  SourcedRelation,
+} from "../../model";
+import { allRelations, boundaryEnd, getElement, nestingOf } from "../../model";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { STRUCTURIZR_LOCATION_EXTERNAL } from "./types";
 
@@ -817,17 +823,32 @@ export const generate = (
   // second one with the same description between the same pair.
   const dropped: string[] = [];
   const seen = new Set<string>();
-  const relationLines = Object.values(model.elements).flatMap((element) =>
-    element.relations.flatMap((r) => {
-      const key = JSON.stringify([element.name, r.to, r.description ?? ""]);
-      if (!model.elements[r.to] || seen.has(key)) {
-        dropped.push(`${element.name} -> ${r.to}`);
-        return [];
-      }
-      seen.add(key);
-      return emitRelation(element.name, r, 2, ids);
-    }),
-  );
+  const names = new Set(placement.names);
+  const declared = (name: string): boolean => names.has(name);
+  // Those of systems and containers with nested elements go first, the
+  // outermost ones leading: every relation makes Structurizr add implied
+  // ones between the parents, and one written after that is rejected as
+  // a duplicate.
+  const { ancestorsOf } = nestingOf(model);
+  const isUpper = (r: SourcedRelation): boolean =>
+    Boolean(
+      boundaryEnd(model, r.from.name) ?? boundaryEnd(model, r.relation.to),
+    );
+  const depth = (r: SourcedRelation): number =>
+    ancestorsOf(r.from.name).length + ancestorsOf(r.relation.to).length;
+  const all = allRelations(model);
+  const relationLines = [
+    ...all.filter((r) => isUpper(r)).toSorted((x, y) => depth(x) - depth(y)),
+    ...all.filter((r) => !isUpper(r)),
+  ].flatMap(({ from, relation: r }) => {
+    const key = JSON.stringify([from.name, r.to, r.description ?? ""]);
+    if (!declared(from.name) || !declared(r.to) || seen.has(key)) {
+      dropped.push(`${from.name} -> ${r.to}`);
+      return [];
+    }
+    seen.add(key);
+    return emitRelation(from.name, r, 2, ids);
+  });
 
   const content = [
     `${wsHeader} {`,

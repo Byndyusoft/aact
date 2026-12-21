@@ -8,7 +8,12 @@ import {
   createPlannedRelations,
   resolveRedirectTarget,
 } from "./lib/boundaryUtils";
-import { hasAnyTag, hasTag, isOwnSoftware } from "./lib/elementRoles";
+import {
+  hasAnyTag,
+  hasTag,
+  isOwnSoftware,
+  ownCallers,
+} from "./lib/elementRoles";
 import { replaceRelation } from "./lib/fixText";
 import {
   DEFAULT_RELAY_NAME_PATTERNS,
@@ -55,7 +60,7 @@ const hasOwnerTag = (
  * shared.
  */
 const isRelay = (
-  element: Element,
+  element: Pick<Element, "name" | "tags">,
   options: DbPerServiceOptions | undefined,
 ): boolean =>
   hasTag(options?.ownerTags ?? DEFAULT_OWNER_TAGS, "relay") &&
@@ -215,10 +220,10 @@ Rel(orders_repo, orders_db, "SQL")`,
     }
     const dbAccessMap = new Map<string, AccessorEdge[]>();
 
-    for (const element of allElements(model)) {
-      // Only our own services own databases; relays ride along with the
-      // owner (transactional outbox) and don't make a DB shared.
-      if (!isOwnSoftware(element) || isRelay(element, options)) continue;
+    // Only our own services own databases; relays ride along with the
+    // owner (transactional outbox) and don't make a DB shared.
+    for (const element of ownCallers(model, ["Container"])) {
+      if (isRelay(element, options)) continue;
       for (const rel of element.relations) {
         if (isOwnDatabase(targetOf(model, rel))) {
           const existing = dbAccessMap.get(rel.to);
@@ -270,12 +275,24 @@ Rel(orders_repo, orders_db, "SQL")`,
     const removed = ctx.plannedRemovals ?? createPlannedRelations();
     const results: FixResult[] = [];
     const accessorsByDb = indexAccessors(model, options);
+    const containerAccessors = ownCallers(model, ["Container"]).filter(
+      (c) => c.targetKind === "boundary" && !isRelay(c, options),
+    );
 
     for (const violation of violations) {
       const db = getElement(model, violation.target);
       if (!isOwnDatabase(db)) continue;
 
       const accessors = accessorsByDb.get(db.name) ?? [];
+      const container = containerAccessors.find((c) =>
+        c.relations.some((r) => r.to === db.name),
+      );
+      if (container) {
+        consola.warn(
+          `fix dbPerService: "${container.name}" reaches ${db.name} without naming the component that does — name it, or fix manually`,
+        );
+        continue;
+      }
       // Stryker disable next-line all
       if (accessors.length <= 1) continue;
 

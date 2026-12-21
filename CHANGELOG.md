@@ -72,6 +72,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The main container of a Kubernetes pod** is the one marked with
   `kubectl.kubernetes.io/default-container` or named like the workload,
   not simply the first, which may be a sidecar.
+- **Relations written on a system or container that has nested elements
+  are kept and checked.** `customer -> shop`, where `shop` has
+  containers, used to be dropped with a warning, so adding the first
+  component to a container could turn a failing `check` green. They are
+  in the new optional `Boundary.relations`, and `Relation.to` may name a
+  boundary. `crud`, `dbPerService`, `acl`, `apiGateway`, `acyclic` and
+  `cohesion` read them, and may report more on Structurizr models;
+  `analyze`, `diff`, `generate` and `aact view` show them. A dependency
+  written on both levels counts once, on the lower one. `--fix` only
+  reports what it finds there. The codes
+  `relationship-source-not-represented` and
+  `relationship-destination-not-represented` no longer mean this case;
+  instead, one `relations-not-detailed` hint per system or container
+  lists the relations that do not say which nested element takes part.
+  It never asks about the inside of somebody else's system.
+- **A relation between a parent and its own nested element is dropped**
+  with `relation-to-own-part`, as Structurizr rejects it.
 - **An empty `aact.technology` label in Compose** means "no technology",
   as it already did in Kubernetes. It used to fall back to the image.
 - **`analyze` reads relations once** instead of once per boundary: 75 ms
@@ -106,6 +123,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unquoted workspace name, `!docs .`, a string left unclosed at the end
   of a line, and an archetype used without an identifier
   (`datastore "Orders"`).
+- PlantUML: a relation that starts at a boundary was reported as
+  starting at an undeclared element.
 - PlantUML: an empty macro argument (`Container(api, "API", )`) and text
   after `@enduml` were syntax errors.
 - Compose: files such as `compose.prod.yaml` or

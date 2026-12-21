@@ -55,12 +55,16 @@ Model, что видят правила**, — так что reasoning аген�
 "data": {
   "model": {
     "elements": { /* по имени: { name, kind, external, technology, tags, relations[…] } */ },
-    "boundaries": { /* по имени: { kind, elementNames[], boundaryNames[] } */ },
+    "boundaries": { /* по имени: { kind, elementNames[], boundaryNames[], relations?[] } */ },
     "rootBoundaryNames": ["shop"]
   },
   "issues": [ /* типизированные проблемы загрузчика: dangling-relation, … */ ]
 }
 ```
+
+`relations` есть у boundary, когда связь написана на самой системе или контейнере
+со вложенными элементами (`shop → crm`). `to` любой связи может указывать и на
+элемент, и на boundary.
 
 Источник — **позиционно**: `aact model architecture.dsl` или `aact model ./k8s/`
 (директория автодетектится как kubernetes), конфиг не нужен.

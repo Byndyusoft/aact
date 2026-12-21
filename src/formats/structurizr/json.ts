@@ -13,7 +13,6 @@ import {
   inferKindFromTechnology,
 } from "../_shared/kindHeuristics";
 import { parseCsvTags } from "../_shared/tags";
-import { boundaryRelationMessage } from "./boundaryRelation";
 import type {
   StructurizrComponent,
   StructurizrContainer,
@@ -193,8 +192,11 @@ interface LoadState {
   readonly issues: ModelIssue[];
   /** Every loaded id → its Model name (element or boundary). */
   readonly idToName: Map<string, string>;
-  /** Ids that load as elements → index into `elements`. */
-  readonly idToElement: Map<string, number>;
+  /** Where the element or boundary behind an id is kept. */
+  readonly idToNode: Map<
+    string,
+    { readonly nodes: (Element | Boundary)[]; readonly index: number }
+  >;
   readonly pending: PendingRelations[];
 }
 
@@ -237,7 +239,10 @@ const addElement = (
   element: Element,
   relationships: readonly StructurizrRelationship[] | undefined,
 ): string => {
-  state.idToElement.set(id, state.elements.length);
+  state.idToNode.set(id, {
+    nodes: state.elements,
+    index: state.elements.length,
+  });
   state.idToName.set(id, element.name);
   state.elements.push(element);
   if (relationships) state.pending.push({ sourceId: id, relationships });
@@ -251,6 +256,10 @@ const addBoundary = (
   relationships: readonly StructurizrRelationship[] | undefined,
 ): void => {
   state.idToName.set(id, boundary.name);
+  state.idToNode.set(id, {
+    nodes: state.boundaries,
+    index: state.boundaries.length,
+  });
   state.boundaries.push(boundary);
   if (relationships) state.pending.push({ sourceId: id, relationships });
 };
@@ -418,25 +427,9 @@ const applyRelationships = (
     // own roll-ups of the authored ones — skip them, as the DSL does.
     const authored = relationships.filter((r) => !r.linkedRelationshipId);
     const sourceName = state.idToName.get(sourceId) ?? sourceId;
-    const index = state.idToElement.get(sourceId);
     const added: Relation[] = [];
     for (const rel of authored) {
       const destinationId = String(rel.destinationId);
-      const destinationName = state.idToName.get(destinationId);
-      if (index === undefined) {
-        warn(
-          state,
-          "relationship-source-not-represented",
-          boundaryRelationMessage(
-            "source",
-            sourceName,
-            sourceName,
-            destinationName ?? destinationId,
-          ),
-          sourceName,
-        );
-        continue;
-      }
       if (deploymentIds.has(destinationId)) {
         warn(
           state,
@@ -446,32 +439,17 @@ const applyRelationships = (
         );
         continue;
       }
-      if (
-        destinationName !== undefined &&
-        !state.idToElement.has(destinationId)
-      ) {
-        warn(
-          state,
-          "relationship-destination-not-represented",
-          boundaryRelationMessage(
-            "destination",
-            destinationName,
-            sourceName,
-            destinationName,
-          ),
-          sourceName,
-        );
-        continue;
-      }
-      added.push(buildRelation(rel, destinationName ?? destinationId));
+      added.push(
+        buildRelation(rel, state.idToName.get(destinationId) ?? destinationId),
+      );
     }
-    if (index !== undefined && added.length > 0) {
-      const source = state.elements[index];
-      state.elements[index] = {
-        ...source,
-        relations: [...source.relations, ...added],
-      };
-    }
+    if (added.length === 0) continue;
+    const { nodes, index } = state.idToNode.get(sourceId)!;
+    const source = nodes[index];
+    nodes[index] = {
+      ...source,
+      relations: [...(source.relations ?? []), ...added],
+    };
   }
 };
 
@@ -588,7 +566,7 @@ export const workspaceToModel = (workspace: unknown): ModelBuildResult => {
     rootBoundaryNames: [],
     issues: [],
     idToName: new Map(),
-    idToElement: new Map(),
+    idToNode: new Map(),
     pending: [],
   };
   const model = workspace.model;

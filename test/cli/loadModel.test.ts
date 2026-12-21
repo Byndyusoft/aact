@@ -212,6 +212,10 @@ describe("loadModel", () => {
   // compile time.
   it.each<{ readonly issue: ModelIssue; readonly kind: string }>([
     {
+      issue: { kind: "relation-to-own-part", from: "shop", to: "api" },
+      kind: "model.relationToOwnPart",
+    },
+    {
       issue: { kind: "dangling-relation", from: "a", to: "ghost" },
       kind: "model.danglingRelation",
     },
@@ -266,6 +270,24 @@ describe("loadModel", () => {
     expect(diag.severity).toBe("warning");
     expect(diag.message.length).toBeGreaterThan(0);
     expect(diag.context).toBeDefined();
+  });
+
+  it("lists at most five relations that are not detailed", () => {
+    const issue = (count: number): ModelIssue => ({
+      kind: "relations-not-detailed",
+      boundary: "shop",
+      relations: Array.from({ length: count }, (_, i) => ({
+        from: `u${i}`,
+        to: "shop",
+      })),
+    });
+    const short = issueToDiagnostic(issue(1));
+    expect(short.kind).toBe("model.relationsNotDetailed");
+    expect(short.context).toEqual({ boundary: "shop" });
+    expect(short.message).toContain("takes part: u0 → shop. They");
+    const long = issueToDiagnostic(issue(7));
+    expect(long.message).toContain("u4 → shop, … (2 more).");
+    expect(long.message).not.toContain("u5");
   });
 
   // loader-warning has format-specific shape (source/code/message + optional

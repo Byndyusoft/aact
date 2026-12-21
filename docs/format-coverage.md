@@ -36,14 +36,15 @@
 
 ## Граница
 
-| Поле            | PlantUML | Structurizr                                    | Kubernetes                       |
-| --------------- | -------- | ---------------------------------------------- | -------------------------------- |
-| `name`, `label` | ✓        | ✓                                              | ✓ namespace / `aact.*` аннотации |
-| `kind`          | ✓        | `softwareSystem` или `container` с содержимым  | ✓ `aact.kind`                    |
-| `description`   | ✓        | ✓                                              | ✓                                |
-| `tags`, `link`  | ✓        | ✓                                              | ✓                                |
-| `properties`    | ✓        | ✓                                              | —                                |
-| вложенность     | ✓        | контейнеры внутри системы, остальное — `group` | namespace не вкладываются        |
+| Поле            | PlantUML | Structurizr                                    | Kubernetes                        |
+| --------------- | -------- | ---------------------------------------------- | --------------------------------- |
+| `name`, `label` | ✓        | ✓                                              | ✓ namespace / `aact.*` аннотации  |
+| `kind`          | ✓        | `softwareSystem` или `container` с содержимым  | ✓ `aact.kind`                     |
+| `description`   | ✓        | ✓                                              | ✓                                 |
+| `tags`, `link`  | ✓        | ✓                                              | ✓                                 |
+| `properties`    | ✓        | ✓                                              | —                                 |
+| вложенность     | ✓        | контейнеры внутри системы, остальное — `group` | namespace не вкладываются         |
+| `relations`     | ✓        | ✓                                              | пишутся, если контейнер развёрнут |
 
 В Compose границ нет.
 

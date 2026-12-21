@@ -72,6 +72,7 @@ export {
 export {
   allBoundaries,
   allElements,
+  allRelations,
   type Boundary,
   type BoundaryKind,
   buildModel,
@@ -87,7 +88,10 @@ export {
   type ModelBuildInput,
   type ModelBuildResult,
   type ModelIssue,
+  type Nesting,
+  nestingOf,
   type Relation,
+  type SourcedRelation,
   type SourceLocation,
   type SourcePosition,
   targetOf,

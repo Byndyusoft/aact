@@ -585,6 +585,12 @@ const attachPropertiesToModel = (
 ): ReturnType<typeof buildModel>["model"] => {
   if (!attached || attached.size === 0) return model;
 
+  const withProps = (relations: readonly Relation[]): readonly Relation[] =>
+    relations.map((r) => {
+      const props = lookupProperties(r.sourceLocation, attached);
+      return props ? { ...r, properties: { ...r.properties, ...props } } : r;
+    });
+
   let changed = false;
   const elements: Record<string, (typeof model.elements)[string]> = {};
   for (const [name, el] of Object.entries(model.elements)) {
@@ -594,12 +600,7 @@ const attachPropertiesToModel = (
       next = { ...next, properties: { ...next.properties, ...elProps } };
       changed = true;
     }
-    const newRels = el.relations.map((r) => {
-      const relProps = lookupProperties(r.sourceLocation, attached);
-      return relProps
-        ? { ...r, properties: { ...r.properties, ...relProps } }
-        : r;
-    });
+    const newRels = withProps(el.relations);
     if (newRels.some((r, i) => r !== el.relations[i])) {
       next = { ...next, relations: newRels };
       changed = true;
@@ -609,13 +610,18 @@ const attachPropertiesToModel = (
 
   const boundaries: Record<string, (typeof model.boundaries)[string]> = {};
   for (const [name, b] of Object.entries(model.boundaries)) {
+    let next = b;
     const bProps = lookupProperties(b.sourceLocation, attached);
     if (bProps) {
-      boundaries[name] = { ...b, properties: { ...b.properties, ...bProps } };
+      next = { ...next, properties: { ...next.properties, ...bProps } };
       changed = true;
-    } else {
-      boundaries[name] = b;
     }
+    const newRels = b.relations && withProps(b.relations);
+    if (newRels?.some((r, i) => r !== b.relations?.[i])) {
+      next = { ...next, relations: newRels };
+      changed = true;
+    }
+    boundaries[name] = next;
   }
 
   return changed ? { ...model, elements, boundaries } : model;
@@ -644,12 +650,23 @@ export const toModel = (
     walkStatements(diagram.statements, acc);
   }
 
-  // Apply pending relations to their source containers. A relation
-  // whose source isn't a known container is left dangling —
-  // `validateModel` (called from `buildModel`) surfaces it as a
-  // dangling-relation issue with full source context.
+  // Apply pending relations to their sources: an element or, failing
+  // that, a boundary. An unknown target is reported as a
+  // `dangling-relation` by `validateModel` (called from `buildModel`).
+  const boundaryIndex = new Map(
+    acc.boundaries.map((b, i) => [b.name, i] as const).toReversed(),
+  );
   for (const emit of acc.pendingRelations) {
     const source = acc.elements.get(emit.from);
+    const boundary = boundaryIndex.get(emit.from);
+    if (!source && boundary !== undefined) {
+      const b = acc.boundaries[boundary];
+      acc.boundaries[boundary] = {
+        ...b,
+        relations: [...(b.relations ?? []), emit.relation],
+      };
+      continue;
+    }
     if (!source) {
       acc.issues.push({
         kind: "loader-warning",

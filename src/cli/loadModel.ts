@@ -18,6 +18,8 @@ export const issueKindMap: Record<ModelIssue["kind"], DiagnosticKind> = {
   "duplicate-boundary-name": "model.duplicateBoundaryName",
   "duplicate-identifier": "model.duplicateIdentifier",
   "self-relation": "model.selfRelation",
+  "relation-to-own-part": "model.relationToOwnPart",
+  "relations-not-detailed": "model.relationsNotDetailed",
   "unknown-kind": "model.unknownKind",
   "loader-warning": "model.loaderWarning",
 };
@@ -46,6 +48,12 @@ const issueContext = (issue: ModelIssue): Record<string, string> => {
     case "self-relation": {
       return { element: issue.element };
     }
+    case "relation-to-own-part": {
+      return { from: issue.from, to: issue.to };
+    }
+    case "relations-not-detailed": {
+      return { boundary: issue.boundary };
+    }
     case "unknown-kind": {
       return { element: issue.element, raw: issue.raw };
     }
@@ -58,6 +66,28 @@ const issueContext = (issue: ModelIssue): Record<string, string> => {
       return ctx;
     }
   }
+};
+
+/** Relations listed by name before "…". */
+const MAX_RELATIONS_SHOWN = 5;
+
+/** What the two nesting issues say, in text and in SARIF alike. */
+export const nestingIssueMessage = (
+  issue: Extract<
+    ModelIssue,
+    { kind: "relation-to-own-part" | "relations-not-detailed" }
+  >,
+): string => {
+  if (issue.kind === "relation-to-own-part") {
+    return `Relation "${issue.from} → ${issue.to}" was dropped: one contains the other, and a whole does not depend on its own part`;
+  }
+  const { boundary, relations } = issue;
+  const shown = relations
+    .slice(0, MAX_RELATIONS_SHOWN)
+    .map((r) => `${r.from} → ${r.to}`);
+  const more = relations.length - shown.length;
+  const list = shown.join(", ") + (more > 0 ? `, … (${more} more)` : "");
+  return `"${boundary}" has nested elements, but these relations do not say which one takes part: ${list}. They are checked as written; name the nested element to see them on the diagrams of "${boundary}"`;
 };
 
 const issueMessage = (issue: ModelIssue): string => {
@@ -85,6 +115,10 @@ const issueMessage = (issue: ModelIssue): string => {
     }
     case "self-relation": {
       return `Element "${issue.element}" has a relation to itself`;
+    }
+    case "relation-to-own-part":
+    case "relations-not-detailed": {
+      return nestingIssueMessage(issue);
     }
     case "unknown-kind": {
       return `Element "${issue.element}" has unknown kind "${issue.raw}"`;

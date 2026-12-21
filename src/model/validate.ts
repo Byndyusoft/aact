@@ -1,4 +1,5 @@
-import type { Element, ElementKind, Model } from "./types";
+import { allRelations, boundaryEnd, nestingOf } from "./nesting";
+import type { Boundary, Element, ElementKind, Model, Relation } from "./types";
 
 /**
  * Issue найденный validateModel — проблема в loader output'е, которую
@@ -25,6 +26,17 @@ export type ModelIssue =
    * runs all rules but the user sees the collision. */
   | { kind: "duplicate-identifier"; identifier: string }
   | { kind: "self-relation"; element: string }
+  /** A relation between a system or container and something nested in
+   * it. It was dropped: a whole does not depend on its own part. */
+  | { kind: "relation-to-own-part"; from: string; to: string }
+  /** Relations that stop at one of our own systems or containers with
+   * nested elements without saying which of those takes part. They are
+   * kept and checked; the diagrams of its inside do not show them. */
+  | {
+      kind: "relations-not-detailed";
+      boundary: string;
+      relations: readonly { readonly from: string; readonly to: string }[];
+    }
   | { kind: "unknown-kind"; element: string; raw: string }
   /**
    * Generic loader-emitted warning — для format-specific сообщений
@@ -77,23 +89,12 @@ export const validateModel = (model: Model): ModelIssue[] => {
       });
     }
 
-    for (const rel of element.relations) {
-      if (rel.to === element.name) {
-        issues.push({ kind: "self-relation", element: element.name });
-        continue;
-      }
-      if (!(rel.to in model.elements)) {
-        issues.push({
-          kind: "dangling-relation",
-          from: element.name,
-          to: rel.to,
-        });
-      }
-    }
+    checkRelations(model, element.name, element.relations, issues);
   }
 
   // Boundary-level checks: child element refs, child boundary refs
   for (const boundary of Object.values(model.boundaries)) {
+    checkRelations(model, boundary.name, boundary.relations ?? [], issues);
     for (const elementName of boundary.elementNames) {
       if (!(elementName in model.elements)) {
         issues.push({
@@ -116,8 +117,68 @@ export const validateModel = (model: Model): ModelIssue[] => {
 
   // Boundary cycle detection: DFS from each root, tracking visit stack
   detectBoundaryCycles(model, issues);
+  reportNotDetailed(model, issues);
 
   return issues;
+};
+
+const checkRelations = (
+  model: Model,
+  from: string,
+  relations: readonly Relation[],
+  issues: ModelIssue[],
+): void => {
+  for (const { to } of relations) {
+    if (to === from) {
+      issues.push({ kind: "self-relation", element: from });
+    } else if (!(to in model.elements) && !(to in model.boundaries)) {
+      issues.push({ kind: "dangling-relation", from, to });
+    }
+  }
+};
+
+/**
+ * One hint per boundary, and only about our own side of a relation: a
+ * relation to somebody else's system rightly ends at that system (the C4
+ * container diagram shows other systems as a whole), so its containers
+ * are never asked for. The receiving side is ours when the caller is a
+ * person, an external system or part of the same software system.
+ */
+const reportNotDetailed = (model: Model, issues: ModelIssue[]): void => {
+  const nesting = nestingOf(model);
+  const isOurs = (b: Boundary | undefined): b is Boundary =>
+    (b?.kind === "System" || b?.kind === "Container") && !nesting.isExternal(b);
+  const systemOf = (name: string): string | undefined =>
+    [name, ...nesting.ancestorsOf(name)].findLast((n) => {
+      const b = boundaryEnd(model, n);
+      return b !== undefined && b.kind !== "Enterprise";
+    });
+  const byBoundary = new Map<string, { from: string; to: string }[]>();
+  const report = (boundary: string, from: string, to: string): void => {
+    const list = byBoundary.get(boundary) ?? [];
+    list.push({ from, to });
+    byBoundary.set(boundary, list);
+  };
+  for (const { from, relation } of allRelations(model)) {
+    const { to } = relation;
+    const source = boundaryEnd(model, from.name);
+    const target = boundaryEnd(model, to);
+    if (!source && !target) continue;
+    if (nesting.isDetailed(from.name, relation)) continue;
+    if (isOurs(source)) report(source.name, from.name, to);
+    if (!isOurs(target)) continue;
+    const outsider =
+      "external" in from
+        ? from.kind === "Person" || from.external
+        : nesting.isExternal(from);
+    const system = systemOf(from.name);
+    if (outsider || (system !== undefined && system === systemOf(to))) {
+      report(target.name, from.name, to);
+    }
+  }
+  for (const [boundary, relations] of byBoundary) {
+    issues.push({ kind: "relations-not-detailed", boundary, relations });
+  }
 };
 
 const detectBoundaryCycles = (model: Model, issues: ModelIssue[]): void => {

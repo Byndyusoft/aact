@@ -1,5 +1,5 @@
 import type { Boundary, Model } from "../model";
-import { getBoundary, getElement } from "../model";
+import { getBoundary, getElement, nestingOf } from "../model";
 import type { RuleDefinition, Violation } from "./types";
 
 /** Reserved options shape — `Record<string, never>` rejects unknown
@@ -17,6 +17,8 @@ export type CohesionOptions = Record<string, never>;
  *   - cohesion = edges with both ends inside the set;
  *   - coupling = edges from inside the set to a non-external element
  *     outside it (external systems and dangling targets are ignored).
+ * A relation that ends at a system or container with nested elements
+ * counts too, unless a relation between those elements details it.
  * An edge is a distinct (from, to) pair — duplicate relations count once
  * — and self-relations are ignored.
  * The cascade check compares a parent's *own-level* cohesion (edges
@@ -32,6 +34,7 @@ const collectMembers = (
 ): Set<string> => {
   if (visited.has(boundary.name)) return into;
   visited.add(boundary.name);
+  into.add(boundary.name);
   for (const name of boundary.elementNames) into.add(name);
   for (const childName of boundary.boundaryNames) {
     const child = getBoundary(model, childName);
@@ -46,22 +49,33 @@ interface BoundaryMetrics {
 }
 
 const measure = (model: Model, boundary: Boundary): BoundaryMetrics => {
+  const nesting = nestingOf(model);
+  // Element and boundary names: a nested boundary can have relations too.
   const members = collectMembers(model, boundary, new Set(), new Set());
   let cohesion = 0;
   let coupling = 0;
   for (const name of members) {
-    const element = getElement(model, name);
-    if (!element) continue;
+    const node = getElement(model, name) ?? getBoundary(model, name);
+    if (!node?.relations) continue;
+    const relations = node.relations.filter(
+      (r) => !nesting.isDetailed(name, r),
+    );
     // Distinct targets: two `Rel`s between the same pair (reads + writes)
     // are one connection, and a self-relation connects nothing.
-    for (const to of new Set(element.relations.map((r) => r.to))) {
+    for (const to of new Set(relations.map((r) => r.to))) {
       if (to === name) continue;
       if (members.has(to)) {
         cohesion++;
         continue;
       }
       const target = getElement(model, to);
-      if (target && !target.external) coupling++;
+      const inner = target ? undefined : getBoundary(model, to);
+      if (
+        (target && !target.external) ||
+        (inner && !nesting.isExternal(inner))
+      ) {
+        coupling++;
+      }
     }
   }
   return { cohesion, coupling };

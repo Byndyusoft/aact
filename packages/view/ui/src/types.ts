@@ -57,6 +57,8 @@ export interface Boundary {
   readonly tags: readonly string[];
   readonly elementNames: readonly string[];
   readonly boundaryNames: readonly string[];
+  /** Relations written on it although it has nested elements. */
+  readonly relations?: readonly Relation[];
   readonly link?: string;
   readonly properties?: Readonly<Record<string, string>>;
   readonly sourceLocation?: SourceLocation;
@@ -77,6 +79,11 @@ export interface ModelIssue {
   readonly message?: string;
   readonly element?: string;
   readonly boundary?: string;
+  /** `relations-not-detailed`: the relations it is about. */
+  readonly relations?: readonly {
+    readonly from: string;
+    readonly to: string;
+  }[];
 }
 
 /** A rule violation, as `aact check --json` reports it. */

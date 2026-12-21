@@ -1,3 +1,6 @@
+import type { Model, Relation } from "../../model";
+import { nestingOf } from "../../model";
+
 /** An edge of a dependency graph — a `Relation`, or anything with a target. */
 export interface DependencyEdge {
   readonly to: string;
@@ -73,4 +76,24 @@ export const cyclicComponents = (
   return components
     .map((members) => [...members].toSorted(byOrder))
     .toSorted((a, b) => byOrder(a[0], b[0]));
+};
+
+/**
+ * Whether every relation inside the component is detailed by relations
+ * between nested elements. Such a component repeats, one level up, what
+ * the lower level already answers, so it is not reported a second time.
+ */
+export const isDetailedCycle = (
+  model: Model,
+  graph: ReadonlyMap<string, readonly Relation[]>,
+  members: readonly string[],
+): boolean => {
+  const nesting = nestingOf(model);
+  const inside = new Set(members);
+  return members.every((from) =>
+    graph
+      .get(from)!
+      .filter((r) => inside.has(r.to))
+      .every((r) => nesting.isDetailed(from, r)),
+  );
 };

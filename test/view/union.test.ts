@@ -113,3 +113,25 @@ describe("aact view diff — drawing removed items", () => {
     expect(u.elements.ghost).toBeUndefined();
   });
 });
+
+it("puts back relations of removed and remaining boundaries", () => {
+  const rel = (to: string) => ({ to, tags: [] });
+  const before: Model = {
+    ...baseline,
+    boundaries: {
+      ...baseline.boundaries,
+      shop: { ...baseline.boundaries.shop, relations: [rel("pay")] },
+      old: { ...baseline.boundaries.old, relations: [rel("db")] },
+    },
+  };
+  const gone = {
+    entity: "relation",
+    from: "shop",
+    to: "pay",
+    action: "removed",
+  } as unknown as DiffChange;
+  const u = unionModel(current, before, [removed("boundary", "old"), gone]);
+  expect(u.boundaries.shop.relations?.map((r) => r.to)).toEqual(["pay"]);
+  expect(u.boundaries.old.relations?.map((r) => r.to)).toEqual(["db"]);
+  expect(current.boundaries.shop.relations).toBeUndefined();
+});

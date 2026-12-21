@@ -73,7 +73,8 @@ describe("structurizr workspace.json — edge cases", () => {
       external: true,
     });
     expect(model.elements["5"].external).toBe(true);
-    expect(codes(result)).toEqual(["relationship-destination-not-represented"]);
+    expect(model.elements["1"].relations[0].to).toBe("3");
+    expect(result.issues).toEqual([]);
   });
 
   it("reports colliding names instead of keeping one silently", async () => {

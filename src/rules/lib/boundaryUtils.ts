@@ -163,7 +163,8 @@ const reaches = (
   for (const name of queue) {
     if (name === to) return true;
     const gone = removed.get(name);
-    for (const rel of getElement(model, name)?.relations ?? []) {
+    const node = getElement(model, name) ?? model.boundaries[name];
+    for (const rel of node?.relations ?? []) {
       if (!gone?.has(rel.to)) visit(rel.to);
     }
     for (const next of planned.get(name) ?? []) visit(next);

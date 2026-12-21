@@ -1,6 +1,5 @@
 import type { Element } from "../model";
-import { allElements, getElement, targetOf } from "../model";
-import { hasTag } from "./lib/elementRoles";
+import { foreignTarget, hasTag, ownCallers } from "./lib/elementRoles";
 import {
   DEFAULT_ACL_NAME_PATTERNS,
   matchesAnyName,
@@ -25,7 +24,7 @@ export interface ApiGatewayOptions {
  *  `isAcl` helper in `acl.ts` (kept inline to avoid coupling rules
  *  through helper imports). */
 const isAcl = (
-  element: Element,
+  element: Pick<Element, "name" | "tags">,
   options: ApiGatewayOptions | undefined,
 ): boolean => {
   const tag = options?.aclTag ?? "acl";
@@ -76,23 +75,23 @@ Rel(payment_acl, payment_api, "POST", "HTTPS via API Gateway")`,
       : /gateway/i;
     const violations: Violation[] = [];
 
-    for (const element of allElements(model)) {
+    for (const element of ownCallers(model, ["Container"])) {
       if (!isAcl(element, options)) continue;
 
       for (const rel of element.relations) {
-        if (targetOf(model, rel)?.external !== true) continue;
+        const target = foreignTarget(model, rel);
+        if (!target) continue;
 
         const techs = rel.technology?.split(", ") ?? [];
         if (!techs.some((t) => gatewayPattern.test(t))) {
-          const target = getElement(model, rel.to);
           violations.push({
             target: element.name,
-            targetKind: "element" as const,
+            targetKind: element.targetKind,
             message: `calls external "${rel.to}" without going through an API Gateway`,
             ...(rel.sourceLocation
               ? { sourceLocation: rel.sourceLocation }
               : {}),
-            ...(target?.sourceLocation
+            ...(target.sourceLocation
               ? {
                   relatedLocations: [
                     {

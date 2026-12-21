@@ -1,5 +1,5 @@
 import type { Boundary, Element, Model } from "../../model";
-import { getBoundary, getElement } from "../../model";
+import { allRelations, getBoundary, getElement } from "../../model";
 import { boundaryMacroName, c4MacroName } from "../_shared/c4Mapping";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { IDENTIFIER_PART_CHARS, IDENTIFIER_START_CHARS } from "./parser/tokens";
@@ -296,12 +296,10 @@ export const generate = (
     (c) => !boundedNames.has(c.name),
   );
 
-  const relations = Object.values(model.elements).flatMap((element) =>
-    element.relations.flatMap((rel) => [
-      ...renderPropertyLines(rel.properties),
-      renderRelation(element.name, rel, aliasOf),
-    ]),
-  );
+  const relations = allRelations(model).flatMap(({ from, relation }) => [
+    ...renderPropertyLines(relation.properties),
+    renderRelation(from.name, relation, aliasOf),
+  ]);
 
   const content = [
     `@startuml`,

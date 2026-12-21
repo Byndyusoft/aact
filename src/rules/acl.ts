@@ -2,7 +2,7 @@ import consola from "consola";
 
 import type { Element, Model, Relation, SourceLocation } from "../model";
 import { allElements, getElement, targetOf } from "../model";
-import { hasTag } from "./lib/elementRoles";
+import { foreignTarget, hasTag, ownCallers } from "./lib/elementRoles";
 import { insertLinesAfter, isWithin, replaceRelation } from "./lib/fixText";
 import {
   DEFAULT_ACL_NAME_PATTERNS,
@@ -39,7 +39,10 @@ export interface AclOptions {
 /** Pick up explicit tag OR a name-convention match — covers legacy
  *  archives without explicit `acl` tags, agent-generated diagrams
  *  with naming conventions, and tagged-by-the-book modern projects. */
-const isAcl = (element: Element, options: AclOptions | undefined): boolean => {
+const isAcl = (
+  element: Pick<Element, "name" | "tags">,
+  options: AclOptions | undefined,
+): boolean => {
   const tag = options?.tag ?? "acl";
   if (hasTag(element.tags, tag)) return true;
   return matchesAnyName(
@@ -180,11 +183,17 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
   check(model, options) {
     const violations: Violation[] = [];
 
-    for (const element of allElements(model)) {
-      if (!needsAcl(element)) continue;
-      const externalRelations = foreignRelations(model, element);
+    for (const element of ownCallers(model, ["System", "Container"])) {
+      const externalRelations = element.relations.filter((r) =>
+        foreignTarget(model, r),
+      );
+      // A relation that doesn't say which nested element makes the call
+      // may well start at the ACL among them.
+      const hasAcl = [element, ...element.inside].some((e) =>
+        isAcl(e, options),
+      );
 
-      if (!isAcl(element, options) && externalRelations.length > 0) {
+      if (!hasAcl && externalRelations.length > 0) {
         const targets = [...new Set(externalRelations.map((r) => r.to))];
         const names = targets.join(", ");
         const label = targets.length === 1 ? "system" : "systems";
@@ -193,7 +202,7 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
         const firstEdge = externalRelations[0];
         const related: RelatedLocation[] = [];
         for (const name of targets) {
-          const target = getElement(model, name);
+          const target = getElement(model, name) ?? model.boundaries[name];
           if (target?.sourceLocation) {
             related.push({
               sourceLocation: target.sourceLocation,
@@ -203,7 +212,7 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
         }
         violations.push({
           target: element.name,
-          targetKind: "element" as const,
+          targetKind: element.targetKind,
           message: `calls external ${label} ${names} without an ACL layer`,
           ...(firstEdge.sourceLocation
             ? { sourceLocation: firstEdge.sourceLocation }
