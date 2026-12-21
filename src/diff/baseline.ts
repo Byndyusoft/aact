@@ -20,6 +20,7 @@ import type { DiffSide } from "./types";
 interface LoadResultLike {
   readonly model: Model;
   readonly issues: readonly ModelIssue[];
+  readonly absentFiles?: readonly string[];
 }
 
 /**
@@ -338,14 +339,15 @@ const isEnoent = (error: unknown): error is NodeJS.ErrnoException =>
  * Paths the last load looked for and did not find: the target of a
  * thrown include / ENOENT error, plus any scratch path named in a loader
  * warning (compose `include:` and kustomize `resources:` report misses
- * as issues instead of throwing).
+ * as issues instead of throwing) and the optional files it reports.
  */
 const missingPaths = (
   error: unknown,
-  issues: readonly ModelIssue[],
+  { issues, absentFiles = [] }: Omit<LoadResultLike, "model">,
   mirror: RefMirror,
 ): string[] => {
-  const found: string[] = [];
+  // Loaders may write Windows paths with `/`.
+  const found = absentFiles.map((file) => path.normalize(file));
   if (isIncludeMiss(error)) found.push(error.site.missingPath);
   else if (isEnoent(error)) found.push(error.path as string);
   for (const issue of issues) {
@@ -412,7 +414,7 @@ const loadAtRef = async (
       failure = error;
     }
     const fetched = fetchMissing(
-      missingPaths(failure, result?.issues ?? [], mirror),
+      missingPaths(failure, result ?? { issues: [] }, mirror),
       mirror,
       tried,
     );

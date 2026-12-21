@@ -73,10 +73,13 @@ export const load = async (
     resolved.files,
     resolveLabelKeys(composeOptions.labels),
   );
-  const { services, issues: envIssues } =
-    composeOptions.envRelations === false
-      ? { services: extended.services, issues: [] }
-      : await resolveEnvFiles(extended.services);
+  const {
+    services,
+    issues: envIssues,
+    absent,
+  } = composeOptions.envRelations === false
+    ? { services: extended.services, issues: [], absent: [] }
+    : await resolveEnvFiles(extended.services);
   const { model, issues } = toModel({
     entryFile: path,
     files: resolved.files,
@@ -92,5 +95,6 @@ export const load = async (
       ...envIssues,
       ...issues,
     ],
+    absentFiles: [...resolved.absentFiles, ...absent],
   };
 };

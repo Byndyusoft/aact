@@ -166,6 +166,10 @@ export class FormatGenerationError extends Error {
 export interface LoadResult {
   readonly model: Model;
   readonly issues: readonly ModelIssue[];
+  /** Optional files (Compose `.env`) that were looked for and are not
+   *  there. No reason for a warning, but `diff` fetches them when it
+   *  loads a git ref. */
+  readonly absentFiles?: readonly string[];
 }
 
 /**

@@ -60,13 +60,21 @@ export const readVariables = async (
   files: readonly string[],
   outer: Variables,
   optional: boolean,
-): Promise<{ variables: Variables; issues: readonly ModelIssue[] }> => {
+): Promise<{
+  variables: Variables;
+  issues: readonly ModelIssue[];
+  /** Optional files that are not there. */
+  absent: readonly string[];
+}> => {
+  const absent: string[] = [];
   const own = new Map<string, string>();
   const issues: ModelIssue[] = [];
   for (const file of files) {
     const text = await readText(file);
     if (text === undefined) {
-      if (!optional) {
+      if (optional) {
+        absent.push(file);
+      } else {
         issues.push(
           envFileIssue(
             "env-file-not-read",
@@ -79,7 +87,7 @@ export const readVariables = async (
     const lines = parseDotenv(text, own, (name) => outer.get(name));
     issues.push(...malformedIssues(file, lines));
   }
-  return { variables: new Map([...own, ...outer]), issues };
+  return { variables: new Map([...own, ...outer]), issues, absent };
 };
 
 /** Every string of a parsed compose file with the known variables put in. */
@@ -126,7 +134,13 @@ export const envFileRefs = (
 /** Fill in `envFileValues` of every service that has `env_file`. */
 export const resolveEnvFiles = async (
   services: ResolvedServices,
-): Promise<{ services: ResolvedServices; issues: readonly ModelIssue[] }> => {
+): Promise<{
+  services: ResolvedServices;
+  issues: readonly ModelIssue[];
+  /** Files marked `required: false` that are not there. */
+  absent: readonly string[];
+}> => {
+  const absent = new Set<string>();
   const issues = new Map<string, ModelIssue>();
   const texts = new Map<string, Promise<string | undefined>>();
   const missing = new Map<string, string[]>();
@@ -149,6 +163,8 @@ export const resolveEnvFiles = async (
       if (text === undefined) {
         if (ref.required) {
           missing.set(ref.path, [...(missing.get(ref.path) ?? []), name]);
+        } else {
+          absent.add(ref.path);
         }
         continue;
       }
@@ -189,5 +205,5 @@ export const resolveEnvFiles = async (
       ),
     );
   }
-  return { services: out, issues: [...issues.values()] };
+  return { services: out, issues: [...issues.values()], absent: [...absent] };
 };

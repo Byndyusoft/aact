@@ -55,6 +55,8 @@ export interface IncludedFile {
 export interface ResolveIncludeResult {
   readonly files: readonly IncludedFile[];
   readonly issues: readonly ModelIssue[];
+  /** `.env` files that were looked for and are not there. */
+  readonly absentFiles: readonly string[];
 }
 
 const normalizeIncludeEntry = (
@@ -88,6 +90,7 @@ interface VisitorState {
   readonly stack: readonly string[];
   readonly out: IncludedFile[];
   readonly issues: ModelIssue[];
+  readonly absentFiles: string[];
 }
 
 export const loadComposeFile = async (
@@ -132,9 +135,10 @@ const includedProject = async (
       ? [path.join(directory, ".env")]
       : [envFile].flat().map((file) => path.resolve(baseDir, file));
   const optional = envFile === undefined;
-  const { variables, issues } = await readVariables(files, outer, optional);
-  state.issues.push(...issues);
-  return { variables, directory };
+  const read = await readVariables(files, outer, optional);
+  state.issues.push(...read.issues);
+  state.absentFiles.push(...read.absent);
+  return { variables: read.variables, directory };
 };
 
 const visit = async (
@@ -228,7 +232,7 @@ export const resolveIncludes = async (
   // ВКЛЮЧЁННЫЕ файлы превращаются в loader-warning.
   await fs.access(abs);
   const directory = path.dirname(abs);
-  const { variables, issues } = await readVariables(
+  const { variables, issues, absent } = await readVariables(
     (envFiles ?? [".env"]).map((file) => path.resolve(directory, file)),
     new Map(),
     envFiles === undefined,
@@ -240,6 +244,7 @@ export const resolveIncludes = async (
     stack: [],
     out: [],
     issues: [...issues],
+    absentFiles: [...absent],
   };
   await visit(abs, state);
   for (const override of overrides) {
@@ -248,5 +253,6 @@ export const resolveIncludes = async (
   return {
     files: Object.freeze(state.out),
     issues: Object.freeze(state.issues),
+    absentFiles: Object.freeze(state.absentFiles),
   };
 };
