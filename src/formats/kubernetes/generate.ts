@@ -297,6 +297,48 @@ const plan = (model: Model): Plan => {
 /*  Manifests                                                         */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Namespace of a boundary. Its name, label and the rest go into `aact.*`
+ * annotations — a DNS-1123 name or a Kubernetes label value cannot hold
+ * "Billing & Orders" — and only when they differ from what `load` derives
+ * from the namespace itself.
+ */
+const buildNamespace = (
+  ns: string,
+  model: Model,
+  plan: Plan,
+): Record<string, unknown> => {
+  const boundary = plan.namespaceBoundaries
+    .filter((name) => toKebab(name) === ns)
+    .map((name) => getBoundary(model, name))
+    .at(0);
+  const annotations: Record<string, string> =
+    boundary === undefined
+      ? {}
+      : {
+          ...(boundary.name === ns ? {} : { "aact.element": boundary.name }),
+          ...(boundary.kind === "System" ? {} : { "aact.kind": boundary.kind }),
+          ...(boundary.label === humanizeName(boundary.name)
+            ? {}
+            : { "aact.label": boundary.label }),
+          ...(boundary.description
+            ? { "aact.description": boundary.description }
+            : {}),
+          ...(boundary.tags.length > 0
+            ? { "aact.tags": boundary.tags.join(",") }
+            : {}),
+          ...(boundary.link ? { "aact.link": boundary.link } : {}),
+        };
+  return {
+    apiVersion: "v1",
+    kind: "Namespace",
+    metadata: {
+      name: ns,
+      ...(Object.keys(annotations).length > 0 ? { annotations } : {}),
+    },
+  };
+};
+
 /** Service host as seen from `fromNamespace`: the short name inside the
  *  same namespace, `<service>.<namespace>` across namespaces. */
 const hostFor = (
@@ -597,11 +639,7 @@ export const generate = (
           {
             path: "_namespaces.yaml",
             content: stringifyDocs(
-              namespaces.map((ns) => ({
-                apiVersion: "v1",
-                kind: "Namespace",
-                metadata: { name: ns },
-              })),
+              namespaces.map((ns) => buildNamespace(ns, model, p)),
             ),
           },
         ]

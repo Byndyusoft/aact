@@ -1,5 +1,6 @@
 import type {
   Boundary,
+  BoundaryKind,
   Element,
   ElementKind,
   Model,
@@ -180,18 +181,41 @@ const buildElement = (
 /*  Namespace → Boundary                                              */
 /* ------------------------------------------------------------------ */
 
+const BOUNDARY_KINDS: ReadonlySet<string> = new Set<BoundaryKind>([
+  "System",
+  "Container",
+  "Component",
+  "Enterprise",
+]);
+
+const isBoundaryKind = (value: string | undefined): value is BoundaryKind =>
+  value !== undefined && BOUNDARY_KINDS.has(value);
+
+/**
+ * `aact.*` annotations of the Namespace manifest describe the boundary
+ * the same way workload annotations describe an element. Without the
+ * manifest (or the annotations) everything derives from the namespace.
+ */
 const buildNamespaceBoundary = (
-  namespace: string,
+  name: string,
+  annotations: ParsedManifest["metadata"]["annotations"],
   elementNames: readonly string[],
-): Boundary =>
-  Object.freeze({
-    name: namespace,
-    label: humanizeName(namespace),
-    kind: "System",
-    tags: Object.freeze([]),
+  keys: ResolvedOptions["annotations"],
+): Boundary => {
+  const kind = annotations[keys.kind]?.trim();
+  const description = annotations[keys.description];
+  const link = annotations[keys.link];
+  return Object.freeze({
+    name,
+    label: annotations[keys.label]?.trim() || humanizeName(name),
+    kind: isBoundaryKind(kind) ? kind : "System",
+    ...(description ? { description } : {}),
+    tags: Object.freeze(parseCsvTags(annotations[keys.tags] ?? "")),
     elementNames: Object.freeze([...elementNames]),
     boundaryNames: Object.freeze([]),
+    ...(link ? { link } : {}),
   });
+};
 
 /* ------------------------------------------------------------------ */
 /*  Orchestration                                                     */
@@ -266,13 +290,25 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
     }
   }
 
+  const namespaceAnnotations = new Map(
+    input.manifests
+      .filter((m) => classify(m) === "namespace")
+      .map((m) => [m.metadata.name, m.metadata.annotations]),
+  );
   const boundaries: Boundary[] = [];
   const rootBoundaryNames: string[] = [];
   for (const [ns, members] of [...namespaceMembers.entries()].toSorted(
     ([a], [b]) => a.localeCompare(b),
   )) {
-    boundaries.push(buildNamespaceBoundary(ns, members));
-    rootBoundaryNames.push(ns);
+    const annotations = namespaceAnnotations.get(ns) ?? {};
+    const override = annotations[resolved.annotations.element]?.trim() || ns;
+    // Two namespaces claiming one name would lose a boundary: the second
+    // one keeps its own.
+    const name = rootBoundaryNames.includes(override) ? ns : override;
+    boundaries.push(
+      buildNamespaceBoundary(name, annotations, members, resolved.annotations),
+    );
+    rootBoundaryNames.push(name);
   }
 
   const built = buildModel({ elements, boundaries, rootBoundaryNames });

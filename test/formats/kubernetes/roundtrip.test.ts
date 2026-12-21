@@ -54,4 +54,77 @@ describe("kubernetes generate → load round-trip", () => {
       "orders-db",
     ]);
   });
+
+  const reload = async (
+    boundaries: NonNullable<Parameters<typeof makeModel>[0]["boundaries"]>,
+  ) => {
+    const model = makeModel({
+      elements: boundaries.flatMap((b) =>
+        (b.elementNames ?? []).map((name) => ({
+          name,
+          kind: "Container" as const,
+          technology: "Go",
+        })),
+      ),
+      boundaries,
+    });
+    const dir = await mkdtemp(join(tmpdir(), "aact-k8s-ns-"));
+    const { files } = generate(model);
+    for (const f of files) await writeFile(join(dir, f.path), f.content);
+    const namespaces = files.find((f) => f.path === "_namespaces.yaml")!;
+    return {
+      namespaces: namespaces.content,
+      boundaries: (await load(dir)).model.boundaries,
+    };
+  };
+
+  it("keeps a boundary's name, label, kind, description and tags", async () => {
+    const { boundaries } = await reload([
+      {
+        name: "billingCore",
+        label: "Billing & Orders",
+        kind: "Container",
+        description: "Money in",
+        tags: ["core", "pci"],
+        elementNames: ["a"],
+      },
+    ]);
+    expect(Object.keys(boundaries)).toEqual(["billingCore"]);
+    expect(boundaries.billingCore).toMatchObject({
+      label: "Billing & Orders",
+      kind: "Container",
+      description: "Money in",
+      tags: ["core", "pci"],
+      elementNames: ["a"],
+    });
+  });
+
+  it("writes no annotations for a boundary the namespace already describes", async () => {
+    const { namespaces } = await reload([
+      { name: "shop", label: "Shop", elementNames: ["a"] },
+    ]);
+    expect(namespaces).not.toContain("annotations");
+  });
+
+  it("ignores an unknown kind and a name another namespace already took", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "aact-k8s-ns-"));
+    const workload = (ns: string) => `apiVersion: v1
+kind: Pod
+metadata: { name: ${ns}-pod, namespace: ${ns} }
+spec: { containers: [{ name: c, image: go }] }
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${ns}
+  annotations: { aact.element: shop, aact.kind: Galaxy }
+`;
+    await writeFile(
+      join(dir, "all.yaml"),
+      `${workload("one")}---\n${workload("two")}`,
+    );
+    const { boundaries } = (await load(dir)).model;
+    expect(Object.keys(boundaries)).toEqual(["shop", "two"]);
+    expect(boundaries.shop.kind).toBe("System");
+  });
 });
