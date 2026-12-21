@@ -4,6 +4,7 @@ import type { Document } from "yaml";
 import type { ModelIssue } from "../../model";
 import { findKeyPair, YamlParseError } from "../_shared/yamlSourceMap";
 import { normalizeDependsOn } from "./dependsOn";
+import { normalizeEnvironment, stringList } from "./environment";
 import type { IncludedFile } from "./include";
 import { loadComposeFile, pathKey } from "./include";
 import { normalizeLabels } from "./labels";
@@ -16,8 +17,9 @@ import type { ParsedService, ResolvedLabelKeys } from "./types";
  *  - the base is looked up in the file that declares `extends`, or in
  *    `extends.file`, resolved against the declaring file's directory. A
  *    service that came in through `include:` is not reachable by name;
- *  - `labels`, `depends_on`, `models` and `provider` merge key by key
- *    whichever form (list / mapping) either side uses; other attributes
+ *  - `labels`, `environment`, `depends_on`, `models` and `provider` merge key by key
+ *    whichever form (list / mapping) either side uses; `links` and
+ *    `profiles` are appended; other attributes
  *    are replaced; an attribute left empty keeps the base value;
  *  - `!reset` drops an attribute, `!override` replaces it whole.
  *
@@ -107,6 +109,15 @@ const mergeServices = (
     ),
     depends_on: names("depends_on"),
     models: names("models"),
+    environment: omitKeys(
+      {
+        ...normalizeEnvironment(from.environment),
+        ...normalizeEnvironment(to.environment),
+      },
+      (key) => isReset(tags("environment", key)),
+    ),
+    links: mergeKeys(stringList(from.links), stringList(to.links)),
+    profiles: mergeKeys(stringList(from.profiles), stringList(to.profiles)),
     ...(from.provider && to.provider
       ? { provider: { ...from.provider, ...to.provider } }
       : {}),
@@ -172,6 +183,26 @@ class ExtendsResolver {
           };
     byName.set(name, resolved);
     return resolved;
+  }
+
+  /**
+   * `docker compose -f base.yaml -f override.yaml`: the service of an
+   * override file on top of the same service from the files before it.
+   */
+  override(
+    base: ResolvedService,
+    own: ResolvedService,
+    layer: ServiceLayer,
+  ): ResolvedService {
+    return {
+      service: mergeServices(
+        base.service,
+        own.service,
+        this.#tags(layer),
+        new Set(),
+      ),
+      layers: [...base.layers, ...own.layers],
+    };
   }
 
   async #base(
@@ -265,7 +296,10 @@ class ExtendsResolver {
   }
 }
 
-/** Resolve `extends:` and `!reset` / `!override` in every service. */
+/**
+ * Resolve `extends:` and `!reset` / `!override` in every service, then
+ * lay the services of override files over the earlier ones.
+ */
 export const resolveExtends = async (
   files: readonly IncludedFile[],
   labelKeys: ResolvedLabelKeys,
@@ -275,10 +309,15 @@ export const resolveExtends = async (
 }> => {
   const resolver = new ExtendsResolver(files, labelKeys);
   const services = new Map<IncludedFile, Map<string, ResolvedService>>();
+  const latest = new Map<string, ResolvedService>();
   for (const file of files) {
     const byName = new Map<string, ResolvedService>();
     for (const name of Object.keys(file.parsed.services ?? {})) {
-      byName.set(name, await resolver.resolve(file, name));
+      const own = await resolver.resolve(file, name);
+      const base = file.isOverride ? latest.get(name) : undefined;
+      const service = base ? resolver.override(base, own, { file, name }) : own;
+      byName.set(name, service);
+      latest.set(name, service);
     }
     services.set(file, byName);
   }

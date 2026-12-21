@@ -18,6 +18,7 @@ import {
   valueLocationFor,
 } from "../_shared/yamlSourceMap";
 import { normalizeDependsOn } from "./dependsOn";
+import { buildHostIndex, environmentTargets, stringList } from "./environment";
 import type { ResolvedServices, ServiceLayer } from "./extends";
 import type { IncludedFile } from "./include";
 import { normalizeLabels, resolveLabelKeys } from "./labels";
@@ -133,8 +134,8 @@ const resolveOptions = (
     labels,
     imageHeuristic,
     skip: Object.freeze([...(user?.skip ?? [])]),
-    overrides: Object.freeze([...(user?.overrides ?? [])]),
-    profiles: Object.freeze([...(user?.profiles ?? [])]),
+    profiles: user?.profiles,
+    envRelations: user?.envRelations ?? true,
     providers: Object.freeze({
       defaultTags: Object.freeze([
         ...(user?.providers?.defaultTags ?? DEFAULT_PROVIDER_TAGS),
@@ -239,16 +240,29 @@ const dependencyLocation = (
   return undefined;
 };
 
+/** Where `environment` / `links` are written, nearest declaration first. */
+const attributeLocation = (
+  declarations: readonly Declaration[],
+  attribute: string,
+): Relation["sourceLocation"] => {
+  for (const { table, doc, servicePair } of declarations) {
+    const pair = findKeyPair(servicePair?.value as never, attribute, doc);
+    if (pair) return keyLocation(table, pair);
+  }
+  return undefined;
+};
+
 const buildRelations = (
   ctx: ServiceContext,
   resolved: ResolvedOptions,
+  names: ServiceNames,
 ): readonly Relation[] => {
   const dependsOnNames = normalizeDependsOn(ctx.service.depends_on);
   const relations: Relation[] = dependsOnNames.map((rawTo) => {
     // Apply naming transform к target тоже — иначе depends_on
     // `landing-app` указывает на element которого нет (потому что
     // мы зарегистрировали его как `landingApp`).
-    const to = resolved.applyNaming(rawTo);
+    const to = names.elements.get(rawTo) ?? resolved.applyNaming(rawTo);
     const relLocation = dependencyLocation(ctx.declarations, rawTo);
     return Object.freeze({
       to,
@@ -257,6 +271,24 @@ const buildRelations = (
       ...(relLocation === undefined ? {} : { sourceLocation: relLocation }),
     } satisfies Relation);
   });
+  if (resolved.envRelations) {
+    const known = new Set([ctx.rawName, ...dependsOnNames]);
+    for (const [target, attribute] of environmentTargets(
+      ctx.service,
+      names.hosts,
+    )) {
+      const to = names.elements.get(target);
+      if (to === undefined || known.has(target)) continue;
+      const sourceLocation = attributeLocation(ctx.declarations, attribute);
+      relations.push(
+        Object.freeze({
+          to,
+          tags: Object.freeze([] as readonly string[]),
+          ...(sourceLocation === undefined ? {} : { sourceLocation }),
+        }),
+      );
+    }
+  }
   for (const modelRef of normalizeDependsOn(ctx.service.models)) {
     relations.push(
       buildAiModelRelation(resolved.applyNaming(modelRef), resolved),
@@ -270,6 +302,7 @@ const buildServiceElement = (
   resolved: ResolvedOptions,
   labelsMap: ReturnType<typeof normalizeLabels>,
   name: string,
+  names: ServiceNames,
 ): Element => {
   const imageRaw =
     typeof ctx.service.image === "string" ? ctx.service.image : "";
@@ -296,7 +329,7 @@ const buildServiceElement = (
   const descriptionLabel = labelsMap.map[resolved.labels.description] ?? "";
   const link = labelsMap.map[resolved.labels.link];
   const tags = parseCsvTags(labelsMap.map[resolved.labels.tags] ?? "");
-  const relations = buildRelations(ctx, resolved);
+  const relations = buildRelations(ctx, resolved, names);
 
   return Object.freeze({
     name,
@@ -336,9 +369,51 @@ const isSkipped = (
   return false;
 };
 
+/** Element names of the services in the model, and the host names that
+ *  lead to a service. Both are keyed by / give raw service keys. */
+interface ServiceNames {
+  readonly elements: ReadonlyMap<string, string>;
+  readonly hosts: ReadonlyMap<string, string>;
+}
+
+/** `docker compose --profile`: a service without profiles always runs. */
+const inProfiles = (
+  service: ParsedService,
+  profiles: readonly string[] | undefined,
+): boolean => {
+  if (profiles === undefined || profiles.includes("*")) return true;
+  const own = stringList(service.profiles);
+  return own.length === 0 || own.some((profile) => profiles.includes(profile));
+};
+
+const elementNameOf = (
+  rawName: string,
+  labelsMap: ReturnType<typeof normalizeLabels>,
+  resolved: ResolvedOptions,
+): string =>
+  // Explicit element-name label OVERRIDES naming transform — оба
+  // механизма decoupled: naming для массового convention'а, label
+  // для одного-двух edge case'ов.
+  labelsMap.map[resolved.labels.element]?.trim() ||
+  resolved.applyNaming(rawName);
+
+const collectServiceNames = (
+  services: Readonly<Record<string, ParsedService>>,
+  resolved: ResolvedOptions,
+): ServiceNames => {
+  const elements = new Map<string, string>();
+  for (const [rawName, service] of Object.entries(services)) {
+    const labels = normalizeLabels(service.labels);
+    if (isSkipped(rawName, labels, resolved)) continue;
+    elements.set(rawName, elementNameOf(rawName, labels, resolved));
+  }
+  return { elements, hosts: buildHostIndex(services) };
+};
+
 const processService = (
   ctx: ServiceContext,
   resolved: ResolvedOptions,
+  names: ServiceNames,
 ): ServiceProcessOutput => {
   const issues: ModelIssue[] = [];
   const labelsMap = normalizeLabels(ctx.service.labels);
@@ -356,14 +431,7 @@ const processService = (
     return { element: undefined, issues: Object.freeze(issues) };
   }
 
-  // Explicit element-name label OVERRIDES naming transform — оба
-  // механизма decoupled: naming для массового convention'а, label
-  // для одного-двух edge case'ов.
-  const overrideName = labelsMap.map[resolved.labels.element]?.trim();
-  const name =
-    overrideName && overrideName.length > 0
-      ? overrideName
-      : resolved.applyNaming(ctx.rawName);
+  const name = elementNameOf(ctx.rawName, labelsMap, resolved);
 
   if (ctx.service.provider) {
     const element = buildProviderElement(
@@ -395,7 +463,7 @@ const processService = (
   }
 
   return {
-    element: buildServiceElement(ctx, resolved, labelsMap, name),
+    element: buildServiceElement(ctx, resolved, labelsMap, name, names),
     issues: Object.freeze(issues),
   };
 };
@@ -448,9 +516,15 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
 
   const elements: Element[] = [];
 
-  for (const [rawName, rawService] of Object.entries(merged.services ?? {})) {
+  const services = Object.fromEntries(
+    Object.entries(merged.services).filter(([, service]) =>
+      inProfiles(service, resolved.profiles),
+    ),
+  );
+  const names = collectServiceNames(services, resolved);
+  for (const [rawName, rawService] of Object.entries(services)) {
     const ctx = findServiceContext(input, lookup, rawName, rawService);
-    const result = processService(ctx, resolved);
+    const result = processService(ctx, resolved, names);
     if (result.element) elements.push(result.element);
     issues.push(...result.issues);
   }

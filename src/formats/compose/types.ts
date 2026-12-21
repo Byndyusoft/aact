@@ -85,17 +85,24 @@ export interface ComposeLoadOptions {
   readonly skip?: readonly string[];
 
   /**
-   * Multi-file merge (как `docker compose -f a.yml -f b.yml`).
-   * Phase 1.5 — option принимается, но не применяется (info issue).
+   * Multi-file merge (как `docker compose -f a.yml -f b.yml`): файлы
+   * накладываются на основной по порядку. Пути — относительно
+   * основного compose-файла.
    */
   readonly overrides?: readonly string[];
 
   /**
    * Compose profile filter. Без option — все сервисы. С option —
    * только сервисы matching один из profiles ИЛИ без profiles
-   * вообще. Phase 1.5 — option принимается, но не применяется.
+   * вообще (как `docker compose --profile`); `"*"` — все.
    */
   readonly profiles?: readonly string[];
+
+  /**
+   * Строить relations из `environment` и `links`, а не только из
+   * `depends_on`. Default `true`.
+   */
+  readonly envRelations?: boolean;
 
   /** Provider service (Compose Spec 2026) customization. */
   readonly providers?: {
@@ -167,8 +174,9 @@ export interface ResolvedOptions {
     readonly kind: ElementKind;
   }>;
   readonly skip: readonly string[];
-  readonly overrides: readonly string[];
-  readonly profiles: readonly string[];
+  /** `undefined` — services of every profile. */
+  readonly profiles?: readonly string[];
+  readonly envRelations: boolean;
   readonly providers: {
     readonly defaultTags: readonly string[];
   };
@@ -210,6 +218,8 @@ export interface ParsedService {
   readonly labels?: ComposeLabelsRaw;
   readonly depends_on?: ComposeDependsOnRaw;
   readonly profiles?: readonly string[];
+  readonly environment?: unknown;
+  readonly links?: unknown;
   readonly provider?: ComposeProvider;
   /** Short form `[name]` or long form `{ name: { endpoint_var, ... } }`. */
   readonly models?: ComposeDependsOnRaw;

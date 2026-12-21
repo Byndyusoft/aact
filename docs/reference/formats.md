@@ -10,4 +10,4 @@ Architecture sources aact can load, generate, and auto-fix. Pick one in `aact.co
 | `structurizr` | ✓ | ✓ | ✓ | `workspace.json`, `*.dsl` | — |
 | `model-json` | ✓ | ✓ |  | `*.aact.json` | — |
 | `kubernetes` | ✓ | ✓ |  | — | `annotations`, `namespaces`, `skip`, `imageHeuristic` |
-| `compose` | ✓ | ✓ |  | `compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml` | `naming`, `labels`, `imageHeuristic`, `skip`, `overrides`, `profiles`, `providers`, `models` |
+| `compose` | ✓ | ✓ |  | `compose.yaml`, `compose.yml`, `docker-compose.yaml`, `docker-compose.yml` | `naming`, `labels`, `imageHeuristic`, `skip`, `overrides`, `profiles`, `envRelations`, `providers`, `models` |

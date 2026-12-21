@@ -39,6 +39,9 @@ export interface IncludedFile {
   readonly file: string;
   readonly source: string;
   readonly parsed: ParsedComposeFile;
+  /** Merged attribute by attribute over the files before it: a file from
+   *  the `overrides` option, or a later path of one `include` entry. */
+  readonly isOverride?: boolean;
   /** Возврат `Document` ленивый — caller сам решает нужен ли CST. */
   readonly documentFactory: () => ReturnType<typeof parseDocument>;
 }
@@ -50,16 +53,10 @@ export interface ResolveIncludeResult {
 
 const normalizeIncludeEntry = (
   entry: ParsedIncludeEntry,
-): string | undefined => {
-  if (typeof entry === "string") return entry;
-  if (typeof entry.path === "string") return entry.path;
-  if (Array.isArray(entry.path) && entry.path.length > 0) {
-    // Multi-path include — берём первый файл; merge нескольких в одном
-    // include-entry это phase 1.5. Compose-spec тоже редкое сочетание.
-    const first: unknown = entry.path[0];
-    return typeof first === "string" ? first : undefined;
-  }
-  return undefined;
+): readonly string[] => {
+  const raw: unknown = typeof entry === "string" ? entry : entry?.path;
+  const paths: readonly unknown[] = Array.isArray(raw) ? raw : [raw];
+  return paths.every((item) => typeof item === "string") ? paths : [];
 };
 
 /**
@@ -94,7 +91,11 @@ export const loadComposeFile = async (
   });
 };
 
-const visit = async (absPath: string, state: VisitorState): Promise<void> => {
+const visit = async (
+  absPath: string,
+  state: VisitorState,
+  isOverride = false,
+): Promise<void> => {
   const key = pathKey(absPath);
   if (state.stack.some((p) => pathKey(p) === key)) {
     const cycle = [...state.stack, absPath].join(" → ");
@@ -139,8 +140,8 @@ const visit = async (absPath: string, state: VisitorState): Promise<void> => {
   const baseDir = path.dirname(absPath);
   const childStack = Object.freeze([...state.stack, absPath]);
   for (const rawEntry of loaded.parsed.include ?? []) {
-    const rel = normalizeIncludeEntry(rawEntry);
-    if (!rel) {
+    const paths = normalizeIncludeEntry(rawEntry);
+    if (paths.length === 0) {
       state.issues.push({
         kind: "loader-warning",
         source: "compose",
@@ -149,21 +150,29 @@ const visit = async (absPath: string, state: VisitorState): Promise<void> => {
       });
       continue;
     }
-    const childAbs = path.resolve(baseDir, rel);
-    await visit(childAbs, {
-      ...state,
-      stack: childStack,
-    });
+    // `path: [base.yaml, override.yaml]` — each one over the previous.
+    for (const [index, relative] of paths.entries()) {
+      await visit(
+        path.resolve(baseDir, relative),
+        { ...state, stack: childStack },
+        index > 0,
+      );
+    }
   }
 
   // After children — push self. Так получаем DFS post-order:
   // deepest included file first, entry-file last → last-write-wins
   // при последующем merge работает корректно.
-  state.out.push(loaded);
+  state.out.push(isOverride ? { ...loaded, isOverride } : loaded);
 };
 
+/**
+ * Load `entryFile` with everything it includes, then each of
+ * `overrides` (relative to the entry file) the same way, in order.
+ */
 export const resolveIncludes = async (
   entryFile: string,
+  overrides: readonly string[] = [],
 ): Promise<ResolveIncludeResult> => {
   const abs = path.resolve(entryFile);
   // Probe entry file существование отдельно — если самой entry нет,
@@ -177,6 +186,9 @@ export const resolveIncludes = async (
     issues: [],
   };
   await visit(abs, state);
+  for (const override of overrides) {
+    await visit(path.resolve(path.dirname(abs), override), state, true);
+  }
   return {
     files: Object.freeze(state.out),
     issues: Object.freeze(state.issues),

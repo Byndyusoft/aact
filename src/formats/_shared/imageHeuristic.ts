@@ -1,4 +1,5 @@
 import type { ElementKind } from "../../model";
+import { interpolate } from "./interpolate";
 
 /**
  * Container-image → C4 ElementKind эвристика.
@@ -279,21 +280,16 @@ export interface ParsedImage {
   readonly digest: string;
 }
 
-const ENV_VAR_RE = /^\$\{([A-Z0-9_]+)(?::-([^}]*))?\}$/i;
+const WHOLE_VAR_RE = /^\$\{(\w+)\}$/u;
 
 /**
- * Развёрнутая обработка env-var interpolation (compose-specific
- * нотация, но безвредна для k8s — там просто not-match):
- *   `${POSTGRES_IMAGE:-postgres:13}` → `postgres:13`
- *   `${POSTGRES_IMAGE}`              → `postgres_image` (lowercased
- *                                       var name fallback)
+ * A ref that is nothing but one variable without a default
+ * (`${POSTGRES_IMAGE}`) still hints at the image by its name.
  */
-const expandEnvVar = (input: string): string => {
-  const m = ENV_VAR_RE.exec(input.trim());
-  if (!m) return input;
-  const [, varName, defaultValue] = m;
-  if (defaultValue && defaultValue.length > 0) return defaultValue;
-  return (varName ?? "").toLowerCase();
+const expandImageVars = (input: string): string => {
+  const expanded = interpolate(input.trim());
+  const whole = WHOLE_VAR_RE.exec(expanded);
+  return whole ? whole[1].toLowerCase() : expanded;
 };
 
 const KNOWN_REGISTRY_HOSTS: readonly string[] = Object.freeze([
@@ -321,7 +317,7 @@ const hasRegistryPrefix = (firstSegment: string): boolean => {
  * input'е (env-var interp, malformed strings) — никогда не бросает.
  */
 export const parseImage = (input: string): ParsedImage => {
-  const expanded = expandEnvVar(input);
+  const expanded = expandImageVars(input);
   const raw = input;
 
   // Split digest (`@sha256:...`) сначала — `@` гарантированно

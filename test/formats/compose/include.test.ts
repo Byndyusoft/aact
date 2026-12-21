@@ -79,7 +79,7 @@ describe("resolveIncludes — include chain", () => {
     expect(result.issues).toEqual([]);
   });
 
-  it("multi-path long-form include picks first path", async () => {
+  it("a list of paths in one include loads every file, later ones as overrides", async () => {
     const dir = await makeDir();
     const child1 = join(dir, "child1.yml");
     const child2 = join(dir, "child2.yml");
@@ -92,8 +92,11 @@ describe("resolveIncludes — include chain", () => {
       "utf8",
     );
     const result = await resolveIncludes(entry);
-    // Only the first include path is loaded — child2 stays absent.
-    expect(result.files.map((f) => f.file)).toEqual([child1, entry]);
+    expect(result.files.map((f) => [f.file, f.isOverride ?? false])).toEqual([
+      [child1, false],
+      [child2, true],
+      [entry, false],
+    ]);
   });
 });
 
