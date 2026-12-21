@@ -74,6 +74,7 @@ export const composeLoadOptionsSchema = v.strictObject({
  *  - provider services (Compose Spec 2026 extension) → external System
  *  - top-level `models:` (AI models 2026) → external System + relations
  *  - `include:` рекурсивная композиция с cycle detection
+ *  - `extends:` из того же или другого файла, `!reset` / `!override`
  *  - Aact labels conventions (default prefix `aact`):
  *      aact.element / aact.kind / aact.label / aact.description /
  *      aact.technology / aact.tags / aact.external / aact.link
@@ -86,7 +87,6 @@ export const composeLoadOptionsSchema = v.strictObject({
  *    эмитятся — Model их не моделирует, dev-команда дополняет руками.
  *
  * Limits (Phase 1 → расширим если будет реальный запрос):
- *  - `extends:` — info ModelIssue, base service skipped
  *  - `overrides` option — accepted but ignored (phase 1.5)
  *  - `profiles` option — accepted but ignored (phase 1.5)
  *  - networks / volumes / configs / secrets / develop — silently ignored

@@ -481,24 +481,15 @@ describe("toModel — workspace + edge cases", () => {
     ).toBe(true);
   });
 
-  it("`extends` emits unsupported warning", () => {
-    const { issues } = runToModel(
-      `services:
-  api:
-    image: nginx
-    extends:
-      service: base
-`,
-    );
-    expect(
-      issues.some(
-        (i) =>
-          i.kind === "loader-warning" &&
-          "code" in i &&
-          i.code === "extends-unsupported",
-      ),
-    ).toBe(true);
-  });
+  it.each(["labels: { aact.technology: '' }", "labels: [aact.technology]"])(
+    "an empty technology label means no technology (%s)",
+    (labels) => {
+      const { model } = runToModel(
+        `services:\n  db:\n    image: postgres:16\n    ${labels}\n`,
+      );
+      expect(model.elements.db.technology).toBeUndefined();
+    },
+  );
 
   it("merges multiple files (last-write-wins on service collision)", () => {
     const earlier = makeIncluded(

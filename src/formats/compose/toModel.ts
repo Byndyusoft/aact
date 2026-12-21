@@ -18,6 +18,7 @@ import {
   valueLocationFor,
 } from "../_shared/yamlSourceMap";
 import { normalizeDependsOn } from "./dependsOn";
+import type { ResolvedServices, ServiceLayer } from "./extends";
 import type { IncludedFile } from "./include";
 import { normalizeLabels, resolveLabelKeys } from "./labels";
 import { buildAiModelElement, buildAiModelRelation } from "./models";
@@ -39,6 +40,7 @@ import type {
  */
 const mergeFiles = (
   files: readonly IncludedFile[],
+  resolved: ResolvedServices | undefined,
 ): {
   readonly services: Record<string, ParsedService>;
   readonly models: Record<string, ParsedAiModel>;
@@ -52,7 +54,7 @@ const mergeFiles = (
   for (const file of files) {
     if (file.parsed.services) {
       for (const [k, v] of Object.entries(file.parsed.services))
-        services[k] = v;
+        services[k] = resolved?.get(file)?.get(k)?.service ?? v;
     }
     if (file.parsed.models) {
       for (const [k, v] of Object.entries(file.parsed.models)) models[k] = v;
@@ -68,7 +70,17 @@ interface FileLookup {
   readonly docByFile: ReadonlyMap<string, Document>;
 }
 
-const buildFileLookup = (files: readonly IncludedFile[]): FileLookup => {
+const buildFileLookup = (
+  included: readonly IncludedFile[],
+  resolved: ResolvedServices | undefined,
+): FileLookup => {
+  // Files only reachable through `extends.file` hold declarations too.
+  const files = new Set(included);
+  for (const byName of resolved?.values() ?? []) {
+    for (const { layers } of byName.values()) {
+      for (const layer of layers) files.add(layer.file);
+    }
+  }
   const tableByFile = new Map<string, OffsetTable>();
   const docByFile = new Map<string, Document>();
   for (const f of files) {
@@ -141,6 +153,8 @@ const resolveOptions = (
 interface ToModelInput {
   readonly entryFile: string;
   readonly files: readonly IncludedFile[];
+  /** `extends:` resolution; without it services are taken as declared. */
+  readonly services?: ResolvedServices;
   readonly options: ComposeLoadOptions | undefined;
 }
 
@@ -152,40 +166,77 @@ interface ToModelOutput {
 interface ServiceContext {
   readonly rawName: string;
   readonly service: ParsedService;
-  readonly origin: IncludedFile | undefined;
-  readonly table: OffsetTable | undefined;
-  readonly servicePair: ReturnType<typeof findKeyPair>;
-  /** Owning document — resolves aliases / merge keys in lookups. */
-  readonly doc: Document | undefined;
   readonly serviceLocation: ReturnType<typeof keyLocation>;
+  /** Labels as written in the service itself, before `extends`. */
+  readonly ownLabels: ParsedService["labels"];
+  /** Declarations the service is made of, nearest first. */
+  readonly declarations: readonly Declaration[];
 }
 
+interface Declaration {
+  readonly table: OffsetTable;
+  readonly doc: Document;
+  readonly servicePair: ReturnType<typeof findKeyPair>;
+}
+
+const findDeclaration = (
+  lookup: FileLookup,
+  { file, name }: ServiceLayer,
+): Declaration => {
+  const table = lookup.tableByFile.get(file.file)!;
+  const doc = lookup.docByFile.get(file.file)!;
+  const servicesMap = findKeyPair(
+    doc.contents as never,
+    "services",
+    doc,
+  )?.value;
+  return {
+    table,
+    doc,
+    servicePair: findKeyPair(servicesMap as never, name, doc),
+  };
+};
+
 const findServiceContext = (
-  files: readonly IncludedFile[],
+  input: ToModelInput,
   lookup: FileLookup,
   rawName: string,
   service: ParsedService,
 ): ServiceContext => {
-  const origin = findServiceOrigin(files, rawName);
-  const table = origin ? lookup.tableByFile.get(origin.file) : undefined;
-  const doc = origin ? lookup.docByFile.get(origin.file) : undefined;
-  const servicesMap = doc?.contents
-    ? findKeyPair(doc.contents, "services", doc)?.value
-    : undefined;
-  const servicePair = servicesMap
-    ? findKeyPair(servicesMap as never, rawName, doc)
-    : undefined;
-  const serviceLocation =
-    table && servicePair ? keyLocation(table, servicePair) : undefined;
+  const origin = findServiceOrigin(input.files, rawName);
+  const layers = origin
+    ? (input.services?.get(origin)?.get(rawName)?.layers ?? [
+        { file: origin, name: rawName },
+      ])
+    : [];
+  const declarations = layers
+    .toReversed()
+    .map((layer) => findDeclaration(lookup, layer));
+  const own = declarations.at(0);
   return {
     rawName,
     service,
-    origin,
-    table,
-    servicePair,
-    doc,
-    serviceLocation,
+    ownLabels: origin?.parsed.services?.[rawName]?.labels,
+    declarations,
+    serviceLocation: own ? keyLocation(own.table, own.servicePair) : undefined,
   };
+};
+
+/** Where a dependency is written — in the service itself or in its base. */
+const dependencyLocation = (
+  declarations: readonly Declaration[],
+  target: string,
+): Relation["sourceLocation"] => {
+  for (const { table, doc, servicePair } of declarations) {
+    const node = findKeyPair(
+      servicePair?.value as never,
+      "depends_on",
+      doc,
+    )?.value;
+    const location = valueLocationFor(table, node as never, target, doc);
+    if (location) return location;
+  }
+  return undefined;
 };
 
 const buildRelations = (
@@ -193,18 +244,12 @@ const buildRelations = (
   resolved: ResolvedOptions,
 ): readonly Relation[] => {
   const dependsOnNames = normalizeDependsOn(ctx.service.depends_on);
-  const dependsOnMapNode = ctx.servicePair
-    ? findKeyPair(ctx.servicePair.value as never, "depends_on", ctx.doc)?.value
-    : undefined;
   const relations: Relation[] = dependsOnNames.map((rawTo) => {
     // Apply naming transform к target тоже — иначе depends_on
     // `landing-app` указывает на element которого нет (потому что
     // мы зарегистрировали его как `landingApp`).
     const to = resolved.applyNaming(rawTo);
-    const relLocation =
-      ctx.table && dependsOnMapNode
-        ? valueLocationFor(ctx.table, dependsOnMapNode as never, rawTo, ctx.doc)
-        : undefined;
+    const relLocation = dependencyLocation(ctx.declarations, rawTo);
     return Object.freeze({
       to,
       description: "depends on",
@@ -212,7 +257,7 @@ const buildRelations = (
       ...(relLocation === undefined ? {} : { sourceLocation: relLocation }),
     } satisfies Relation);
   });
-  for (const modelRef of ctx.service.models ?? []) {
+  for (const modelRef of normalizeDependsOn(ctx.service.models)) {
     relations.push(
       buildAiModelRelation(resolved.applyNaming(modelRef), resolved),
     );
@@ -238,11 +283,13 @@ const buildServiceElement = (
   const kind = (
     overrideKind && overrideKind.length > 0 ? overrideKind : inferredKind
   ) as Element["kind"];
-  const overrideTech = labelsMap.map[resolved.labels.technology]?.trim();
+  // A present-but-empty label means "no technology", as in the Kubernetes
+  // loader; only a missing one derives it from the image.
+  const technologyKey = resolved.labels.technology;
   const technology =
-    overrideTech && overrideTech.length > 0
-      ? overrideTech
-      : technologyLabel(parsedImg) || undefined;
+    (Object.hasOwn(labelsMap.map, technologyKey)
+      ? labelsMap.map[technologyKey].trim()
+      : technologyLabel(parsedImg)) || undefined;
   const overrideLabel = labelsMap.map[resolved.labels.label]?.trim();
   const externalRaw = labelsMap.map[resolved.labels.external]?.trim();
   const external = externalRaw === "true" || externalRaw === "1";
@@ -295,7 +342,7 @@ const processService = (
 ): ServiceProcessOutput => {
   const issues: ModelIssue[] = [];
   const labelsMap = normalizeLabels(ctx.service.labels);
-  for (const i of labelsMap.malformedIndices) {
+  for (const i of normalizeLabels(ctx.ownLabels).malformedIndices) {
     issues.push({
       kind: "loader-warning",
       source: "compose",
@@ -317,16 +364,6 @@ const processService = (
     overrideName && overrideName.length > 0
       ? overrideName
       : resolved.applyNaming(ctx.rawName);
-
-  if (ctx.service.extends) {
-    issues.push({
-      kind: "loader-warning",
-      source: "compose",
-      code: "extends-unsupported",
-      message: `Service "${name}" uses "extends" which is not yet supported; base service skipped`,
-      element: name,
-    });
-  }
 
   if (ctx.service.provider) {
     const element = buildProviderElement(
@@ -397,8 +434,8 @@ const processModel = (
 export const toModel = (input: ToModelInput): ToModelOutput => {
   const issues: ModelIssue[] = [];
   const resolved = resolveOptions(input.options);
-  const merged = mergeFiles(input.files);
-  const lookup = buildFileLookup(input.files);
+  const merged = mergeFiles(input.files, input.services);
+  const lookup = buildFileLookup(input.files, input.services);
 
   if (merged.version !== undefined) {
     issues.push({
@@ -412,7 +449,7 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
   const elements: Element[] = [];
 
   for (const [rawName, rawService] of Object.entries(merged.services ?? {})) {
-    const ctx = findServiceContext(input.files, lookup, rawName, rawService);
+    const ctx = findServiceContext(input, lookup, rawName, rawService);
     const result = processService(ctx, resolved);
     if (result.element) elements.push(result.element);
     issues.push(...result.issues);

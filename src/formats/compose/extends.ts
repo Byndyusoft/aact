@@ -1,0 +1,286 @@
+import path from "pathe";
+import type { Document } from "yaml";
+
+import type { ModelIssue } from "../../model";
+import { findKeyPair, YamlParseError } from "../_shared/yamlSourceMap";
+import { normalizeDependsOn } from "./dependsOn";
+import type { IncludedFile } from "./include";
+import { loadComposeFile, pathKey } from "./include";
+import { normalizeLabels } from "./labels";
+import type { ParsedService, ResolvedLabelKeys } from "./types";
+
+/**
+ * `extends:` — a service built on top of another one. Follows the
+ * reference implementation (compose-go `ApplyExtends` / `ExtendService`):
+ *
+ *  - the base is looked up in the file that declares `extends`, or in
+ *    `extends.file`, resolved against the declaring file's directory. A
+ *    service that came in through `include:` is not reachable by name;
+ *  - `labels`, `depends_on`, `models` and `provider` merge key by key
+ *    whichever form (list / mapping) either side uses; other attributes
+ *    are replaced; an attribute left empty keeps the base value;
+ *  - `!reset` drops an attribute, `!override` replaces it whole.
+ *
+ * One deliberate difference: labels that identify a single service
+ * (`aact.element`, `aact.label`, `aact.skip`) are not inherited.
+ * Otherwise two services would claim one element name, and a template
+ * hidden with `aact.skip` would hide everything built from it.
+ *
+ * Compose refuses to start on a missing base or a cycle. The loader
+ * reports it and keeps the service's own attributes, like it does for a
+ * broken `include:`.
+ */
+
+/** A declaration that contributed to a service: base first, own last. */
+export interface ServiceLayer {
+  readonly file: IncludedFile;
+  readonly name: string;
+}
+
+export interface ResolvedService {
+  readonly service: ParsedService;
+  readonly layers: readonly ServiceLayer[];
+}
+
+/** Resolved services of each compose file, by service key. */
+export type ResolvedServices = ReadonlyMap<
+  IncludedFile,
+  ReadonlyMap<string, ResolvedService>
+>;
+
+type TagLookup = (attribute: string, key?: string) => string | undefined;
+
+const tagOf = (value: unknown): string | undefined =>
+  value && typeof value === "object" && "tag" in value
+    ? (value.tag as string | undefined)
+    : undefined;
+
+const isReset = (tag: string | undefined): boolean => tag === "!reset";
+
+const mergeKeys = (
+  base: readonly string[],
+  own: readonly string[],
+): readonly string[] => [...new Set([...base, ...own])];
+
+const omitKeys = (
+  map: Readonly<Record<string, string>>,
+  drop: (key: string) => boolean,
+): Record<string, string> =>
+  Object.fromEntries(Object.entries(map).filter(([key]) => !drop(key)));
+
+const mergeServices = (
+  base: ParsedService,
+  own: ParsedService,
+  tagLookup: TagLookup | undefined,
+  ownOnlyLabels: ReadonlySet<string>,
+): ParsedService => {
+  const tags: TagLookup = (attribute, key) => tagLookup?.(attribute, key);
+  const inherited: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(base)) {
+    const tag = tags(key);
+    if (!isReset(tag) && tag !== "!override") inherited[key] = value;
+  }
+  const declared: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(own)) {
+    if (value != null && !isReset(tags(key))) declared[key] = value;
+  }
+  const from = inherited as ParsedService;
+  const to = declared as ParsedService;
+
+  const names = (attribute: "depends_on" | "models"): readonly string[] =>
+    mergeKeys(
+      normalizeDependsOn(from[attribute]),
+      normalizeDependsOn(to[attribute]),
+    ).filter((name) => !isReset(tags(attribute, name)));
+
+  return {
+    ...from,
+    ...to,
+    labels: omitKeys(
+      {
+        ...omitKeys(normalizeLabels(from.labels).map, (key) =>
+          ownOnlyLabels.has(key),
+        ),
+        ...normalizeLabels(to.labels).map,
+      },
+      (key) => isReset(tags("labels", key)),
+    ),
+    depends_on: names("depends_on"),
+    models: names("models"),
+    ...(from.provider && to.provider
+      ? { provider: { ...from.provider, ...to.provider } }
+      : {}),
+    extends: undefined,
+  };
+};
+
+interface ExtendsTarget {
+  readonly service: string;
+  readonly file?: string;
+}
+
+const parseExtends = (raw: unknown): ExtendsTarget | undefined => {
+  if (typeof raw === "string") return { service: raw };
+  if (!raw || typeof raw !== "object") return undefined;
+  const { service, file } = raw as Record<string, unknown>;
+  if (typeof service !== "string") return undefined;
+  if (file == null) return { service };
+  return typeof file === "string" ? { service, file } : undefined;
+};
+
+class ExtendsResolver {
+  readonly issues: ModelIssue[] = [];
+  readonly #ownOnlyLabels: ReadonlySet<string>;
+  /** `undefined` — the file could not be read (already reported). */
+  readonly #files = new Map<string, IncludedFile | undefined>();
+  readonly #docs = new Map<IncludedFile, Document>();
+  readonly #done = new Map<IncludedFile, Map<string, ResolvedService>>();
+
+  constructor(files: readonly IncludedFile[], keys: ResolvedLabelKeys) {
+    this.#ownOnlyLabels = new Set([keys.element, keys.label, keys.skip]);
+    for (const file of files) this.#files.set(pathKey(file.file), file);
+  }
+
+  async resolve(
+    file: IncludedFile,
+    name: string,
+    stack: readonly ServiceLayer[] = [],
+  ): Promise<ResolvedService> {
+    const byName = this.#done.get(file) ?? new Map<string, ResolvedService>();
+    this.#done.set(file, byName);
+    const known = byName.get(name);
+    if (known) return known;
+
+    const own = file.parsed.services?.[name] ?? {};
+    const layer: ServiceLayer = { file, name };
+    const base =
+      own.extends == null
+        ? undefined
+        : await this.#base(own.extends, layer, [...stack, layer]);
+    const tags = this.#tags(layer);
+    const resolved: ResolvedService =
+      base === undefined && tags === undefined
+        ? { service: own, layers: [layer] }
+        : {
+            service: mergeServices(
+              base?.service ?? {},
+              own,
+              tags,
+              this.#ownOnlyLabels,
+            ),
+            layers: [...(base?.layers ?? []), layer],
+          };
+    byName.set(name, resolved);
+    return resolved;
+  }
+
+  async #base(
+    raw: unknown,
+    layer: ServiceLayer,
+    stack: readonly ServiceLayer[],
+  ): Promise<ResolvedService | undefined> {
+    const target = parseExtends(raw);
+    if (!target) {
+      this.#warn(
+        "extends-malformed",
+        layer,
+        `"extends" needs a service name, or { service, file }`,
+      );
+      return undefined;
+    }
+    const file =
+      target.file === undefined
+        ? layer.file
+        : await this.#open(target.file, layer);
+    if (!file) return undefined;
+
+    if (file.parsed.services?.[target.service] === undefined) {
+      this.#warn(
+        "extends-service-not-found",
+        layer,
+        `extends "${target.service}", which is not declared in "${file.file}"`,
+      );
+      return undefined;
+    }
+    if (stack.some((s) => s.file === file && s.name === target.service)) {
+      const cycle = [...stack.map((s) => s.name), target.service].join(" → ");
+      this.#warn("extends-cycle", layer, `extends itself: ${cycle}`);
+      return undefined;
+    }
+    return this.resolve(file, target.service, stack);
+  }
+
+  async #open(
+    relative: string,
+    layer: ServiceLayer,
+  ): Promise<IncludedFile | undefined> {
+    const absolute = path.resolve(path.dirname(layer.file.file), relative);
+    const key = pathKey(absolute);
+    if (!this.#files.has(key)) {
+      try {
+        this.#files.set(key, await loadComposeFile(absolute));
+      } catch (error) {
+        // Exists but does not parse — a tool error, same as `include:`.
+        if (error instanceof YamlParseError) throw error;
+        this.#files.set(key, undefined);
+      }
+    }
+    const file = this.#files.get(key);
+    if (!file) {
+      this.#warn(
+        "extends-read-error",
+        layer,
+        `extends a service from "${absolute}", which cannot be read`,
+      );
+    }
+    return file;
+  }
+
+  /** `!reset` / `!override` tags on a service's attributes and their keys. */
+  #tags({ file, name }: ServiceLayer): TagLookup | undefined {
+    if (!/!(?:reset|override)\b/.test(file.source)) return undefined;
+    const doc = this.#docs.get(file) ?? file.documentFactory();
+    this.#docs.set(file, doc);
+    const at = (...keys: readonly string[]): unknown => {
+      let node: unknown = doc.contents;
+      for (const key of keys) {
+        node = findKeyPair(node as never, key, doc)?.value;
+      }
+      return node;
+    };
+    return (attribute, key) =>
+      tagOf(
+        at("services", name, attribute, ...(key === undefined ? [] : [key])),
+      );
+  }
+
+  #warn(code: string, layer: ServiceLayer, problem: string): void {
+    this.issues.push({
+      kind: "loader-warning",
+      source: "compose",
+      code,
+      message: `Service "${layer.name}" ${problem}; base service skipped`,
+      element: layer.name,
+    });
+  }
+}
+
+/** Resolve `extends:` and `!reset` / `!override` in every service. */
+export const resolveExtends = async (
+  files: readonly IncludedFile[],
+  labelKeys: ResolvedLabelKeys,
+): Promise<{
+  readonly services: ResolvedServices;
+  readonly issues: readonly ModelIssue[];
+}> => {
+  const resolver = new ExtendsResolver(files, labelKeys);
+  const services = new Map<IncludedFile, Map<string, ResolvedService>>();
+  for (const file of files) {
+    const byName = new Map<string, ResolvedService>();
+    for (const name of Object.keys(file.parsed.services ?? {})) {
+      byName.set(name, await resolver.resolve(file, name));
+    }
+    services.set(file, byName);
+  }
+  return { services, issues: resolver.issues };
+};

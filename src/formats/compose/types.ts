@@ -211,9 +211,10 @@ export interface ParsedService {
   readonly depends_on?: ComposeDependsOnRaw;
   readonly profiles?: readonly string[];
   readonly provider?: ComposeProvider;
-  readonly models?: readonly string[];
-  /** `extends:` — Phase 1 emits info-ModelIssue and skips base merge. */
-  readonly extends?: Readonly<{ file?: string; service: string }>;
+  /** Short form `[name]` or long form `{ name: { endpoint_var, ... } }`. */
+  readonly models?: ComposeDependsOnRaw;
+  /** `extends:` — short form (service name) or long form. */
+  readonly extends?: string | Readonly<{ file?: string; service: string }>;
   /** Прочие поля игнорируем; типизируем как unknown для forward-compat. */
   readonly [other: string]: unknown;
 }

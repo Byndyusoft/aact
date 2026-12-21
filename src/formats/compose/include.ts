@@ -78,7 +78,9 @@ interface VisitorState {
   readonly issues: ModelIssue[];
 }
 
-const loadOne = async (absPath: string): Promise<IncludedFile> => {
+export const loadComposeFile = async (
+  absPath: string,
+): Promise<IncludedFile> => {
   const source = await fs.readFile(absPath, "utf8");
   const documentFactory = () => parseDocument(source, YAML_PARSE_OPTIONS);
   const doc = documentFactory();
@@ -114,7 +116,7 @@ const visit = async (absPath: string, state: VisitorState): Promise<void> => {
 
   let loaded: IncludedFile;
   try {
-    loaded = await loadOne(absPath);
+    loaded = await loadComposeFile(absPath);
   } catch (error) {
     // A file that exists but does not parse is a tool error (exit 2),
     // like a PlantUML / Structurizr syntax error — not a skippable include.
