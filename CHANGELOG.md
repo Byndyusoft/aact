@@ -140,6 +140,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `acl --fix` could close a dependency cycle, declare a second element
   under the name of an existing boundary, or put a new ACL on a C4 level
   Structurizr rejects, which rolled the whole fix back.
+- `--fix` on Structurizr no longer writes what Structurizr rejects: a
+  relation to an element without an identifier, a second relation with
+  the same ends and description, or a rewired relation that a `dynamic`
+  view still shows. The first and the last are reported instead.
+- `crud --fix` could call a repo whose declaration was skipped because of
+  another fix, which rolled everything back.
 - `crud --fix` gave two databases such as `orders_db` and
   `orders_database` one new repo name and rolled everything back.
 - `--fix` no longer refuses to reroute a call because of a cycle through

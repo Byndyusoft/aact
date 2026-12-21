@@ -230,6 +230,49 @@ const rewriteRelation = (
   return text;
 };
 
+/** `db = container …` can be referred to, `container …` can't. */
+const canReference = (element: Element, source: string): boolean => {
+  const loc = element.sourceLocation;
+  if (!loc) return true;
+  const head = source.slice(loc.start.offset, loc.end.offset);
+  return !/^\s*[\w.-]+\s+["\w]/.test(head);
+};
+
+/** Comments blanked out, strings kept; every offset stays where it was. */
+const withoutComments = (source: string): string =>
+  source.replaceAll(
+    /"(?:\\.|[^"\\\n])*"|\/\*[\s\S]*?\*\/|(?<![^\s])(?:\/\/|#)[^\n]*/g,
+    (match) =>
+      match.startsWith('"') ? match : match.replaceAll(/[^\n]/g, " "),
+  );
+
+/** Steps of `dynamic` views. Views are not part of the Model, so they are
+ *  read from the text. */
+const relationsInViews: FormatSyntax["relationsInViews"] = (source) => {
+  const text = withoutComments(source);
+  const outside = new Set(offsetsOutsideQuotes(text, true));
+  const found: { from: string; to: string }[] = [];
+  for (const header of text.matchAll(/^[ \t]*dynamic\b/gim)) {
+    let depth = 0;
+    let end = header.index;
+    let open = end;
+    for (; end < text.length; end++) {
+      if (!outside.has(end)) continue;
+      if (text[end] === "{" && depth++ === 0) open = end;
+      if (text[end] === "}" && --depth <= 0) break;
+    }
+    const body = text.slice(open, end);
+    for (const step of body.matchAll(
+      /(?:^|[\s{])([\w.-]+)[ \t]+->[ \t]+([\w.-]+)/g,
+    )) {
+      if (outside.has(open + step.index + step[0].indexOf("->"))) {
+        found.push({ from: step[1], to: step[2] });
+      }
+    }
+  }
+  return found;
+};
+
 export const structurizrDslSyntax: FormatSyntax = {
   containerDecl: (element) => {
     const lines = bodyLines(element);
@@ -272,4 +315,6 @@ export const structurizrDslSyntax: FormatSyntax = {
   addTags,
   restyleRelation,
   rewriteRelation,
+  canReference,
+  relationsInViews,
 };

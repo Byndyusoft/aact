@@ -50,6 +50,7 @@ import type { ExecuteResult } from "../run";
 import { cliCommandWithConfig } from "../run";
 import { configArg, jsonArg, sarifArg } from "../sharedArgs";
 import { sourceArg } from "../sourceArg";
+import { withholdInexpressible } from "../withholdFixes";
 import { checkSarifAdapter } from "./checkSarif";
 
 // -----------------------------------------------------------------------------
@@ -528,6 +529,7 @@ const generateFixes = (
   rules: AactConfig["rules"],
   syntax: FormatSyntax,
   effective: readonly RuleDefinition[],
+  sourcePath: string,
   snapshot?: ReadonlyMap<string, string>,
 ): GeneratedFixes => {
   const ruleByName = new Map(effective.map((r) => [r.name, r]));
@@ -575,9 +577,23 @@ const generateFixes = (
       ),
     );
   }
+  const files = [
+    sourcePath,
+    ...(snapshot?.keys() ?? []),
+    ...Object.values(model.elements),
+    ...Object.values(model.boundaries),
+  ].flatMap((e) =>
+    typeof e === "string" ? e : (e.sourceLocation?.file ?? []),
+  );
   return deduplicateIdenticalFixEdits(
-    fixes.filter((fix) =>
-      fix.edits.every((edit) => !editLocation(edit).generated),
+    withholdInexpressible(
+      fixes.filter((fix) =>
+        fix.edits.every((edit) => !editLocation(edit).generated),
+      ),
+      editable,
+      syntax,
+      [...new Set(files.map((file) => path.resolve(file)))],
+      readSource,
     ),
   );
 };
@@ -1214,6 +1230,7 @@ export const executeCheck = async (
           config.rules,
           syntax,
           effective,
+          config.source.path,
           snapshot,
         ),
       );

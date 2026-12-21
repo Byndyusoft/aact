@@ -73,6 +73,21 @@ export interface FormatSyntax {
     before: RelationState,
     after: RelationState & { readonly keepBidirectional?: boolean },
   ): string | undefined;
+  /**
+   * Whether other declarations can refer to `element`. A Structurizr
+   * `container "Orders DB"` without an identifier can't be named outside
+   * its own block; a fix that would have to is withheld. `source` is the
+   * full text of `element.sourceLocation.file`. Absent: always.
+   */
+  canReference?(element: Element, source: string): boolean;
+  /**
+   * Relations that views in `source` spell out and that have to exist in
+   * the model (steps of a Structurizr `dynamic` view). A fix that rewires
+   * one of them would break the view, so it is withheld.
+   */
+  relationsInViews?(
+    source: string,
+  ): readonly { readonly from: string; readonly to: string }[];
 }
 
 /** What `rewriteRelation` compares: a relation's endpoints and labels. */

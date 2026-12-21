@@ -16,7 +16,8 @@ import {
   ownCallers,
   SERVICE_KINDS,
 } from "./lib/elementRoles";
-import { replaceRelation } from "./lib/fixText";
+import type { RewiredRelations } from "./lib/fixText";
+import { redirectRelation } from "./lib/fixText";
 import {
   DEFAULT_RELAY_NAME_PATTERNS,
   DEFAULT_REPO_NAME_PATTERNS,
@@ -299,6 +300,7 @@ Rel(orders_repo, orders_db, "SQL")`,
     const planned = ctx.plannedRelations ?? createPlannedRelations();
     const removed = ctx.plannedRemovals ?? createPlannedRelations();
     const results: FixResult[] = [];
+    const rewired: RewiredRelations = new Set();
     const accessorsByDb = indexAccessors(model, options);
     const containerAccessors = ownCallers(model, SERVICE_KINDS).filter(
       (c) => c.targetKind === "boundary" && !isRelay(c, options),
@@ -370,14 +372,11 @@ Rel(orders_repo, orders_db, "SQL")`,
           // Every edge to the DB moves, not just the first — otherwise the
           // accessor still reaches the DB and the violation stays.
           return rels.map(({ rel, range }) =>
-            // The DB protocol described the old edge; the new one calls the
-            // owner (or the owning context's API), so it is dropped.
-            replaceRelation(
+            redirectRelation(
               { ...rel, sourceLocation: range },
-              accessor.name,
-              accessor.name,
+              accessor,
               redirectTarget.name,
-              { description: rel.description, tags: rel.tags },
+              rewired,
               syntax,
               ctx.readSource,
             ),

@@ -464,6 +464,9 @@ const buildFixes = (
       );
     }
     const aclElement = plan.existing;
+    // What the ACL itself asks of the external system, now and after the fix.
+    const onward: Relation[] =
+      aclElement?.relations.filter((r) => r.to === plan.external.name) ?? [];
     const consumers = [...new Set(plan.calls.map((c) => c.consumer))];
     for (const consumer of consumers) {
       const rels = plan.calls
@@ -495,21 +498,28 @@ const buildFixes = (
         );
       }
       for (const rel of rels) {
-        const opts = {
-          description: rel.description,
-          technology: rel.technology,
-          tags: rel.tags,
-        };
-        const duplicate = aclElement?.relations.some(
-          (r) =>
-            r.to === rel.to &&
-            (r.description ?? "") === (rel.description ?? "") &&
-            (r.technology ?? "") === (rel.technology ?? ""),
+        // Several callers may use the external system for the same thing:
+        // from the ACL that is one relation, and Structurizr rejects a
+        // second one with the same description. One over another protocol
+        // is kept apart by naming the protocol.
+        const alike = onward.filter(
+          (r) => (r.description ?? "") === (rel.description ?? ""),
         );
-        if (duplicate) {
+        if (
+          alike.some((r) => !rel.technology || r.technology === rel.technology)
+        ) {
           otherEdits[index].push({ kind: "remove", range: rel.sourceLocation });
           continue;
         }
+        onward.push(rel);
+        const opts = {
+          description:
+            alike.length > 0
+              ? `${rel.description ?? ""} (${rel.technology})`.trim()
+              : rel.description,
+          technology: rel.technology,
+          tags: rel.tags,
+        };
         // In place when the relation already sits after both its source
         // and the ACL declaration — nested in the consumer's own block or
         // ahead of the ACL, it would reference an element not declared

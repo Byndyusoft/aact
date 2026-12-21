@@ -1156,6 +1156,139 @@ Rel(b, orders_database, "x")
     expect(text).toContain('Rel(b, orders_database, "x")');
   });
 
+  it("writes one relation from the ACL for callers that want the same", async () => {
+    const { text } = await fixed(
+      "n.dsl",
+      `workspace {
+  model {
+    stripe = softwareSystem "Stripe" "" "External"
+    shop = softwareSystem "Shop" {
+      a = container "A"
+      b = container "B"
+      c = container "C"
+      d = container "D"
+    }
+    a -> stripe "Pays" "HTTPS"
+    b -> stripe "Pays" "HTTPS"
+    c -> stripe "Pays" "gRPC"
+    d -> stripe "Refunds"
+  }
+}
+`,
+      { acl: true },
+    );
+    const onward = text.match(/stripe_acl -> stripe .*/g);
+    expect(onward).toEqual([
+      'stripe_acl -> stripe "Pays" "HTTPS"',
+      'stripe_acl -> stripe "Pays (gRPC)" "gRPC"',
+      'stripe_acl -> stripe "Refunds"',
+    ]);
+    expect(text.match(/[abcd] -> stripe_acl/g)).toHaveLength(4);
+  });
+
+  it.each([{ crud: true }, { dbPerService: true }])(
+    "does not repeat a relation the caller already has: %o",
+    async (rules) => {
+      const { text } = await fixed(
+        "o.dsl",
+        `workspace {
+  model {
+    shop = softwareSystem "Shop" {
+      api = container "API"
+      orders_repo = container "Repo" "" "" "repo"
+      db = container "DB" "" "PostgreSQL"
+    }
+    api -> orders_repo "Reads"
+    api -> db "Reads" "SQL"
+    orders_repo -> db "Reads" "SQL"
+  }
+}
+`,
+        rules,
+      );
+      expect(text.match(/api -> orders_repo "Reads"/g)).toHaveLength(1);
+      expect(text).not.toContain("api -> db");
+    },
+  );
+
+  it("keeps a new repo together with every fix that calls it", async () => {
+    // The ACL and the repo both go right after `storage`; one has to wait,
+    // and whoever calls the repo waits with it.
+    const { text, skipped } = await fixed(
+      "k.puml",
+      `System_Ext(billing, "Billing")
+Container(a, "A")
+Container(b, "B")
+ContainerDb(journal, "Journal")
+ContainerDb(aggregate_storage, "Storage")
+Rel(a, journal, "stores")
+Rel(a, aggregate_storage, "updates")
+Rel(b, aggregate_storage, "recomputes")
+Rel(aggregate_storage, billing, "provides")
+`,
+      { acl: true, crud: true },
+    );
+    expect(text).toContain("billing_acl");
+    const declares = text.includes("Container(aggregate_storage_repo");
+    expect(/Rel\([ab], aggregate_storage_repo/.test(text)).toBe(declares);
+    expect(skipped).toEqual([]);
+  });
+
+  it.each([
+    ["a name with spaces", "Service 1 Database"],
+    ["a name that looks like an identifier", "Database"],
+  ])("does not refer to an element without one: %s", async (_, label) => {
+    const dsl = `workspace {
+  model {
+    shop = softwareSystem "Shop" {
+      api = container "API"
+      container "${label}" {
+        api -> this "Reads"
+      }
+    }
+  }
+}
+`;
+    const { text, skipped } = await fixed("l.dsl", dsl, { crud: true });
+    expect(text).toBe(dsl);
+    expect(skipped).toEqual([
+      expect.stringContaining(`"${label}" is declared without an identifier`),
+    ]);
+  });
+
+  it.each(["api -> db", "db -> api", "1: api -> db"])(
+    "does not take away a relation a dynamic view shows: %s",
+    async (step) => {
+      const dsl = `workspace {
+  model {
+    shop = softwareSystem "Shop" {
+      api = container "API" {
+        ctl = component "Controller"
+      }
+      web = container "Web"
+      db = container "DB" "" "PostgreSQL"
+      logs = container "Logs" "" "PostgreSQL"
+    }
+    ctl -> db "Reads"
+    web -> logs "Writes"
+  }
+  views {
+    # dynamic shop { web -> logs }
+    dynamic shop "Sign in" "How {it} works" {
+      ${step} "select -> from"
+    }
+  }
+}
+`;
+      const { text, skipped } = await fixed("m.dsl", dsl, { crud: true });
+      expect(text).toContain('ctl -> db "Reads"');
+      expect(text).toContain('web -> logs_repo "Writes"');
+      expect(skipped).toEqual([
+        expect.stringContaining('a dynamic view shows "ctl -> db"'),
+      ]);
+    },
+  );
+
   it("puts an ACL shared by two containers next to them", async () => {
     const { text } = await fixed(
       "h.dsl",

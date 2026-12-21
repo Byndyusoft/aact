@@ -1,5 +1,5 @@
 import type { FormatSyntax, RelationDeclOptions } from "../../formats/types";
-import type { Relation, SourceLocation } from "../../model";
+import type { Element, Relation, SourceLocation } from "../../model";
 import type { FixContext, SourceEdit } from "../types";
 
 /**
@@ -74,6 +74,44 @@ export interface ReplaceRelationOptions {
    */
   readonly keepBidirectional?: boolean;
 }
+
+/** Relations written so far in one fix run: from, to and description. */
+export type RewiredRelations = Set<string>;
+
+/**
+ * Point `rel` of `caller` at `to` instead. If the caller already has, or
+ * this run already gave it, a relation there with the same description,
+ * the old one just goes: Structurizr rejects two alike.
+ */
+export const redirectRelation = (
+  rel: Relation & { readonly sourceLocation: SourceLocation },
+  caller: Pick<Element, "name" | "relations">,
+  to: string,
+  rewired: RewiredRelations,
+  syntax: FormatSyntax,
+  readSource?: ReadSource,
+): SourceEdit => {
+  const label = rel.description ?? "";
+  const key = JSON.stringify([caller.name, to, label]);
+  const isRepeated =
+    rewired.has(key) ||
+    caller.relations.some(
+      (r) => r.to === to && (r.description ?? "") === label,
+    );
+  if (isRepeated) return { kind: "remove", range: rel.sourceLocation };
+  rewired.add(key);
+  return replaceRelation(
+    rel,
+    caller.name,
+    caller.name,
+    to,
+    // The DB protocol (SQL, PostgreSQL…) described the old edge; the new
+    // one is a call to a repo or a service, so it is dropped.
+    { description: rel.description, tags: rel.tags },
+    syntax,
+    readSource,
+  );
+};
 
 /**
  * Replace `rel` (declared on `originalFrom`) with a relation `from → to`

@@ -31,7 +31,8 @@ import {
   ownCallers,
   SERVICE_KINDS,
 } from "./lib/elementRoles";
-import { insertLinesAfter, replaceRelation } from "./lib/fixText";
+import type { RewiredRelations } from "./lib/fixText";
+import { insertLinesAfter, redirectRelation } from "./lib/fixText";
 import {
   DEFAULT_RELAY_NAME_PATTERNS,
   DEFAULT_REPO_NAME_PATTERNS,
@@ -237,11 +238,19 @@ interface CrudFixRun {
   readonly options: CrudOptions | undefined;
   readonly convention: NamingConvention;
   readonly planned: PlannedRelations;
+  readonly rewired: RewiredRelations;
   readonly removed: PlannedRelations;
   readonly readSource: FixContext["readSource"];
   readonly elementBoundaryMap: Map<string, Boundary>;
-  /** DB name → repo this run creates for it (declared by the first fix). */
-  readonly createdRepos: Map<string, string>;
+  /**
+   * DB name → repo this run creates for it. Every fix that calls the repo
+   * carries its declaration: the CLI keeps one copy and applies the others
+   * only together with it.
+   */
+  readonly createdRepos: Map<
+    string,
+    { readonly name: string; readonly declaration: SourceEdit }
+  >;
   /** DBs that get a new repo somewhere in this run. */
   readonly pendingRepos: ReadonlySet<string>;
   /** DB name → existing repos reaching it, tagged ones first. */
@@ -355,22 +364,14 @@ const fixNonRepoAccessesDb = (
   // What each rewired DB edge now goes through — for the fix description,
   // which has to name the real target (a repo, or another context's API).
   const routes: string[] = [];
+  // DBs whose new repo this very fix already declares.
+  const declared = new Set<string>();
 
   const reroute = (
     rel: Relation & { readonly sourceLocation: SourceLocation },
     to: string,
   ): SourceEdit =>
-    // The DB protocol (SQL, PostgreSQL…) described the old edge; the new
-    // one is a call to a repo or a service, so it is dropped.
-    replaceRelation(
-      rel,
-      accessor.name,
-      accessor.name,
-      to,
-      { description: rel.description, tags: rel.tags },
-      syntax,
-      readSource,
-    );
+    redirectRelation(rel, accessor, to, run.rewired, syntax, readSource);
 
   const edits: SourceEdit[] = dbRels.flatMap((rel): SourceEdit[] => {
     const db = targetOf(model, rel);
@@ -464,15 +465,20 @@ const fixNonRepoAccessesDb = (
     // A repo another accessor's fix declares in this run: just use it.
     const created = run.createdRepos.get(db.name);
     if (created !== undefined) {
-      routes.push(`${db.name} via new repo ${created}`);
-      return [reroute(located, created)];
+      routes.push(`${db.name} via new repo ${created.name}`);
+      const isDeclared = declared.has(db.name);
+      declared.add(db.name);
+      return [
+        ...(isDeclared ? [] : [created.declaration]),
+        reroute(located, created.name),
+      ];
     }
 
     const repoName = deriveRepoName(db.name, run.convention);
     if (
       repoName in model.elements ||
       repoName in model.boundaries ||
-      [...run.createdRepos.values()].includes(repoName)
+      [...run.createdRepos.values()].some((r) => r.name === repoName)
     ) {
       consola.warn(
         `fix crud: cannot create repo for "${db.name}" — "${repoName}" already exists`,
@@ -503,10 +509,16 @@ const fixNonRepoAccessesDb = (
         technology: rel.technology,
       }),
     ];
-    run.createdRepos.set(db.name, repoName);
+    const declaration = insertLinesAfter(
+      db.sourceLocation,
+      newDecls,
+      readSource,
+    );
+    run.createdRepos.set(db.name, { name: repoName, declaration });
+    declared.add(db.name);
     routes.push(`${db.name} via new repo ${repoName}`);
     return [
-      insertLinesAfter(db.sourceLocation, newDecls, readSource),
+      declaration,
       // accessor → repo is a service call whose protocol the model
       // doesn't know yet.
       reroute(located, repoName),
@@ -635,7 +647,8 @@ Rel(orders_repo, orders_db, "SQL")`,
       readSource: ctx.readSource,
       elementBoundaryMap: buildElementContextMap(model),
       reposByDb: indexReposByDb(model, options),
-      createdRepos: new Map<string, string>(),
+      createdRepos: new Map(),
+      rewired: new Set<string>(),
     };
     const run: CrudFixRun = {
       ...base,
