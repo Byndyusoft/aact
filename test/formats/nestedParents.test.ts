@@ -144,6 +144,18 @@ describe("relations of a parent — diff", () => {
     ]);
   });
 
+  it("follows a renamed system into its relations", () => {
+    const renamed = parseSource(
+      DSL.replaceAll(/\bshop\b/g, "store"),
+      "w.dsl",
+    ).model;
+    const { changes } = diff(model, renamed);
+    expect(changes.filter((c) => c.entity === "relation")).toEqual([]);
+    expect(changes).toContainEqual(
+      expect.objectContaining({ entity: "boundary", action: "renamed" }),
+    );
+  });
+
   it("leaves locations out of the patch", () => {
     const { patch } = diff(without, model, { withPatch: true });
     expect(patch?.length).toBeGreaterThan(0);

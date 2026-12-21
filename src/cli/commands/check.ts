@@ -749,6 +749,9 @@ const newIssues = (
     budget.set(key, (budget.get(key) ?? 0) + 1);
   }
   return after.filter((issue) => {
+    // A hint about what the source leaves out, not something it lost: a
+    // fix that names a nested element only changes its list.
+    if (issue.kind === "relations-not-detailed") return false;
     const key = issueKey(issue);
     const left = budget.get(key) ?? 0;
     budget.set(key, left - 1);

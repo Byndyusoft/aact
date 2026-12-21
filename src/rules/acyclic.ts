@@ -1,6 +1,7 @@
 import type { Model, Relation } from "../model";
 import { allElements, boundaryEnd, getElement, nestingOf } from "../model";
-import { cyclicComponents, isDetailedCycle } from "./lib/cycles";
+import type { CycleStep } from "./lib/cycles";
+import { dependencyCycles } from "./lib/cycles";
 import { isAsyncRelation, isOwnSoftware } from "./lib/elementRoles";
 import type { RelatedLocation, RuleDefinition, Violation } from "./types";
 
@@ -76,7 +77,7 @@ const buildGraph = (
  * it — a BFS back to `start`, so the path is the tightest loop.
  */
 const shortestCycle = (
-  graph: Map<string, readonly Relation[]>,
+  graph: ReadonlyMap<string, readonly Relation[]>,
   start: string,
   members: ReadonlySet<string>,
 ): Relation[] => {
@@ -152,28 +153,34 @@ Rel(a, events, "subscribes", $tags="async")`,
 
   check(model, options) {
     const violations: Violation[] = [];
-    const graph = buildGraph(model, options?.includeAsync ?? false);
+    const { graph, components, nested } = dependencyCycles(
+      model,
+      buildGraph(model, options?.includeAsync ?? false),
+    );
 
-    for (const members of cyclicComponents(graph)) {
-      if (isDetailedCycle(model, graph, members)) continue;
-      const start = members[0];
-      const cycle = shortestCycle(graph, start, new Set(members));
-      const names = [start, ...cycle.map((r) => r.to)];
+    const report = (
+      start: string,
+      steps: readonly CycleStep[],
+      members: readonly string[],
+    ): void => {
+      const names = [start, ...steps.map((s) => s.to)];
       // The edges of the cycle itself, so the user / agent can jump along
       // the loop rather than guess which outgoing relation closes it.
-      const related: RelatedLocation[] = [];
-      let from = start;
-      for (const r of cycle) {
-        if (r.sourceLocation && related.length < MAX_RELATED) {
-          related.push({
-            sourceLocation: r.sourceLocation,
-            message: `relation: ${from} → ${r.to}`,
-          });
-        }
-        from = r.to;
-      }
+      const related: RelatedLocation[] = steps
+        .flatMap(({ to, relation }, i) =>
+          relation.sourceLocation
+            ? [
+                {
+                  sourceLocation: relation.sourceLocation,
+                  message: `relation: ${names[i]} → ${to}`,
+                },
+              ]
+            : [],
+        )
+        .slice(0, MAX_RELATED);
       // Members off the reported loop are still part of the tangle.
-      const others = members.length > cycle.length;
+      const others = members.length > steps.length;
+      const first = steps[0].relation.sourceLocation;
       violations.push({
         target: start,
         targetKind: boundaryEnd(model, start)
@@ -184,12 +191,20 @@ Rel(a, events, "subscribes", $tags="async")`,
           (others
             ? `; ${members.length} elements depend on each other: ${formatMembers(members)}`
             : ""),
-        ...(cycle[0].sourceLocation
-          ? { sourceLocation: cycle[0].sourceLocation }
-          : {}),
+        ...(first ? { sourceLocation: first } : {}),
         ...(related.length > 0 ? { relatedLocations: related } : {}),
       });
+    };
+
+    for (const members of components) {
+      const cycle = shortestCycle(graph, members[0], new Set(members));
+      report(
+        members[0],
+        cycle.map((relation) => ({ to: relation.to, relation })),
+        members,
+      );
     }
+    for (const { start, steps } of nested) report(start, steps, []);
 
     return violations;
   },

@@ -1012,3 +1012,184 @@ describe("check --fix — constructs made by a macro", () => {
     expect(result.data.violations.map((v) => v.target)).toEqual(["orders"]);
   });
 });
+
+describe("check --fix — systems and containers with nested elements", () => {
+  const fixed = async (
+    name: string,
+    text: string,
+    rules: AactConfig["rules"],
+  ) => {
+    const file = await source(name, text);
+    const type = name.endsWith(".puml") ? "plantuml" : "structurizr";
+    const result = await executeCheck(
+      { source: { type, path: file }, rules },
+      { fix: true },
+    );
+    return {
+      text: await readFile(file, "utf8"),
+      skipped: (result.diagnostics ?? [])
+        .filter((d) => d.kind === "fix.skipped")
+        .map((d) => d.message),
+    };
+  };
+
+  it("applies a fix that changes a relations-not-detailed hint", async () => {
+    const { text } = await fixed(
+      "a.puml",
+      `Container_Boundary(api, "API") {
+  Component(ctrl, "Controller")
+}
+ContainerDb(shop_db, "Shop DB")
+Rel(api, shop_db, "reads", "SQL")
+Rel(ctrl, shop_db, "reads", "SQL")
+`,
+      { crud: true },
+    );
+    expect(text).toContain("Rel(ctrl, shop_repo,");
+    expect(text).toContain('Rel(api, shop_db, "reads", "SQL")');
+  });
+
+  it("points at an ACL drawn with its components instead of adding one", async () => {
+    const before = `Container(orders, "Orders")
+Container_Boundary(crm_acl, "CRM ACL", $tags="acl") {
+  Component(client, "Client")
+}
+System_Ext(crm, "CRM")
+Rel(orders, crm, "x")
+Rel(client, crm, "calls", "HTTPS")
+`;
+    const { text, skipped } = await fixed("b.puml", before, { acl: true });
+    expect(text).toContain(before);
+    expect(skipped).toEqual([
+      expect.stringContaining('"crm_acl" already fronts crm'),
+    ]);
+  });
+
+  it("does not declare an ACL under the name of a boundary", async () => {
+    const { text, skipped } = await fixed(
+      "c.puml",
+      `Container(orders, "Orders")
+System_Boundary(crm_acl, "Something else") {
+  Container(x, "X")
+}
+System_Ext(crm, "CRM")
+Rel(orders, crm, "x")
+`,
+      { acl: { tag: "adapter", namePatterns: [] } },
+    );
+    expect(text.match(/crm_acl/g)).toHaveLength(1);
+    expect(skipped).toEqual([expect.stringContaining("already exists")]);
+  });
+
+  it("says so when the external system has containers", async () => {
+    const { skipped } = await fixed(
+      "d.dsl",
+      `workspace {
+  model {
+    crm = softwareSystem "CRM" "" "External" {
+      web = container "Web"
+    }
+    orders = softwareSystem "Orders"
+    orders -> crm "Syncs"
+  }
+}
+`,
+      { acl: true },
+    );
+    expect(skipped).toEqual([expect.stringContaining("skipping orders → crm")]);
+  });
+
+  it("declares a new ACL next to the container, not inside another", async () => {
+    const { text } = await fixed(
+      "e.dsl",
+      `workspace {
+  model {
+    crm = softwareSystem "CRM" "" "External"
+    shop = softwareSystem "Shop" {
+      api = container "API" {
+        ctl = component "Controller"
+      }
+      web = container "Web"
+    }
+    ctl -> crm "Reads"
+    web -> crm "Reads"
+  }
+}
+`,
+      { acl: true },
+    );
+    expect(text).toContain('      crm_acl = container "CRM ACL"');
+    expect(text).toContain("ctl -> crm_acl");
+    expect(text).toContain("web -> crm_acl");
+  });
+
+  it("puts an ACL shared by two containers next to them", async () => {
+    const { text } = await fixed(
+      "h.dsl",
+      `workspace {
+  model {
+    crm = softwareSystem "CRM" "" "External"
+    shop = softwareSystem "Shop" {
+      api = container "API" {
+        ctl = component "Controller"
+      }
+      web = container "Web" {
+        page = component "Page"
+      }
+    }
+    api -> web "Renders"
+    ctl -> crm "Reads"
+    page -> crm "Reads"
+  }
+}
+`,
+      { acl: true, acyclic: true },
+    );
+    expect(text).toContain('\n      crm_acl = container "CRM ACL"');
+    expect(text).toContain("ctl -> crm_acl");
+    expect(text).toContain("page -> crm_acl");
+    expect(text.indexOf("crm_acl =")).toBeLessThan(
+      text.indexOf("ctl -> crm_acl"),
+    );
+  });
+
+  it.each([
+    ["one that calls the system", 'Rel(crm_acl, crm, "calls")\n'],
+    ["one known by its name", ""],
+  ])("does not close a cycle through an ACL — %s", async (_, calls) => {
+    const { text, skipped } = await fixed(
+      "f.puml",
+      `Container(orders, "Orders")
+Container(crm_acl, "CRM ACL", $tags="acl")
+System_Ext(crm, "CRM")
+Rel(orders, crm, "x")
+Rel(crm_acl, orders, "notifies")
+${calls}`,
+      { acl: true },
+    );
+    expect(text).toContain('Rel(orders, crm, "x")');
+    expect(skipped).toEqual([
+      expect.stringContaining("would create a dependency cycle"),
+    ]);
+  });
+
+  it("does not close a cycle through the container around a repo", async () => {
+    const { text, skipped } = await fixed(
+      "g.puml",
+      `Container(web, "Web")
+Container_Boundary(core, "Core") {
+  Component(core_repo, "Repo", $tags="repo")
+}
+ContainerDb(core_db, "DB")
+Rel(core, web, "notifies")
+Rel(core_repo, core_db, "SQL")
+Rel(web, core_db, "SQL")
+`,
+      { crud: true },
+    );
+    expect(text).toContain('Rel(web, core_db, "SQL")');
+    expect(skipped).toEqual([
+      expect.stringContaining("would create a dependency cycle"),
+    ]);
+  });
+});

@@ -9,10 +9,12 @@ import {
   resolveRedirectTarget,
 } from "./lib/boundaryUtils";
 import {
+  containerOf,
   hasAnyTag,
   hasTag,
   isOwnSoftware,
   ownCallers,
+  SERVICE_KINDS,
 } from "./lib/elementRoles";
 import { replaceRelation } from "./lib/fixText";
 import {
@@ -49,7 +51,7 @@ const DEFAULT_OWNER_TAGS: readonly string[] = ["repo", "relay"];
 
 /** Explicit owner tag (case-insensitive). */
 const hasOwnerTag = (
-  element: Element,
+  element: Pick<Element, "name" | "tags">,
   options: DbPerServiceOptions | undefined,
 ): boolean => hasAnyTag(element.tags, options?.ownerTags ?? DEFAULT_OWNER_TAGS);
 
@@ -69,7 +71,7 @@ const isRelay = (
 
 /** Owner identity: explicit tag OR name-convention match. */
 const isOwner = (
-  element: Element,
+  element: Pick<Element, "name" | "tags">,
   options: DbPerServiceOptions | undefined,
 ): boolean =>
   hasOwnerTag(element, options) ||
@@ -216,18 +218,26 @@ Rel(orders_repo, orders_db, "SQL")`,
     // offending accessor edge as a related location.
     interface AccessorEdge {
       readonly name: string;
+      readonly owner: string;
       readonly edgeLocation: SourceLocation | undefined;
     }
     const dbAccessMap = new Map<string, AccessorEdge[]>();
 
     // Only our own services own databases; relays ride along with the
     // owner (transactional outbox) and don't make a DB shared.
-    for (const element of ownCallers(model, ["Container"])) {
+    for (const element of ownCallers(model, SERVICE_KINDS)) {
+      const { container } = element;
       if (isRelay(element, options)) continue;
+      if (container && isRelay(container, options)) continue;
       for (const rel of element.relations) {
         if (isOwnDatabase(targetOf(model, rel))) {
           const existing = dbAccessMap.get(rel.to);
-          const edge = { name: element.name, edgeLocation: rel.sourceLocation };
+          const edge = {
+            name: element.name,
+            // Components of one container are one owner.
+            owner: (container ?? element).name,
+            edgeLocation: rel.sourceLocation,
+          };
           if (existing) existing.push(edge);
           else dbAccessMap.set(rel.to, [edge]);
         }
@@ -238,7 +248,7 @@ Rel(orders_repo, orders_db, "SQL")`,
       // Ownership is per element: one accessor with several edges to the
       // DB (reads + writes) is still a single owner.
       const accessorNames = [...new Set(accessorEdges.map((a) => a.name))];
-      if (accessorNames.length <= 1) continue;
+      if (new Set(accessorEdges.map((a) => a.owner)).size <= 1) continue;
 
       const dbElement = getElement(model, dbName);
       const related: RelatedLocation[] = [];
@@ -275,7 +285,7 @@ Rel(orders_repo, orders_db, "SQL")`,
     const removed = ctx.plannedRemovals ?? createPlannedRelations();
     const results: FixResult[] = [];
     const accessorsByDb = indexAccessors(model, options);
-    const containerAccessors = ownCallers(model, ["Container"]).filter(
+    const containerAccessors = ownCallers(model, SERVICE_KINDS).filter(
       (c) => c.targetKind === "boundary" && !isRelay(c, options),
     );
 
@@ -300,15 +310,21 @@ Rel(orders_repo, orders_db, "SQL")`,
       if (!resolved) continue;
       const { owner, note } = resolved;
 
+      // Components of the owning container are the same owner.
+      const ownerOf = (e: Element): string => (containerOf(model, e) ?? e).name;
       // Where the rewired edges actually go — owner or the owning context's API.
       const targets = new Set<string>();
       const edits: SourceEdit[] = accessors
-        .filter((c) => c !== owner)
+        .filter((c) => c !== owner && ownerOf(c) !== ownerOf(owner))
         .flatMap((accessor): SourceEdit[] => {
           // Another repo/relay is a co-owner, not a consumer: routing it
           // through `owner` would make one repo call another. Which one
           // keeps the DB is a design decision, not a rewrite.
-          if (isOwner(accessor, options)) {
+          const container = containerOf(model, accessor);
+          if (
+            isOwner(accessor, options) ||
+            (container && isOwner(container, options))
+          ) {
             consola.warn(
               `fix dbPerService: "${accessor.name}" also owns ${db.name} — not redirecting it through ${owner.name}; merge or split the owners manually`,
             );

@@ -52,7 +52,26 @@ export interface Caller {
   readonly relations: readonly Relation[];
   /** Elements nested in it; empty for an element. */
   readonly inside: readonly Element[];
+  /** The container a component is part of. */
+  readonly container?: Boundary;
 }
+
+/**
+ * The container a component is part of. Its role is the component's too:
+ * what a repo or an ACL does is done by the components inside. Only for
+ * components — `Container_Boundary` around containers is a grouping.
+ */
+export const containerOf = (
+  model: Model,
+  element: Element,
+): Boundary | undefined => {
+  if (!element.kind.startsWith("Component")) return undefined;
+  for (const name of nestingOf(model).ancestorsOf(element.name)) {
+    const boundary = model.boundaries[name];
+    if (boundary?.kind === "Container") return boundary;
+  }
+  return undefined;
+};
 
 /**
  * Our own callers: every element that is our software, then our own
@@ -76,6 +95,7 @@ export const ownCallers = (
         targetKind: "element",
         relations: notDetailed(e.name, e.relations),
         inside: [],
+        container: containerOf(model, e),
       })),
     ...Object.values(model.boundaries)
       .filter(
@@ -93,6 +113,26 @@ export const ownCallers = (
         inside: nesting.elementsIn(b),
       })),
   ];
+};
+
+/** Systems and containers: what a rule about services is about, whether
+ * or not the nested elements are described. */
+export const SERVICE_KINDS: readonly Boundary["kind"][] = [
+  "System",
+  "Container",
+];
+
+/** Whether a relation ends at our own software: an element, or a system
+ * or container with nested elements. */
+export const isOwnTarget = (model: Model, name: string): boolean => {
+  const element = model.elements[name];
+  if (element) return isOwnSoftware(element);
+  const boundary = boundaryEnd(model, name);
+  return (
+    boundary !== undefined &&
+    SERVICE_KINDS.includes(boundary.kind) &&
+    !nestingOf(model).isExternal(boundary)
+  );
 };
 
 /**

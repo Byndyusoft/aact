@@ -14,7 +14,7 @@ import {
   isDatabaseElement,
   nestingOf,
 } from "./model";
-import { cyclicComponents, isDetailedCycle } from "./rules/lib/cycles";
+import { dependencyCycles } from "./rules/lib/cycles";
 import { matchesAnyName } from "./rules/lib/namingPatterns";
 
 export interface CouplingRelation {
@@ -204,7 +204,10 @@ const boundariesByElement = (
   ): void => {
     if (visited.has(boundary.name)) return;
     visited.add(boundary.name);
-    for (const name of [boundary.name, ...boundary.elementNames]) {
+    const names = boundaryEnd(model, boundary.name)
+      ? [boundary.name, ...boundary.elementNames]
+      : boundary.elementNames;
+    for (const name of names) {
       const owners = byElement.get(name) ?? new Set();
       owners.add(owner);
       byElement.set(name, owners);
@@ -372,20 +375,23 @@ const findCycles = (model: Model): CyclesInfo => {
     ),
   ];
   const names = new Set(nodes.map((e) => e.name));
-  const graph = new Map<string, readonly Relation[]>(
+  const edges = new Map<string, readonly Relation[]>(
     nodes.map((e) => [
       e.name,
       (e.relations ?? []).filter((r) => names.has(r.to)),
     ]),
   );
-  const cycles = cyclicComponents(graph).filter(
-    (c) => c.length > 1 && !isDetailedCycle(model, graph, c),
-  );
+  const { graph, components, nested } = dependencyCycles(model, edges);
+  const cycles = components.filter((c) => c.length > 1);
   let smallest: readonly string[] | null = null;
   for (const members of cycles) {
     smallest = shortestCycleIn(members, graph, smallest);
   }
-  return { count: cycles.length, smallest };
+  for (const { start, steps } of nested) {
+    if (smallest && smallest.length <= steps.length) continue;
+    smallest = [start, ...steps.slice(0, -1).map((s) => s.to)];
+  }
+  return { count: cycles.length + nested.length, smallest };
 };
 
 /**

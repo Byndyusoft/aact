@@ -1,8 +1,31 @@
 import consola from "consola";
 
-import type { Element, Model, Relation, SourceLocation } from "../model";
-import { allElements, getElement, targetOf } from "../model";
-import { foreignTarget, hasTag, ownCallers } from "./lib/elementRoles";
+import type {
+  Boundary,
+  Element,
+  Model,
+  Relation,
+  SourceLocation,
+} from "../model";
+import {
+  allElements,
+  boundaryEnd,
+  getElement,
+  nestingOf,
+  targetOf,
+} from "../model";
+import {
+  createPlannedRelations,
+  planRelation,
+  reaches,
+} from "./lib/boundaryUtils";
+import {
+  containerOf,
+  foreignTarget,
+  hasTag,
+  ownCallers,
+  SERVICE_KINDS,
+} from "./lib/elementRoles";
 import { insertLinesAfter, isWithin, replaceRelation } from "./lib/fixText";
 import {
   DEFAULT_ACL_NAME_PATTERNS,
@@ -83,7 +106,7 @@ const looksLikeGateway = (element: Element): boolean =>
   );
 
 /** The ACL lives on the same C4 level as the element it fronts. */
-const aclKindFor = (kind: Element["kind"]): Element["kind"] => {
+const aclKindFor = (kind: Anchor["kind"]): Element["kind"] => {
   if (kind.startsWith("Component")) return "Component";
   return kind === "System" ? "System" : "Container";
 };
@@ -111,10 +134,14 @@ interface Call {
   readonly rel: Located<Relation>;
 }
 
+type Anchor = Located<Pick<Element, "name" | "kind"> | Boundary>;
+
 /** What one external system's ACL needs: who calls it, and the ACL. */
 interface Plan {
   readonly external: Element;
   readonly calls: readonly Call[];
+  /** A new ACL is declared next to this caller, on its C4 level. */
+  readonly anchor: Anchor;
   readonly acl: string;
   /** Existing ACL declaration, or `undefined` when the fix declares it. */
   readonly existing?: Located<Element>;
@@ -146,6 +173,44 @@ const findFrontingAcl = (
     }))
     .sort((a, b) => a.others - b.others || a.e.name.localeCompare(b.e.name))
     .at(0)?.e;
+
+/**
+ * Where a new ACL goes: next to the first caller in the source. If a
+ * system or container calls too, next to that rather than to a component;
+ * if the callers are components of several containers, next to the first
+ * of those. An ACL inside one container is not for the others to use.
+ */
+const anchorOf = (model: Model, calls: readonly Call[]): Anchor => {
+  const consumers = calls.map((c) => c.consumer);
+  const outer = consumers.filter((c) => !c.kind.startsWith("Component"));
+  const [head, ...rest] = outer.length > 0 ? outer : consumers;
+  let first = head;
+  for (const consumer of rest) {
+    if (isBefore(consumer.sourceLocation, first.sourceLocation))
+      first = consumer;
+  }
+  if (outer.length > 0) return first;
+  const container = containerOf(model, first);
+  const isShared = consumers.some((c) => containerOf(model, c) !== container);
+  return isShared && container && hasLocation(container) ? container : first;
+};
+
+/**
+ * An ACL in front of `external` that is drawn with its components: a
+ * `Boundary`, so there is no single element to route callers through.
+ */
+const findFrontingAclBoundary = (
+  model: Model,
+  external: string,
+  options: AclOptions | undefined,
+): Boundary | undefined =>
+  Object.values(model.boundaries).find(
+    (b) =>
+      isAcl(b, options) &&
+      [b, ...nestingOf(model).elementsIn(b)].some((e) =>
+        e.relations?.some((r) => r.to === external),
+      ),
+  );
 
 /**
  * Anti-corruption Layer: контейнер, который зовёт внешние системы, должен
@@ -183,15 +248,17 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
   check(model, options) {
     const violations: Violation[] = [];
 
-    for (const element of ownCallers(model, ["System", "Container"])) {
+    for (const element of ownCallers(model, SERVICE_KINDS)) {
       const externalRelations = element.relations.filter((r) =>
         foreignTarget(model, r),
       );
       // A relation that doesn't say which nested element makes the call
       // may well start at the ACL among them.
-      const hasAcl = [element, ...element.inside].some((e) =>
-        isAcl(e, options),
-      );
+      const hasAcl = [
+        element,
+        ...element.inside,
+        ...(element.container ? [element.container] : []),
+      ].some((e) => isAcl(e, options));
 
       if (!hasAcl && externalRelations.length > 0) {
         const targets = [...new Set(externalRelations.map((r) => r.to))];
@@ -244,6 +311,12 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
     for (const violation of violations) {
       const element = model.elements[violation.target];
       if (!element || !hasLocation(element) || !needsAcl(element)) continue;
+      for (const rel of element.relations) {
+        if (!boundaryEnd(model, rel.to) || !foreignTarget(model, rel)) continue;
+        consola.warn(
+          `fix acl: skipping ${element.name} → ${rel.to} — ${rel.to} has nested elements; put an ACL in front of it by hand`,
+        );
+      }
       const located = foreignRelations(model, element).filter(hasLocation);
       if (located.length === 0) continue;
       if (looksLikeGateway(element)) {
@@ -259,23 +332,59 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
       }
     }
 
+    const plannedRelations = ctx.plannedRelations ?? createPlannedRelations();
+    const plannedRemovals = ctx.plannedRemovals ?? createPlannedRelations();
+    const closesCycle = (consumer: Element, acl: string): boolean => {
+      if (
+        !reaches(model, acl, consumer.name, plannedRelations, plannedRemovals)
+      ) {
+        planRelation(plannedRelations, consumer.name, acl);
+        return false;
+      }
+      consola.warn(
+        `fix acl: routing ${consumer.name} through ${acl} would create a dependency cycle (${acl} already reaches ${consumer.name}) — fix manually`,
+      );
+      return true;
+    };
+
     const plans: Plan[] = [];
     const planned = new Set<string>();
+    const reuse = (
+      external: Element,
+      calls: readonly Call[],
+      existing: Located<Element>,
+    ): void => {
+      const acl = existing.name;
+      const safe = calls.filter(({ consumer }) => !closesCycle(consumer, acl));
+      if (safe.length === 0) return;
+      const anchor = safe[0].consumer;
+      plans.push({ external, calls: safe, anchor, acl, existing });
+    };
     for (const [externalName, calls] of byExternal) {
       const external = model.elements[externalName];
       const fronting = findFrontingAcl(model, externalName, options);
       if (fronting) {
         if (!hasLocation(fronting)) continue;
-        plans.push({ external, calls, acl: fronting.name, existing: fronting });
+        reuse(external, calls, fronting);
+        continue;
+      }
+      const drawnInside = findFrontingAclBoundary(model, externalName, options);
+      if (drawnInside) {
+        consola.warn(
+          `fix acl: "${drawnInside.name}" already fronts ${externalName} and has nested elements — point ${calls.map((c) => c.consumer.name).join(", ")} at it manually`,
+        );
         continue;
       }
       // Declared in the first caller's scope, named after what it wraps.
-      const anchor = calls[0].consumer.name;
-      const { scope } = splitScopedName(anchor);
+      const anchor = anchorOf(model, calls);
+      const { scope } = splitScopedName(anchor.name);
       const { local } = splitScopedName(externalName);
       const acl = scope + joinName(local, "acl", convention);
       const clash = model.elements[acl];
-      if (clash && !(isAcl(clash, options) && hasLocation(clash))) {
+      const isTaken =
+        acl in model.boundaries ||
+        (clash && !(isAcl(clash, options) && hasLocation(clash)));
+      if (isTaken) {
         consola.warn(
           `fix acl: skipping ${externalName} — ${acl} already exists and is not an ACL`,
         );
@@ -288,11 +397,11 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
         continue;
       }
       planned.add(acl);
-      plans.push(
-        clash && hasLocation(clash)
-          ? { external, calls, acl, existing: clash }
-          : { external, calls, acl },
-      );
+      if (clash && hasLocation(clash)) {
+        reuse(external, calls, clash);
+      } else {
+        plans.push({ external, calls, anchor, acl });
+      }
     }
 
     return buildFixes(plans, ctx, tag);
@@ -338,11 +447,7 @@ const buildFixes = (
   const otherEdits = plans.map((): SourceEdit[] => []);
 
   plans.forEach((plan, index) => {
-    let first = plan.calls[0].consumer.sourceLocation;
-    for (const { consumer } of plan.calls) {
-      if (isBefore(consumer.sourceLocation, first))
-        first = consumer.sourceLocation;
-    }
+    const first = plan.anchor.sourceLocation;
     // Where the ACL is (or will be) declared.
     const aclAt = plan.existing?.sourceLocation ?? first;
     if (!plan.existing) {
@@ -350,7 +455,7 @@ const buildFixes = (
         syntax.containerDecl({
           name: plan.acl,
           label: `${plan.external.label} ACL`,
-          kind: aclKindFor(plan.calls[0].consumer.kind),
+          kind: aclKindFor(plan.anchor.kind),
           external: false,
           description: "",
           tags: [tag],
@@ -368,7 +473,11 @@ const buildFixes = (
       // same declaration (C4-PUML `BiRel`) is a two-way integration: the
       // ACL takes both directions.
       const twoWay = rels.some((rel) => isBidirectional(model, consumer, rel));
-      const at = block(later(consumer.sourceLocation, aclAt), index);
+      // A caller nested in the container the ACL follows comes before it.
+      const after = isWithin(consumer.sourceLocation, aclAt)
+        ? aclAt
+        : later(consumer.sourceLocation, aclAt);
+      const at = block(after, index);
       const alreadyHops = consumer.relations.some((r) => r.to === plan.acl);
       if (!alreadyHops) {
         const labels = [

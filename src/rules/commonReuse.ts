@@ -1,6 +1,6 @@
 import type { Boundary, Model, SourceLocation } from "../model";
-import { allElements } from "../model";
-import { isOwnSoftware } from "./lib/elementRoles";
+import { boundaryEnd, nestingOf } from "../model";
+import { ownCallers, SERVICE_KINDS } from "./lib/elementRoles";
 import type { RuleDefinition, Violation } from "./types";
 
 /** Reserved options shape — `Record<string, never>` rejects unknown
@@ -27,6 +27,13 @@ const buildBoundaryLookup = (model: Model): Map<string, Boundary> => {
   for (const boundary of Object.values(model.boundaries)) {
     for (const containerName of boundary.elementNames) {
       map.set(containerName, boundary);
+    }
+    // A nested system or container is part of its parent too; it matters
+    // for the relations that end at it rather than at something inside.
+    for (const nested of boundary.boundaryNames) {
+      if (nested !== boundary.name && boundaryEnd(model, nested)) {
+        map.set(nested, boundary);
+      }
     }
   }
   return map;
@@ -59,12 +66,11 @@ const collectPublicAndUsage = (
   const publicOf = new Map<Boundary, Set<string>>();
   const usageByKey = new Map<string, Usage>();
 
-  for (const source of allElements(model)) {
-    if (!isOwnSoftware(source)) continue;
+  for (const source of ownCallers(model, SERVICE_KINDS)) {
     const srcBoundary = boundaryOf.get(source.name);
     const consumer: Consumer = srcBoundary
       ? { name: srcBoundary.name, kind: "boundary" }
-      : { name: source.name, kind: "element" };
+      : { name: source.name, kind: source.targetKind };
 
     for (const rel of source.relations) {
       const tgtBoundary = boundaryOf.get(rel.to);
@@ -129,6 +135,7 @@ Rel(orders, tax, "")`,
   adrPath: "ADRs/Common Reuse Principle.md",
 
   check(model) {
+    const nesting = nestingOf(model);
     const boundaryOf = buildBoundaryLookup(model);
     const { publicOf, usages } = collectPublicAndUsage(model, boundaryOf);
     const violations: Violation[] = [];
@@ -137,7 +144,14 @@ Rel(orders, tax, "")`,
       const pubNames = publicOf.get(provider)!;
       if (used.size >= pubNames.size) continue;
 
-      const missing = [...pubNames].filter((n) => !used.has(n));
+      // A nested container next to what it uses is itself a public part of
+      // the provider, and nobody reuses itself.
+      const own = new Set([
+        consumer.name,
+        ...nesting.ancestorsOf(consumer.name),
+      ]);
+      const missing = [...pubNames].filter((n) => !used.has(n) && !own.has(n));
+      if (missing.length === 0) continue;
       violations.push({
         target: consumer.name,
         targetKind: consumer.kind,

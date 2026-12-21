@@ -1486,6 +1486,13 @@ export const computeDiff = (
     tracker,
   );
   const boundaryChanges = diffBoundaries(baseline, current, options, tracker);
+  // A relation may end at a boundary, or start at one. An element of the
+  // same name owns the relations written on that name.
+  for (const change of boundaryChanges) {
+    if (change.action !== "renamed" || !change.previousName) continue;
+    if (change.previousName in baseline.elements) continue;
+    renameMap.set(change.previousName, change.name);
+  }
   const relationChanges = diffRelations(baseline, current, renameMap);
   const workspaceChanges = diffWorkspace(baseline.workspace, current.workspace);
 

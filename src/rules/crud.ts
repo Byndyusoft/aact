@@ -13,6 +13,7 @@ import {
   boundaryEnd,
   getElement,
   isDatabaseElement,
+  nestingOf,
   targetOf,
 } from "../model";
 import type { PlannedRelations } from "./lib/boundaryUtils";
@@ -23,10 +24,12 @@ import {
 } from "./lib/boundaryUtils";
 import type { Caller } from "./lib/elementRoles";
 import {
+  containerOf,
   hasAnyTag,
   hasTag,
   isOwnSoftware,
   ownCallers,
+  SERVICE_KINDS,
 } from "./lib/elementRoles";
 import { insertLinesAfter, replaceRelation } from "./lib/fixText";
 import {
@@ -100,8 +103,11 @@ const forbiddenRepoRelations = (
   model: Model,
   options: CrudOptions | undefined,
 ): readonly Relation[] => {
-  const relay = isRelay(repo, options);
+  const relay = plays(repo, (e) => isRelay(e, options));
+  const own = repo.container ? nestingOf(model).elementsIn(repo.container) : [];
   return repo.relations.filter((r) => {
+    // Components of one repo work together.
+    if (own.some((e) => e.name === r.to)) return false;
     const target = targetOf(model, r);
     if (isDatabaseElement(target)) return false;
     const boundary = boundaryEnd(model, r.to);
@@ -109,6 +115,11 @@ const forbiddenRepoRelations = (
     return !(relay && isQueueElement(target));
   });
 };
+
+/** Whether the caller, or the container it is a component of, has a role. */
+const plays = (caller: Caller, hasRole: (e: Named) => boolean): boolean =>
+  hasRole(caller) ||
+  (caller.container !== undefined && hasRole(caller.container));
 
 /** A store drawn with its schemas or tables inside is a boundary, and a
  * boundary has no `ContainerDb` kind — recognise it the way it is named. */
@@ -274,6 +285,21 @@ const findExistingRepo = (
 ): Element | undefined =>
   run.reposByDb.get(db.name)?.find((c) => c !== accessor);
 
+/** A repo for `db` drawn with its components, so a boundary. */
+const findRepoBoundary = (
+  model: Model,
+  db: Element,
+  options: CrudOptions | undefined,
+): Boundary | undefined =>
+  Object.values(model.boundaries).find(
+    (b) =>
+      isRepo(b, options) &&
+      !isRelay(b, options) &&
+      [b, ...nestingOf(model).elementsIn(b)].some((e) =>
+        e.relations?.some((r) => r.to === db.name),
+      ),
+  );
+
 /**
  * DBs that this run fronts with a new repo: a same-context accessor reaches
  * one directly and no repo exists yet. Known up front so a cross-context
@@ -293,6 +319,7 @@ const dbsGettingNewRepo = (
       if (!db.sourceLocation || !rel.sourceLocation) continue;
       if (isCrossBoundary(probe, accessor, db)) continue;
       if (findExistingRepo(probe, accessor, db)) continue;
+      if (findRepoBoundary(run.model, db, run.options)) continue;
       const repoName = deriveRepoName(db.name, run.convention);
       if (repoName in run.model.elements || repoName in run.model.boundaries)
         continue;
@@ -308,7 +335,13 @@ const fixNonRepoAccessesDb = (
 ): FixResult | undefined => {
   const { model, syntax, options, readSource } = run;
   const ownerTags = options?.repoTags ?? DEFAULT_REPO_TAGS;
-  const isOwner = (e: Element): boolean => isRepo(e, options);
+  const isOwner = (e: Element): boolean => {
+    const container = containerOf(model, e);
+    return (
+      isRepo(e, options) ||
+      (container !== undefined && isRepo(container, options))
+    );
+  };
   const dbRels = accessor.relations.filter((r) =>
     isOwnDatabase(targetOf(model, r)),
   );
@@ -388,12 +421,7 @@ const fixNonRepoAccessesDb = (
 
     // A repo drawn with its components is a boundary: adding a second repo
     // next to it would be wrong, and there is no single element to call.
-    const repoContainer = ownCallers(model, ["Container"]).find(
-      (c) =>
-        c.targetKind === "boundary" &&
-        isRepo(c, options) &&
-        c.relations.some((r) => r.to === db.name),
-    );
+    const repoContainer = findRepoBoundary(model, db, options);
     if (repoContainer) {
       consola.warn(
         `fix crud: "${repoContainer.name}" already fronts "${db.name}" and has components inside — point "${accessor.name}" at it manually`,
@@ -521,11 +549,11 @@ Rel(orders_repo, orders_db, "SQL")`,
   check(model, options) {
     const violations: Violation[] = [];
 
-    for (const element of ownCallers(model, ["Container"])) {
+    for (const element of ownCallers(model, SERVICE_KINDS)) {
       const dbRelations = element.relations.filter((r) =>
         isOwnDatabase(targetOf(model, r)),
       );
-      const isRepoContainer = isRepo(element, options);
+      const isRepoContainer = plays(element, (e) => isRepo(e, options));
       // A container whose relation doesn't say which component makes the
       // call may well go through the repository it contains.
       const hasRepoInside = element.inside.some((e) => isRepo(e, options));

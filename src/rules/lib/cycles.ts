@@ -1,5 +1,5 @@
 import type { Model, Relation } from "../../model";
-import { nestingOf } from "../../model";
+import { boundaryEnd, nestingOf } from "../../model";
 
 /** An edge of a dependency graph — a `Relation`, or anything with a target. */
 export interface DependencyEdge {
@@ -78,22 +78,164 @@ export const cyclicComponents = (
     .toSorted((a, b) => byOrder(a[0], b[0]));
 };
 
+type Graph = ReadonlyMap<string, readonly Relation[]>;
+
+const hasBoundaryEnd = (model: Model, from: string, to: string): boolean =>
+  (boundaryEnd(model, from) ?? boundaryEnd(model, to)) !== undefined;
+
+const edgeKey = (from: string, to: string): string =>
+  JSON.stringify([from, to]);
+
 /**
- * Whether every relation inside the component is detailed by relations
- * between nested elements. Such a component repeats, one level up, what
- * the lower level already answers, so it is not reported a second time.
+ * The graph without the relations of parents that a cycle one level down
+ * already reports: with `shop.api ⇄ crm.web` in the source, `shop ⇄ crm`
+ * is the same cycle seen from further away. A detailed relation whose
+ * lower level has no cycle stays — `shop ⇄ crm` can be a cycle between
+ * the systems without being one between their containers.
  */
-export const isDetailedCycle = (
-  model: Model,
-  graph: ReadonlyMap<string, readonly Relation[]>,
-  members: readonly string[],
-): boolean => {
-  const nesting = nestingOf(model);
-  const inside = new Set(members);
-  return members.every((from) =>
-    graph
-      .get(from)!
-      .filter((r) => inside.has(r.to))
-      .every((r) => nesting.isDetailed(from, r)),
+const withoutRepeats = (model: Model, graph: Graph): Graph => {
+  const { ancestorsOf } = nestingOf(model);
+  const componentOf = new Map<string, number>();
+  for (const [i, members] of cyclicComponents(graph).entries()) {
+    for (const name of members) componentOf.set(name, i);
+  }
+  const answered = new Set<string>();
+  for (const [from, relations] of graph) {
+    const component = componentOf.get(from);
+    if (component === undefined) continue;
+    for (const { to } of relations) {
+      if (componentOf.get(to) !== component) continue;
+      const sources = [from, ...ancestorsOf(from)];
+      const targets = [to, ...ancestorsOf(to)];
+      for (const [i, source] of sources.entries()) {
+        for (const [j, target] of targets.entries()) {
+          if (i + j > 0) answered.add(edgeKey(source, target));
+        }
+      }
+    }
+  }
+  if (answered.size === 0) return graph;
+  return new Map(
+    [...graph].map(([from, relations]) => [
+      from,
+      relations.filter(
+        (r) =>
+          !hasBoundaryEnd(model, from, r.to) ||
+          !answered.has(edgeKey(from, r.to)),
+      ),
+    ]),
   );
+};
+
+/** One step of a cycle, named the way the cycle is told. */
+export interface CycleStep {
+  readonly to: string;
+  readonly relation: Relation;
+}
+
+/** A cycle that starts, and ends, at `start`. */
+export interface NestedCycle {
+  readonly start: string;
+  readonly steps: readonly CycleStep[];
+}
+
+/**
+ * Cycles closed inside a system or container: `api -> web` is written on
+ * `api` itself, `web -> api.controller` ends at its component. No path
+ * leads from the component back to `api`, yet the two depend on each
+ * other. Looked for only from relations that nothing details; the two
+ * ends of such a relation stand for everything nested in them.
+ * Like ordinary cycles, those that share a member are reported once.
+ */
+const nestedCycles = (
+  model: Model,
+  graph: Graph,
+  components: readonly (readonly string[])[],
+): NestedCycle[] => {
+  const nesting = nestingOf(model);
+  // Names on a cycle that is already reported. Another cycle through any
+  // of them is the same tangle, and a tangle is reported once.
+  const tangled = new Set<string>(components.flat());
+  const inside = new Map<string, string[]>();
+  for (const name of graph.keys()) {
+    for (const around of [name, ...nesting.ancestorsOf(name)]) {
+      const list = inside.get(around);
+      if (list) list.push(name);
+      else inside.set(around, [name]);
+    }
+  }
+
+  /** Shortest way from everything in `start` to anything in `goal`. */
+  const shortestPath = (
+    start: string,
+    goal: string,
+  ): CycleStep[] | undefined => {
+    const nameOf = (name: string): string => {
+      const names = new Set([name, ...nesting.ancestorsOf(name)]);
+      if (names.has(goal)) return goal;
+      return names.has(start) ? start : name;
+    };
+    const via = new Map<string, { at: string; step: CycleStep }>();
+    const queue = [start];
+    for (const at of queue) {
+      const nodes = at === start ? (inside.get(at) ?? []) : [at];
+      for (const relation of nodes.flatMap((n) => graph.get(n) ?? [])) {
+        const next = nameOf(relation.to);
+        if (next === start || via.has(next)) continue;
+        via.set(next, { at, step: { to: next, relation } });
+        if (next !== goal) {
+          queue.push(next);
+          continue;
+        }
+        const path: CycleStep[] = [];
+        for (let name = goal; name !== start;) {
+          const hop = via.get(name)!;
+          path.unshift(hop.step);
+          name = hop.at;
+        }
+        return path;
+      }
+    }
+    return undefined;
+  };
+
+  const found: NestedCycle[] = [];
+  for (const [from, relations] of graph) {
+    for (const relation of relations) {
+      const { to } = relation;
+      if (tangled.has(from)) break;
+      if (tangled.has(to) || !hasBoundaryEnd(model, from, to)) continue;
+      if (nesting.isDetailed(from, relation)) continue;
+      const back = shortestPath(to, from);
+      if (!back) continue;
+      const steps = [{ to, relation }, ...back];
+      if (!steps.some((s) => tangled.has(s.to))) {
+        found.push({ start: from, steps });
+      }
+      for (const step of steps) tangled.add(step.to);
+    }
+  }
+  return found;
+};
+
+/** Everything `acyclic` and `analyze` need to tell about cycles. */
+export interface DependencyCycles {
+  readonly graph: Graph;
+  readonly components: readonly (readonly string[])[];
+  readonly nested: readonly NestedCycle[];
+}
+
+/**
+ * Cycles of a dependency graph whose nodes are elements and the systems
+ * or containers around them. Every edge has to end at a node.
+ */
+export const dependencyCycles = (
+  model: Model,
+  full: Graph,
+): DependencyCycles => {
+  const hasBoundaries = [...full.keys()].some((n) => boundaryEnd(model, n));
+  const graph = hasBoundaries ? withoutRepeats(model, full) : full;
+  const components = cyclicComponents(graph);
+  const nested = hasBoundaries ? nestedCycles(model, graph, components) : [];
+  return { graph, components, nested };
 };

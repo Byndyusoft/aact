@@ -78,6 +78,7 @@ export {
   buildModel,
   type Element,
   type ElementKind,
+  endOf,
   formatLocation,
   getBoundary,
   getElement,

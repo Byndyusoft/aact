@@ -77,9 +77,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   containers, used to be dropped with a warning, so adding the first
   component to a container could turn a failing `check` green. They are
   in the new optional `Boundary.relations`, and `Relation.to` may name a
-  boundary. `crud`, `dbPerService`, `acl`, `apiGateway`, `acyclic` and
-  `cohesion` read them, and may report more on Structurizr models;
-  `analyze`, `diff`, `generate` and `aact view` show them. A dependency
+  boundary. `crud`, `dbPerService`, `acl`, `apiGateway`, `acyclic`,
+  `cohesion`, `stableDependencies` and `commonReuse` read them, and may
+  report more on Structurizr models; `analyze`, `diff`, `generate` and `aact view` show them. A dependency
   written on both levels counts once, on the lower one. `--fix` only
   reports what it finds there. The codes
   `relationship-source-not-represented` and
@@ -87,6 +87,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead, one `relations-not-detailed` hint per system or container
   lists the relations that do not say which nested element takes part.
   It never asks about the inside of somebody else's system.
+- **`cohesion` does not judge what is not described.** A relation written
+  on a container is not counted as the coupling of its parts, and a
+  parent is no longer compared with children whose elements take part in
+  no relation.
+- **Custom rules: `Relation.to` may now name a boundary**, so
+  `model.elements[relation.to]` can be `undefined` where it never was for
+  Structurizr. Use the new `endOf(model, relation)`, which returns the
+  element or the boundary, or keep `targetOf` and skip `undefined`.
+- **A component has the role of its container.** Inside a container that
+  is a repo or an ACL, components are no longer told to add one, and
+  `apiGateway` and `crud` check them as part of it. `dbPerService` counts
+  the components of one container as one owner.
+- **`acyclic` and `analyze` find cycles across levels**: `shop -> crm`
+  written on the systems and `crm -> shop.api` on a container.
 - **A relation between a parent and its own nested element is dropped**
   with `relation-to-own-part`, as Structurizr rejects it.
 - **An empty `aact.technology` label in Compose** means "no technology",
@@ -123,6 +137,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unquoted workspace name, `!docs .`, a string left unclosed at the end
   of a line, and an archetype used without an identifier
   (`datastore "Orders"`).
+- `acl --fix` could close a dependency cycle, declare a second element
+  under the name of an existing boundary, or put a new ACL on a C4 level
+  Structurizr rejects, which rolled the whole fix back.
+- `diff` reported the relations of a renamed system or container as
+  removed and added.
 - PlantUML: a relation that starts at a boundary was reported as
   starting at an undeclared element.
 - PlantUML: an empty macro argument (`Container(api, "API", )`) and text

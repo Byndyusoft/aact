@@ -1,6 +1,7 @@
-import type { Element } from "../model";
-import { allElements, getElement } from "../model";
-import { isOwnSoftware } from "./lib/elementRoles";
+import type { Model } from "../model";
+import { getBoundary, getElement } from "../model";
+import type { Caller } from "./lib/elementRoles";
+import { isOwnTarget, ownCallers, SERVICE_KINDS } from "./lib/elementRoles";
 import type { RuleDefinition, Violation } from "./types";
 
 /** Reserved options shape — `Record<string, never>` rejects unknown
@@ -13,28 +14,25 @@ export type StableDependenciesOptions = Record<string, never>;
  * к более стабильным (instability = efferent / (afferent + efferent)).
  * Persons and external elements are excluded from the computation: a user
  * calling the web app is not a dependent the web app has to stay stable for.
+ * A system or container with nested elements counts like any other when a
+ * relation is written on it and no nested one details it.
  */
 
 const computeCoupling = (
-  internal: readonly Element[],
-  internalNames: ReadonlySet<string>,
+  model: Model,
+  callers: readonly Caller[],
 ): { ca: Map<string, number>; ce: Map<string, number> } => {
   const ca = new Map<string, number>();
   const ce = new Map<string, number>();
+  const add = (counts: Map<string, number>, name: string): void => {
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  };
 
-  for (const c of internal) {
-    ca.set(c.name, 0);
-    ce.set(c.name, 0);
-  }
-
-  for (const c of internal) {
+  for (const c of callers) {
     for (const rel of c.relations) {
-      // Stryker disable next-line ConditionalExpression
-      if (!internalNames.has(rel.to)) continue;
-      // Stryker disable next-line ArithmeticOperator
-      ce.set(c.name, ce.get(c.name)! + 1);
-      // Stryker disable next-line ArithmeticOperator
-      ca.set(rel.to, ca.get(rel.to)! + 1);
+      if (!isOwnTarget(model, rel.to)) continue;
+      add(ce, c.name);
+      add(ca, rel.to);
     }
   }
 
@@ -75,22 +73,18 @@ Rel(feature_x, user_lib, "")`,
 
     check(model) {
       const violations: Violation[] = [];
-      const internal = allElements(model).filter(isOwnSoftware);
-      const internalNames = new Set(internal.map((c) => c.name));
-      const { ca, ce } = computeCoupling(internal, internalNames);
+      const callers = ownCallers(model, SERVICE_KINDS);
+      const { ca, ce } = computeCoupling(model, callers);
 
+      // Only asked about the ends of a counted relation, so never 0 / 0.
       const instability = (name: string): number => {
-        const afferent = ca.get(name)!;
-        const efferent = ce.get(name)!;
-        // Stryker disable next-line ConditionalExpression
-        if (afferent + efferent === 0) return 1;
-        return efferent / (afferent + efferent);
+        const efferent = ce.get(name) ?? 0;
+        return efferent / ((ca.get(name) ?? 0) + efferent);
       };
 
-      for (const c of internal) {
+      for (const c of callers) {
         for (const rel of c.relations) {
-          // Stryker disable next-line ConditionalExpression
-          if (!internalNames.has(rel.to)) continue;
+          if (!isOwnTarget(model, rel.to)) continue;
           const iSource = instability(c.name);
           const iTarget = instability(rel.to);
           if (iSource < iTarget) {
@@ -99,10 +93,11 @@ Rel(feature_x, user_lib, "")`,
             // line that broke the principle — same precision as crud/
             // acl/acyclic. Falls back to the source container in the
             // CLI layer when the loader didn't populate `sourceLocation`.
-            const target = getElement(model, rel.to);
+            const target =
+              getElement(model, rel.to) ?? getBoundary(model, rel.to);
             violations.push({
               target: c.name,
-              targetKind: "element" as const,
+              targetKind: c.targetKind,
               message: `stable module (I=${iSource.toFixed(2)}) depends on less stable "${rel.to}" (I=${iTarget.toFixed(2)}) — dependencies should point toward stability`,
               ...(rel.sourceLocation
                 ? { sourceLocation: rel.sourceLocation }

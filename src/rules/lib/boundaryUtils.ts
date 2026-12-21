@@ -1,7 +1,13 @@
 import consola from "consola";
 
 import type { Boundary, Element, Model } from "../../model";
-import { allElements, getElement, isDatabaseElement } from "../../model";
+import {
+  allElements,
+  boundaryEnd,
+  getElement,
+  isDatabaseElement,
+  nestingOf,
+} from "../../model";
 
 /**
  * Maps container name → boundary that contains it. Используется fix-функциями
@@ -143,7 +149,7 @@ export const planRelation = (
  * `accessor → db` to `accessor → target` adds the edge accessor → target,
  * which is a cycle exactly when target already reaches accessor.
  */
-const reaches = (
+export const reaches = (
   model: Model,
   from: string,
   to: string,
@@ -159,15 +165,32 @@ const reaches = (
     seen.add(next);
     queue.push(next);
   };
+  // A relation written on a system or container may start or end at any
+  // element inside it (see `nestedCycles`): arriving at one of them means
+  // whatever is written on the parent may follow, and the other way round.
+  // Parents of `to` itself don't count, everything around is inside them.
+  const nesting = nestingOf(model);
+  const around = new Set(nesting.ancestorsOf(to));
   // for-of over a growing array visits what `visit` appends.
   for (const name of queue) {
     if (name === to) return true;
+    const boundary = boundaryEnd(model, name);
+    if (boundary && around.has(name)) return true;
     const gone = removed.get(name);
-    const node = getElement(model, name) ?? model.boundaries[name];
+    const node = getElement(model, name) ?? boundary;
     for (const rel of node?.relations ?? []) {
       if (!gone?.has(rel.to)) visit(rel.to);
     }
     for (const next of planned.get(name) ?? []) visit(next);
+    for (const inner of boundary ? nesting.elementsIn(boundary) : []) {
+      visit(inner.name);
+    }
+    for (const parent of nesting.ancestorsOf(name)) {
+      if (around.has(parent)) break;
+      for (const rel of model.boundaries[parent]?.relations ?? []) {
+        if (!nesting.isDetailed(parent, rel)) visit(rel.to);
+      }
+    }
   }
   return false;
 };

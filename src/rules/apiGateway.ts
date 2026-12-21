@@ -1,5 +1,10 @@
 import type { Element } from "../model";
-import { foreignTarget, hasTag, ownCallers } from "./lib/elementRoles";
+import {
+  foreignTarget,
+  hasTag,
+  ownCallers,
+  SERVICE_KINDS,
+} from "./lib/elementRoles";
 import {
   DEFAULT_ACL_NAME_PATTERNS,
   matchesAnyName,
@@ -75,8 +80,11 @@ Rel(payment_acl, payment_api, "POST", "HTTPS via API Gateway")`,
       : /gateway/i;
     const violations: Violation[] = [];
 
-    for (const element of ownCallers(model, ["Container"])) {
-      if (!isAcl(element, options)) continue;
+    for (const element of ownCallers(model, SERVICE_KINDS)) {
+      const isAdapter =
+        isAcl(element, options) ||
+        (element.container && isAcl(element.container, options));
+      if (!isAdapter) continue;
 
       for (const rel of element.relations) {
         const target = foreignTarget(model, rel);
