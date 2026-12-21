@@ -77,12 +77,14 @@ export interface ChevrotainParseResult extends LoadResult {
 export const parseSource = (
   text: string,
   filePath: string,
+  /** Macros left unexpanded by the preprocessor. */
+  skipCalls?: ReadonlySet<string>,
 ): ChevrotainParseResult => {
   // 1. Strip preprocessor / opaque / deployment / multi-diagram noise.
   //    Byte-length preserved — every offset on every downstream AST
   //    range still points at the right character in the original
   //    user file.
-  const pre = preParse(text, filePath);
+  const pre = preParse(text, filePath, skipCalls);
   if (pre.errors.length > 0) {
     return {
       model: emptyModel(),

@@ -41,7 +41,7 @@ describe("PlantUML load — include handling", () => {
     const file = await write(
       "main.puml",
       "@startuml",
-      "!ifdef LOCAL_DEV",
+      "!ifndef CI_BUILD",
       "!include local-overrides.puml",
       "!endif",
       'Container(a, "A")',
@@ -57,7 +57,69 @@ describe("PlantUML load — include handling", () => {
     );
   });
 
-  it("never resolves an include in an !else branch", async () => {
+  it("says nothing about a missing include in a branch not taken", async () => {
+    const file = await write(
+      "main.puml",
+      "@startuml",
+      "!ifdef LOCAL_DEV",
+      "!include local-overrides.puml",
+      "!include https://example.com/shared.puml",
+      "!endif",
+      'Container(a, "A")',
+      "@enduml",
+    );
+    const result = await load(file);
+    expect(Object.keys(result.model.elements)).toEqual(["a"]);
+    expect(result.issues).toEqual([]);
+  });
+
+  it("inlines the include of the branch that is taken", async () => {
+    await write("dev.puml", 'Container(dev, "Dev")');
+    await write("prod.puml", 'Container(prod, "Prod")');
+    const file = await write(
+      "main.puml",
+      "@startuml",
+      '!$env = "prod"',
+      '!if ($env == "dev")',
+      "!include_once dev.puml",
+      "!include_once prod.puml",
+      "!else",
+      "!include_once prod.puml",
+      "!endif",
+      "@enduml",
+    );
+    expect(await names(file)).toEqual(["prod"]);
+  });
+
+  it("accepts files that include each other behind a guard", async () => {
+    await write(
+      "a.puml",
+      "!ifndef A_DONE",
+      "!define A_DONE",
+      "!include b.puml",
+      'Container(a, "A")',
+      "!endif",
+    );
+    await write(
+      "b.puml",
+      "!ifndef B_DONE",
+      "!define B_DONE",
+      "!include a.puml",
+      'Container(b, "B")',
+      "!endif",
+    );
+    const file = await write(
+      "main.puml",
+      "@startuml",
+      "!include a.puml",
+      "@enduml",
+    );
+    const result = await load(file);
+    expect(Object.keys(result.model.elements)).toEqual(["a", "b"]);
+    expect(result.issues).toEqual([]);
+  });
+
+  it("never fails on a missing include in an !else branch", async () => {
     await write("vendor/lib.puml", 'Container(v, "V")');
     const file = await write(
       "main.puml",
@@ -214,33 +276,33 @@ describe("PlantUML load — include handling", () => {
   it("drops preprocessor notes of a C4 stdlib copy and folds the others", async () => {
     await write(
       "vendor/C4_Fake.puml",
-      "!procedure A()",
-      "!endprocedure",
-      "!procedure B()",
-      "!endprocedure",
+      '!if (%getenv("A") == "1")',
+      "!endif",
+      '!if (%getenv("B") == "1")',
+      "!endif",
     );
     await write(
       "mine.puml",
-      "!procedure M()",
-      "!endprocedure",
-      "!procedure N()",
-      "!endprocedure",
+      '!if (%getenv("M") == "1")',
+      "!endif",
+      '!if (%getenv("N") == "1")',
+      "!endif",
     );
     const file = await write(
       "main.puml",
       "@startuml",
       "!include vendor/C4_Fake.puml",
       "!include mine.puml",
-      "!procedure Own()",
-      "!endprocedure",
+      '!if (%getenv("OWN") == "1")',
+      "!endif",
       'Container(a, "A")',
       "@enduml",
     );
     const messages = (await load(file)).issues.map((i) =>
       "message" in i ? i.message : "",
     );
-    expect(messages).toEqual([
-      expect.stringMatching(/`!procedure` body was not expanded/),
+    expect(messages.toSorted((a, b) => b.localeCompare(a))).toEqual([
+      expect.stringMatching(/^The condition `.*OWN.*` was not evaluated/),
       expect.stringMatching(
         /^2 preprocessor block\(s\) in included .*mine\.puml/,
       ),

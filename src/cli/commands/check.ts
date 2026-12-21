@@ -474,6 +474,47 @@ interface GeneratedFixes {
   readonly requires: readonly (readonly number[])[];
 }
 
+const isGenerated = (node: { sourceLocation?: SourceLocation }): boolean =>
+  node.sourceLocation?.generated === true;
+
+const withoutLocation = <T extends { sourceLocation?: SourceLocation }>(
+  node: T,
+): T => (isGenerated(node) ? { ...node, sourceLocation: undefined } : node);
+
+/**
+ * The model as `fix()` sees it: what a macro or a loop produced has no
+ * location, so rules treat it like any node they cannot edit. Its range
+ * is the macro call, and an edit there would change every element the
+ * macro declares.
+ */
+const withoutGeneratedLocations = (model: Model): Model => {
+  const elements = Object.values(model.elements);
+  const boundaries = Object.values(model.boundaries);
+  if (
+    !boundaries.some((b) => isGenerated(b)) &&
+    !elements.some(
+      (e) => isGenerated(e) || e.relations.some((r) => isGenerated(r)),
+    )
+  ) {
+    return model;
+  }
+  return {
+    ...model,
+    elements: Object.fromEntries(
+      elements.map((e) => [
+        e.name,
+        {
+          ...withoutLocation(e),
+          relations: e.relations.map((r) => withoutLocation(r)),
+        },
+      ]),
+    ),
+    boundaries: Object.fromEntries(
+      boundaries.map((b) => [b.name, withoutLocation(b)]),
+    ),
+  };
+};
+
 const generateFixes = (
   model: Model,
   results: readonly RuleResult[],
@@ -483,6 +524,7 @@ const generateFixes = (
   snapshot?: ReadonlyMap<string, string>,
 ): GeneratedFixes => {
   const ruleByName = new Map(effective.map((r) => [r.name, r]));
+  const editable = withoutGeneratedLocations(model);
   const fixes: FixResult[] = [];
   // One per run, shared by every rule: redirects planned by one fix are
   // visible to the next, so together they can't close a cycle.
@@ -514,7 +556,7 @@ const generateFixes = (
         validateFixResults(
           ruleDef,
           ruleDef.fix?.({
-            model,
+            model: editable,
             violations: result.violations,
             syntax,
             options,
@@ -526,7 +568,11 @@ const generateFixes = (
       ),
     );
   }
-  return deduplicateIdenticalFixEdits(fixes);
+  return deduplicateIdenticalFixEdits(
+    fixes.filter((fix) =>
+      fix.edits.every((edit) => !editLocation(edit).generated),
+    ),
+  );
 };
 
 const sourceLocationKey = (loc: SourceLocation): string =>

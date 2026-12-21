@@ -1,0 +1,565 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+
+import path from "pathe";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { joinPieces } from "../../../src/formats/_shared/includeMap";
+import { load } from "../../../src/formats/plantuml/load";
+import { preprocess } from "../../../src/formats/plantuml/preprocess";
+import type { SourceLocation } from "../../../src/model";
+
+/** Every expectation in the tables below is what PlantUML 1.2026.6
+ *  prints for the same input with `plantuml -preproc`. */
+const HEADER = [
+  '!unquoted procedure C($a, $b="", $c="")',
+  "EL|$a|$b|$c|",
+  "!endprocedure",
+  '!$p = "shop"',
+  "!$n = 5",
+];
+
+const sourceOf = (text: string) => {
+  let offset = 0;
+  return joinPieces(
+    "x.puml",
+    text.split(/(?<=\n)/u).map((line, i) => {
+      const piece = { text: line, file: "x.puml", offset, line: i + 1 };
+      offset += line.length;
+      return piece;
+    }),
+  );
+};
+
+const expand = (...lines: string[]): string[] =>
+  preprocess(
+    sourceOf(["@startuml", ...HEADER, ...lines, "@enduml"].join("\n")),
+    "x.puml",
+  )
+    .source.text.split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("@"));
+
+const inIf = (condition: string): string[] =>
+  expand(`!if ${condition}`, "yes", "!else", "no", "!endif");
+
+describe("PlantUML preprocessor — conditions", () => {
+  it.each([
+    ['("")', "no"],
+    ['("0")', "yes"],
+    ['($n > 3 && $p == "shop" || %false())', "yes"],
+    ['("5" == 5)', "yes"],
+    ["($n * 2 + 1 - 4 / 2 == 9)", "yes"],
+    ['("10" > 9)', "no"],
+    ["(10 >= 9)", "yes"],
+    ['("a" < "b")', "yes"],
+    ["(3 <= 2)", "no"],
+    ['("a" != "a")', "no"],
+    ['("a" + 1 == "a1")', "yes"],
+    ["$n == 5", "yes"],
+    ["(-$n < 0)", "yes"],
+    ["(!$n)", "no"],
+    ['(%variable_exists("$p"))', "yes"],
+    ["(%variable_exists($p))", "no"],
+    ['(%function_exists("C"))', "yes"],
+    ['(%not($n == 5) || "a" < "b")', "yes"],
+  ])("!if %s → %s", (condition, expected) => {
+    expect(inIf(condition)).toEqual([expected]);
+  });
+
+  it("takes the first !elseif that holds", () => {
+    expect(
+      expand(
+        "!if ($n == 1)",
+        "one",
+        "!elseif ($n == 5)",
+        "five",
+        "!elseif (1)",
+        "other",
+        "!else",
+        "none",
+        "!endif",
+      ),
+    ).toEqual(["five"]);
+  });
+
+  it("reads !ifdef, !ifndef and !undef", () => {
+    expect(
+      expand(
+        "!ifndef FOO",
+        "!define FOO",
+        "in",
+        "!endif",
+        "!ifndef FOO",
+        "again",
+        "!endif",
+        "!undef FOO",
+        "!ifdef FOO",
+        "defined",
+        "!else",
+        "undefined",
+        "!endif",
+      ),
+    ).toEqual(["in", "undefined"]);
+  });
+
+  it("keeps the first branch, with a note, when the condition is not computable", () => {
+    const result = preprocess(
+      sourceOf('!if (%getenv("X") == "1")\nyes\n!else\nno\n!endif'),
+      "x.puml",
+    );
+    expect(result.source.text.trim()).toBe("yes");
+    expect(result.issues).toHaveLength(1);
+    expect(result.issues[0].message).toMatch(
+      /`%getenv\(\)` is not supported.*its branch is linted/,
+    );
+  });
+});
+
+describe("PlantUML preprocessor — text and variables", () => {
+  it.each<[string, string[], string[]]>([
+    [
+      "expands whole names only",
+      ['!$k = "A"', 'x${k} $k_b $k.b $k-b "$k" $kk'],
+      ['x${k} $k_b A.b A-b "A" $kk'],
+    ],
+    [
+      "glues with ##",
+      ["C($p##_x, svc_$p)", "C(m##_x, a)"],
+      ["EL|shop_x|svc_shop||", "EL|m##_x|a||"],
+    ],
+    [
+      "adds numbers and joins strings",
+      [
+        '!$a = "x" + 1 + 2',
+        '!$b = 1 + 2 + "x"',
+        "!$c = 10 - 3 - 2",
+        "$a $b $c",
+      ],
+      ["x12 3x 5"],
+    ],
+    [
+      "assigns ?= only when unset",
+      ['!$u ?= "first"', '!$u ?= "second"', "u $u"],
+      ["u first"],
+    ],
+    [
+      "joins a line ending in a backslash",
+      ['!$q = "a" + \\', ' "b"', "t $q"],
+      ["t ab"],
+    ],
+    [
+      "does not read variables inside a string expression",
+      ['!$q = "$p"', "t $q"],
+      ["t $p"],
+    ],
+    ["leaves unknown variables", ["a $undefined b"], ["a $undefined b"]],
+    [
+      "replaces a !define as a word",
+      ["!define NAME value one", "t NAME NAMED xNAME"],
+      ["t value one NAMED xNAME"],
+    ],
+    ["stops at !exit", ["a", "!exit", "b"], ["a"]],
+    [
+      "runs the call of an assignment-less directive",
+      ['!%set_variable_value("$p", "new")', "t $p"],
+      ["t new"],
+    ],
+  ])("%s", (_, input, expected) => {
+    expect(expand(...input)).toEqual(expected);
+  });
+
+  it("lets a !define contain its own name", () => {
+    expect(expand('!define API C(api, "API")', "API")).toEqual([
+      "EL|api|API||",
+    ]);
+  });
+
+  it("forgets a variable whose new value is not computable", () => {
+    expect(expand('!$p = %date("yyyy")', "t $p")).toEqual(["t $p"]);
+  });
+
+  it.each([
+    ['%strlen("abc")', "3"],
+    ['%substr("abcdef", 2, 2)', "cd"],
+    ['%substr("abc", 1)', "bc"],
+    ['%splitstr("a,,b,", ",")', '["a","b"]'],
+    ['%upper("ab")', "AB"],
+    ['%lower("AB")', "ab"],
+    ['%intval("12")', "12"],
+    ["%mod(7,3)", "1"],
+    ['%boolval("true")', "1"],
+    ['%boolval("false")', "0"],
+    ["%not(0)", "1"],
+    ["%string(5)", "5"],
+    ["%true()", "1"],
+    ['%strpos("abc","c")', "2"],
+    ["%chr(65)", "A"],
+    ['%ord("A")', "65"],
+    ["%dec2hex(12)", "c"],
+    ['%hex2dec("d")', "13"],
+    ['%size("abc")', "3"],
+    ["%size([1,2])", "2"],
+    ['%size({"a":1})', "1"],
+    ['%str2json("[1,2]")', "[1,2]"],
+    ['%get_variable_value("$p")', "shop"],
+    ["%dollar()%percent()%backslash()", String.raw`$%\ `.trim()],
+    ["%newline()", "%newline()"],
+    ["%now()", "%now()"],
+    ['%str2json("{")', '%str2json("{")'],
+    ['%intval("x")', '%intval("x")'],
+  ])("%s → %s", (input, expected) => {
+    expect(expand(`t ${input}`)).toEqual([`t ${expected}`]);
+  });
+});
+
+describe("PlantUML preprocessor — JSON", () => {
+  it("reads members and items", () => {
+    expect(
+      expand(
+        '!$js = {"list": [{"n": "one"}, {"n": "two"}],',
+        ' "o": {"p": "q"}, "e": [], "t": $n}',
+        "a $js.list[1].n $js.o.p $js.zz.top $js.t",
+        '!$v = $js.o["p"] + "x"',
+        "v $v",
+      ),
+    ).toEqual([expect.stringMatching(/^a two q \{.*\}\.zz\.top 5$/), "v qx"]);
+  });
+
+  it("iterates lists and object keys", () => {
+    expect(
+      expand(
+        '!foreach $i in [{"n": "one"}, {"n": "two"}]',
+        "it $i.n",
+        "!endfor",
+        '!foreach $k in {"a": 1, "b": 2}',
+        "k $k",
+        "!endfor",
+        "!foreach $x in []",
+        "never",
+        "!endfor",
+      ),
+    ).toEqual(["it one", "it two", "k a", "k b"]);
+  });
+});
+
+describe("PlantUML preprocessor — loops", () => {
+  it("runs nested loops", () => {
+    expect(
+      expand(
+        "!$i = 0",
+        "!while $i < 2",
+        '!foreach $y in ["a", "b"]',
+        "$i $y",
+        "!endfor",
+        "!$i = $i + 1",
+        "!endwhile",
+      ),
+    ).toEqual(["0 a", "0 b", "1 a", "1 b"]);
+  });
+
+  it.each([
+    ['!foreach $x in %load_json("x.json")', "!endfor"],
+    ["!foreach $x in $p", "!endfor"],
+    ["!while %now() > 0", "!endwhile"],
+  ])("skips the body of `%s` with a note", (open, close) => {
+    const result = preprocess(
+      sourceOf(`!$p = "a"\n${open}\nC(a)\n${close}\nend`),
+      "x.puml",
+    );
+    expect(result.source.text.trim()).toBe("end");
+    expect(result.issues.map((i) => i.message)).toEqual([
+      expect.stringMatching(/loop body was not expanded/),
+    ]);
+  });
+
+  it("gives up on an endless loop and leaves the source alone", () => {
+    const text = '!while 1\nx\n!endwhile\nContainer(a, "A")';
+    const result = preprocess(sourceOf(text), "x.puml");
+    expect(result.source.text).toBe(text);
+    expect(result.issues[0].message).toMatch(/does not end/);
+  });
+
+  it("gives up on endless recursion", () => {
+    const text = "!procedure A()\nA()\n!endprocedure\nA()";
+    const result = preprocess(sourceOf(text), "x.puml");
+    expect(result.source.text).toBe(text);
+    expect(result.issues[0].message).toMatch(/does not end/);
+  });
+
+  it("leaves a source with an unclosed block alone", () => {
+    for (const text of [
+      "!if 1\nx",
+      "!procedure A()\nx",
+      "!define X(a",
+      "!procedure A(\nx",
+    ]) {
+      expect(preprocess(sourceOf(text), "x.puml").source.text).toBe(text);
+    }
+  });
+});
+
+describe("PlantUML preprocessor — procedures and functions", () => {
+  it.each<[string, string[], string[]]>([
+    [
+      "defaults, keyword arguments and globals",
+      [
+        '!procedure $svc($name, $kind="svc")',
+        "!$loc = $name",
+        '!$p = "changed"',
+        'C($name, "$name $kind", $p)',
+        "!endprocedure",
+        '$svc("orders", $kind="K")',
+        "after $p [$loc]",
+        '$svc($p + "z")',
+        "$svc(bare)",
+        "$svc(1 + 2)",
+      ],
+      [
+        "EL|orders|orders K|changed|",
+        "after changed [$loc]",
+        "EL|changedz|changedz svc|changed|",
+        "EL|bare|bare svc|changed|",
+        "EL|3|3 svc|changed|",
+      ],
+    ],
+    [
+      "local and global scope",
+      [
+        '!global $g = "1"',
+        "!procedure P()",
+        '!local $p = "l"',
+        '!global $g = "2"',
+        "q $p",
+        "!endprocedure",
+        "P()",
+        "$g $p",
+      ],
+      ["q l", "2 shop"],
+    ],
+    [
+      "a callee does not see the caller's locals",
+      [
+        "!procedure Q($a)",
+        '!$inner = "in"',
+        "R()",
+        "!endprocedure",
+        "!procedure R()",
+        "r $inner $a",
+        "!endprocedure",
+        'Q("arg")',
+      ],
+      ["r $inner $a"],
+    ],
+    [
+      "functions, one-line and with branches",
+      [
+        '!function $f($x) !return $x + "_f"',
+        '!function $g($x, $y="d")',
+        '!if ($x == "a")',
+        '!return "is-a"',
+        "!endif",
+        "!return $x + $y",
+        "!endfunction",
+        't $f("k") $g("a") $g("b") $g("z", $y="q")',
+        'C($f("k"), "$p $f(1)")',
+      ],
+      ["t k_f is-a bd zq", "EL|k_f|shop 1_f||"],
+    ],
+    [
+      "overloads by number of arguments",
+      [
+        '!function $f($x) !return $x + "1"',
+        "!function $f($x, $y) !return $x + $y",
+        't $f("a") $f("a", "b")',
+      ],
+      ["t a1 ab"],
+    ],
+    [
+      "dynamic calls",
+      [
+        '!function $f($x) !return $x + "_f"',
+        "!procedure $svc($name)",
+        "S $name",
+        "!endprocedure",
+        '!$go = "$svc"',
+        '%invoke_procedure($go, "dyn")',
+        't %call_user_func("$f", "q")',
+      ],
+      ["S dyn", "t q_f"],
+    ],
+    [
+      "!define with arguments and !definelong",
+      [
+        "!define M(x, y) C(x, y, z)",
+        'M(m1, "Em")',
+        "!define Y(a) hello a##_z",
+        "Y(1)",
+        "!definelong L(x)",
+        'C(x, "L x")',
+        'C(x##_db, "DB")',
+        "!enddefinelong",
+        "L(l1)",
+      ],
+      ["EL|m1|Em|z|", "hello 1_z", "EL|l1|L l1||", "EL|l1_db|DB||"],
+    ],
+    [
+      "text around a call",
+      ["!procedure B($a)", "box $a", "!endprocedure", 'B("bb") {', "}"],
+      ["box bb {", "}"],
+    ],
+    [
+      "!return ends a procedure",
+      ["!procedure P()", "a", "!return", "b", "!endprocedure", "P()"],
+      ["a"],
+    ],
+    [
+      "unquoted arguments",
+      ["C( sp ace , 'single, q', x(1,2))", 'C(a, say "hi, you" now)'],
+      ["EL|sp ace|single, q|x(1,2)|", 'EL|a|say "hi, you" now||'],
+    ],
+  ])("%s", (_, input, expected) => {
+    expect(expand(...input)).toEqual(expected);
+  });
+
+  it.each([
+    ["too many arguments", 'S("a", "b")'],
+    ["a missing argument", "S()"],
+    ["an argument that is not computable", "S($nope)"],
+  ])("leaves a call with %s and reports the macro", (_, call) => {
+    const result = preprocess(
+      sourceOf(`!procedure S($a)\nx $a\n!endprocedure\n${call}`),
+      "x.puml",
+    );
+    expect(result.source.text.trim()).toBe(call);
+    expect([...result.unexpanded]).toEqual(["S"]);
+  });
+
+  it("leaves a function that returns nothing", () => {
+    expect(
+      expand("!function $f()", "!$z = 1", "!endfunction", "t $f() $z"),
+    ).toEqual(["t $f() $z"]);
+  });
+});
+
+describe("PlantUML load — expanded source", () => {
+  let dir = "";
+  beforeAll(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "aact-preprocess-"));
+  });
+  afterAll(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const loadText = async (text: string) => {
+    const file = path.join(dir, "main.puml");
+    await fs.writeFile(file, text);
+    return load(file);
+  };
+  const slice = (text: string, at: SourceLocation | undefined): string =>
+    at ? text.slice(at.start.offset, at.end.offset) : "";
+
+  const TEXT = String.raw`@startuml
+!$team = "Core, Payments"
+!$env = "prod"
+!procedure $service($id, $name)
+  Container($id, "$name", "Go", "Owned by $team")
+  ContainerDb($id##_db, "$name DB", "PostgreSQL")
+  Rel($id, $id##_db, "Reads, writes")
+!endprocedure
+System_Boundary(shop, "Shop $env") {
+  $service("orders", "Orders")
+  !foreach $s in ["stock", "mail"]
+  Container($s, "$s", $team)
+  Rel(orders, $s, "calls")
+  !endfor
+}
+!if ($env == "dev")
+Container(debug, "Debug")
+!else
+System_Ext(cdn_$env, "CDN \"x\" $env")
+Rel(cdn_$env, orders, "x")
+!endif
+@enduml
+`;
+
+  it("declares what macros, loops and branches produce", async () => {
+    const { model, issues } = await loadText(TEXT);
+    expect(issues).toEqual([]);
+    expect(Object.keys(model.elements).toSorted()).toEqual([
+      "cdn_prod",
+      "mail",
+      "orders",
+      "orders_db",
+      "stock",
+    ]);
+    expect(model.elements.orders).toMatchObject({
+      label: "Orders",
+      description: "Owned by Core, Payments",
+      technology: "Go",
+    });
+    expect(model.elements.stock.technology).toBe("Core, Payments");
+    expect(model.elements.orders.relations.map((r) => r.to)).toEqual([
+      "orders_db",
+      "stock",
+      "mail",
+    ]);
+    expect(model.boundaries.shop.label).toBe("Shop prod");
+  });
+
+  it("points at the user's text and marks generated constructs", async () => {
+    const { model } = await loadText(TEXT);
+    const orders = model.elements.orders.sourceLocation;
+    expect(slice(TEXT, orders)).toBe('$service("orders", "Orders")');
+    expect(orders?.start).toMatchObject({ line: 10, col: 3 });
+    expect(orders?.generated).toBe(true);
+    const stock = model.elements.stock.sourceLocation;
+    expect(slice(TEXT, stock)).toBe('Container($s, "$s", $team)');
+    expect(stock?.generated).toBe(true);
+    const cdn = model.elements.cdn_prod;
+    expect(slice(TEXT, cdn.sourceLocation)).toBe(
+      String.raw`System_Ext(cdn_$env, "CDN \"x\" $env")`,
+    );
+    expect(cdn.sourceLocation?.generated).toBeUndefined();
+    expect(slice(TEXT, cdn.relations[0].sourceLocation)).toBe(
+      'Rel(cdn_$env, orders, "x")',
+    );
+    expect(slice(TEXT, model.boundaries.shop.sourceLocation)).toMatch(
+      /^System_Boundary\(shop, "Shop \$env"\) \{[\s\S]*\}$/,
+    );
+  });
+
+  it("reports a parse error at its place in the source", async () => {
+    await expect(
+      loadText('@startuml\n!$a = "long value"\nContainer($a, "x"\n@enduml\n'),
+    ).rejects.toThrow(/Failed to parse PlantUML/);
+  });
+
+  it("reads a concatenated argument", async () => {
+    const ok = await loadText(
+      '@startuml\n!$p = "a"\nContainer($p + "_b", "L" + $p, $tags="x+y")\n@enduml\n',
+    );
+    expect(ok.model.elements.a_b).toMatchObject({
+      label: "La",
+      tags: ["x", "y"],
+    });
+  });
+
+  it("skips a call it cannot expand, with a note", async () => {
+    const { model, issues } = await loadText(
+      '@startuml\n!procedure S($a)\nContainer($a, "x")\n!endprocedure\nS()\nContainer(b, "B")\n@enduml\n',
+    );
+    expect(Object.keys(model.elements)).toEqual(["b"]);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      message: expect.stringMatching(/Call to user-defined macro `S`/),
+    });
+  });
+
+  it("does not run the directives of a second diagram", async () => {
+    const { model, issues } = await loadText(
+      '@startuml\n!$a = "one"\nContainer($a, "x")\n@enduml\n@startuml\n!procedure P()\n!endprocedure\nContainer(two, "y")\n@enduml\n',
+    );
+    expect(Object.keys(model.elements)).toEqual(["one"]);
+    expect(issues).toHaveLength(1);
+  });
+});

@@ -985,3 +985,30 @@ describe("check --fix — the source must stay what the model was built from", (
     expect((await readFile(file)).equals(before)).toBe(true);
   });
 });
+
+describe("check --fix — constructs made by a macro", () => {
+  it("fixes declarations and leaves the macro and its calls alone", async () => {
+    const macro = [
+      "!procedure $svc($id)",
+      'Container($id, "$id", "Go")',
+      'ContainerDb($id##_db, "$id DB", "PostgreSQL")',
+      'Rel($id, $id##_db, "Reads")',
+      "!endprocedure",
+      '$svc("orders")',
+      "",
+    ].join("\n");
+    const file = await source(
+      "a.puml",
+      `${macro}Container(plain, "Plain")\nContainerDb(plain_db, "DB")\nRel(plain, plain_db, "reads")\n`,
+    );
+    const result = await executeCheck(
+      pumlConfig(file, { rules: { crud: true } }),
+      { fix: true },
+    );
+    expect(result.data.fixesApplied?.count).toBe(1);
+    const after = await readFile(file, "utf8");
+    expect(after).toContain(macro);
+    expect(after).toContain("Rel(plain, plain_repo");
+    expect(result.data.violations.map((v) => v.target)).toEqual(["orders"]);
+  });
+});

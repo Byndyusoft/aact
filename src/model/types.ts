@@ -87,6 +87,12 @@ export interface SourceLocation {
   readonly file: string;
   readonly start: SourcePosition;
   readonly end: SourcePosition;
+  /**
+   * The construct was produced by a macro or a loop, so the range is the
+   * code that produced it (`$service("orders")`), not a declaration that
+   * can be edited on its own. `check --fix` leaves such constructs alone.
+   */
+  readonly generated?: true;
 }
 
 /**

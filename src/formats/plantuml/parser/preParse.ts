@@ -1472,6 +1472,12 @@ const MACRO_DEFINITION_RE =
 const escapeRegExp = (s: string): string =>
   s.replaceAll(/[$()*+.?[\\\]^{|}]/g, String.raw`\$&`);
 
+/** Whether `name` is a macro of the C4-PlantUML stdlib. */
+export const isC4MacroName = (name: string): boolean =>
+  C4_CALL_START_RE.test(`${name}(`) ||
+  OPAQUE_MACRO_RE.test(`${name}(`) ||
+  DEPLOYMENT_MACRO_NAMES.includes(name);
+
 /** Names of user-defined macros called as statements. C4 macros the
  *  parser understands (`Container`, `Rel_`, `Boundary` — the stdlib
  *  itself defines them as procedures) and deployment / opaque macros
@@ -1480,15 +1486,7 @@ export const collectMacroDefinitions = (text: string): ReadonlySet<string> => {
   const names = new Set<string>();
   for (const m of text.matchAll(MACRO_DEFINITION_RE)) {
     const name = m[1];
-    const call = `${name}(`;
-    if (
-      C4_CALL_START_RE.test(call) ||
-      OPAQUE_MACRO_RE.test(call) ||
-      DEPLOYMENT_MACRO_NAMES.includes(name)
-    ) {
-      continue;
-    }
-    names.add(name);
+    if (!isC4MacroName(name)) names.add(name);
   }
   return names;
 };
@@ -1758,7 +1756,12 @@ export const extractAttachedProperties = (
  * extracted map lives on `PreParseResult.attachedProperties` for
  * `toModel` to consume.
  */
-export const preParse = (text: string, file: string): PreParseResult => {
+export const preParse = (
+  text: string,
+  file: string,
+  /** Macros defined elsewhere whose calls are to be skipped. */
+  skipCalls: ReadonlySet<string> = new Set(),
+): PreParseResult => {
   const scanned = scanBlockComments(text.replaceAll(/^\uFEFF/gm, " "));
   const comments = scanned.text;
   const errors: PreParseError[] = [];
@@ -1781,7 +1784,10 @@ export const preParse = (text: string, file: string): PreParseResult => {
   const blocks = stripPreprocessorBlocks(comments, file);
   const preprocessorIssues = collectIgnoredLocalIncludes(blocks.text, file);
   const simpleConstants = extractSimpleConstants(blocks.text);
-  const macros = collectMacroDefinitions(blocks.text);
+  const macros = new Set([
+    ...collectMacroDefinitions(blocks.text),
+    ...skipCalls,
+  ]);
   let cur = stripPreprocessor(blocks.text);
   cur = stripLineComments(cur);
   const arrows = plainArrowIssue(cur, file);

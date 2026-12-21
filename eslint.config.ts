@@ -307,6 +307,15 @@ export default tseslint.config(
       "sonarjs/cognitive-complexity": ["warn", 25],
     },
   },
+  // PlantUML preprocessor — an interpreter: its expressions evaluate to
+  // a string, a number or JSON, so "always return the same type" cannot
+  // hold there.
+  {
+    files: ["src/formats/plantuml/preprocess/**/*.ts"],
+    rules: {
+      "sonarjs/function-return-type": "off",
+    },
+  },
   // Diff engine — `diffRelations` does multiset matching, pair
   // collapse, and severity assignment in a single sequential pass.
   // Each phase is short on its own, but the function as a whole
