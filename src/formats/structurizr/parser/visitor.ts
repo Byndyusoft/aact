@@ -1014,22 +1014,43 @@ class StructurizrCstToAst extends BaseVisitor {
         }
       : undefined;
     const startToken = assignedToken ?? sourceToken ?? arrowToken!;
+    const archetype = (
+      arrowToken as { aliasUsage?: { defaults: ArchetypeDefaults } } | undefined
+    )?.aliasUsage?.defaults;
     return {
       kind: "relationship",
       assignedIdentifier: assignedAst,
-      arrow: (arrowToken?.image ?? "->") as "->" | "-/>",
+      arrow: arrowToken?.image === "-/>" ? "-/>" : "->",
       source,
       destination,
-      headerDescription: ctx.description
-        ? this.stringFromToken(ctx.description[0])
-        : undefined,
-      headerTechnology: ctx.technology
-        ? this.stringFromToken(ctx.technology[0])
-        : undefined,
+      headerDescription: this.headerOr(
+        ctx.description?.[0],
+        archetype?.description,
+        arrowToken,
+      ),
+      headerTechnology: this.headerOr(
+        ctx.technology?.[0],
+        archetype?.technology,
+        arrowToken,
+      ),
       headerTags: ctx.tags ? this.stringFromToken(ctx.tags[0]) : undefined,
-      body,
+      body: archetype
+        ? [...this.syntheticArchetypeBody(archetype, arrowToken!), ...body]
+        : body,
       range: rangeFromTokens(startToken, lastToken, this.file),
     };
+  }
+
+  /** An explicit header value, else the archetype's default. */
+  private headerOr(
+    token: IToken | undefined,
+    fallback: string | undefined,
+    anchor: IToken | undefined,
+  ): AstStringLiteral | undefined {
+    if (token) return this.stringFromToken(token);
+    return fallback !== undefined && anchor
+      ? this.syntheticString(fallback, anchor)
+      : undefined;
   }
 
   relationshipBody(ctx: RelationshipBodyCtx): RelationshipNode["body"] {
@@ -1077,9 +1098,9 @@ class StructurizrCstToAst extends BaseVisitor {
   private syntheticArchetypeBody(
     defaults: ArchetypeDefaults,
     anchor: IToken,
-  ): ElementBodyNode[] {
+  ): (TagsStatement | PropertiesBlock | PerspectivesBlock)[] {
     const range = rangeFromToken(anchor, this.file);
-    const out: ElementBodyNode[] = [];
+    const out: (TagsStatement | PropertiesBlock | PerspectivesBlock)[] = [];
     if (defaults.tags.length > 0) {
       const tagsStmt: TagsStatement = {
         kind: "tags",

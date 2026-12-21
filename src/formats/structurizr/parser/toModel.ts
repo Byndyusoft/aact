@@ -1600,15 +1600,15 @@ const resolveIdentifierRef = (
   referenceContextPath?: string,
 ): string | undefined => {
   const raw = ref.name.toLowerCase();
-  if (
-    identifiers.scope === "hierarchical" &&
-    referenceContextPath &&
-    !ref.name.includes(".")
-  ) {
-    const scoped = identifiers.map.get(
-      `${referenceContextPath}.${ref.name}`.toLowerCase(),
-    );
-    if (scoped) return scoped;
+  if (identifiers.scope === "hierarchical" && referenceContextPath) {
+    // The enclosing element first, then each of its parents, so inside
+    // system `s` both `api` and `api.handler` find `s.api…`.
+    let scope = referenceContextPath.toLowerCase();
+    while (scope.length > 0) {
+      const scoped = identifiers.map.get(`${scope}.${raw}`);
+      if (scoped) return scoped;
+      scope = scope.slice(0, Math.max(0, scope.lastIndexOf(".")));
+    }
   }
   const direct = identifiers.map.get(raw);
   if (direct) return direct;

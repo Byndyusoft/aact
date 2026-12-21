@@ -122,6 +122,13 @@ export const Relationship = createToken({
   pattern: /->/,
 });
 
+/** Relationship archetype usage — `a --https-> b`. `preParse` rewrites
+ *  it to `Relationship`, so the grammar never sees it. */
+export const ArchetypeRelationship = createToken({
+  name: "ArchetypeRelationship",
+  pattern: /--\w[\w-]*?->/,
+});
+
 export const LBrace = createToken({ name: "LBrace", pattern: /\{/ });
 export const RBrace = createToken({ name: "RBrace", pattern: /\}/ });
 export const Equals = createToken({ name: "Equals", pattern: /=/ });
@@ -328,6 +335,7 @@ export const allTokens = [
   UrlLiteral,
 
   // Operators / punctuation
+  ArchetypeRelationship,
   NoRelationship,
   Relationship,
   LBrace,

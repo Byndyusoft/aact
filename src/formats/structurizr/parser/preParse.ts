@@ -30,6 +30,7 @@ import { tokenMatcher } from "chevrotain";
 import type { SourceLocation } from "../../../model";
 import { unwrapStringLiteral } from "./strings";
 import {
+  ArchetypeRelationship,
   Archetypes,
   BangAdrs,
   BangComponents,
@@ -66,6 +67,7 @@ import {
   Perspectives,
   Properties,
   RBrace,
+  Relationship,
   SoftwareSystem,
   SoftwareSystemInstance,
   StringLiteral,
@@ -395,19 +397,17 @@ const ARCHETYPE_BASE_KEYWORDS: ReadonlyMap<string, TokenType> = new Map([
  * onto the resulting Container without altering Source positions.
  *
  * Out of scope (deliberate):
- *   - Kind-default form `softwaresystem { description "X" }` inside
- *     `archetypes { … }` with no alias name (applies defaults to ALL
- *     declarations of that kind).
- *   - Relationship archetypes `https = -> { … }` — requires a new
- *     `--<alias>->` lexer token and is rare in practice.
+ *   - `metadata` defaults and deployment-node archetypes.
  */
 export const extractAndApplyArchetypes = (
-  tokens: readonly IToken[],
+  source: readonly IToken[],
 ): {
   tokens: IToken[];
   aliasMap: ReadonlyMap<string, ArchetypeAlias>;
 } => {
   const aliasMap = new Map<string, ArchetypeAlias>();
+  const relationshipMap = new Map<string, ArchetypeDefaults>();
+  const { tokens, usages } = plainRelationshipArrows(source);
 
   // Find the archetypes block. There's at most one in a workspace per
   // the reference parser (`ArchetypesParser` is dispatched once).
@@ -452,6 +452,8 @@ export const extractAndApplyArchetypes = (
       blockEnd,
       aliasMap,
       kindDefaults,
+      relationshipMap,
+      usages,
     );
     i = advance ?? i + 1;
   }
@@ -486,6 +488,14 @@ export const extractAndApplyArchetypes = (
         continue;
       }
       out.push(rewriteAsKeyword(t, alias));
+      continue;
+    }
+    if (tokenMatcher(t, Relationship)) {
+      const name = usages.get(t) ?? ARROW;
+      const defaults = relationshipMap.get(name);
+      out.push(
+        defaults ? ({ ...t, aliasUsage: { name, defaults } } as IToken) : t,
+      );
       continue;
     }
     // Kind-default propagation: any keyword token whose lowercased
@@ -546,15 +556,25 @@ const tryConsumeArchetypeDecl = (
   blockEnd: number,
   aliasMap: Map<string, ArchetypeAlias>,
   kindDefaults: Map<string, ArchetypeDefaults>,
+  relationshipMap: Map<string, ArchetypeDefaults>,
+  usages: ReadonlyMap<IToken, string>,
 ): number | undefined => {
   const head = tokens[start];
   const headImage = head.image.toLowerCase();
+  const relationship = consumeRelationshipDecl(
+    tokens,
+    start,
+    blockEnd,
+    relationshipMap,
+    usages,
+  );
+  if (relationship !== undefined) return relationship;
   if (
     head.tokenType.name === "Identifier" &&
     start + 2 < blockEnd &&
     tokenMatcher(tokens[start + 1], Equals)
   ) {
-    return consumeAliasDecl(tokens, start, blockEnd, aliasMap);
+    return consumeAliasDecl(tokens, start, blockEnd, aliasMap, kindDefaults);
   }
   if (
     ARCHETYPE_BASE_KEYWORDS.has(headImage) &&
@@ -566,26 +586,94 @@ const tryConsumeArchetypeDecl = (
   return undefined;
 };
 
+const ARROW = "->";
+
+/**
+ * Turn every `--https->` into the plain `->` the grammar knows, and
+ * remember which archetype each one names. An archetype that is never
+ * declared is a plain relationship, as in the reference parser.
+ */
+const plainRelationshipArrows = (
+  source: readonly IToken[],
+): { tokens: readonly IToken[]; usages: ReadonlyMap<IToken, string> } => {
+  const usages = new Map<IToken, string>();
+  const tokens = source.map((t) => {
+    if (!tokenMatcher(t, ArchetypeRelationship)) return t;
+    const plain: IToken = {
+      ...t,
+      tokenType: Relationship,
+      tokenTypeIdx: Relationship.tokenTypeIdx!,
+    };
+    usages.set(plain, t.image.slice(2, -2).toLowerCase());
+    return plain;
+  });
+  return { tokens, usages };
+};
+
+/**
+ * `-> { … }` (defaults of every plain relationship), `https = -> { … }`
+ * and the chained `https = --sync-> { … }`. Returns the index after the
+ * declaration, or undefined when this is another kind of declaration.
+ */
+const consumeRelationshipDecl = (
+  tokens: readonly IToken[],
+  start: number,
+  blockEnd: number,
+  relationshipMap: Map<string, ArchetypeDefaults>,
+  usages: ReadonlyMap<IToken, string>,
+): number | undefined => {
+  const named = start + 2 < blockEnd && tokenMatcher(tokens[start + 1], Equals);
+  const arrowIdx = named ? start + 2 : start;
+  const arrow = tokens[arrowIdx];
+  if (!tokenMatcher(arrow, Relationship)) return undefined;
+  const parent = relationshipMap.get(usages.get(arrow) ?? ARROW);
+  let next = arrowIdx + 1;
+  let defaults = inheritedDefaults(named ? parent : undefined);
+  if (next < blockEnd && tokenMatcher(tokens[next], LBrace)) {
+    const bodyEnd = findMatchingBrace(tokens, next, blockEnd);
+    if (bodyEnd < 0) return next + 1;
+    defaults = mergeArchetypeDefaults(
+      defaults,
+      parseArchetypeBody(tokens, next + 1, bodyEnd),
+    );
+    next = bodyEnd + 1;
+  }
+  const name = named ? tokens[start].image.toLowerCase() : ARROW;
+  relationshipMap.set(name, defaults);
+  return next;
+};
+
+/** What an archetype takes from the one it extends: description,
+ *  technology and tags — not properties or perspectives (reference
+ *  `StructurizrDslParser.extendArchetype`). */
+const inheritedDefaults = (
+  parent: ArchetypeDefaults | undefined,
+): ArchetypeDefaults => ({
+  ...EMPTY_DEFAULTS,
+  description: parent?.description,
+  technology: parent?.technology,
+  tags: parent?.tags ?? [],
+});
+
 const consumeAliasDecl = (
   tokens: readonly IToken[],
   start: number,
   blockEnd: number,
   aliasMap: Map<string, ArchetypeAlias>,
+  kindDefaults: ReadonlyMap<string, ArchetypeDefaults>,
 ): number | undefined => {
   const aliasName = tokens[start].image;
   const rhs = tokens[start + 2];
   const rhsImage = rhs.image.toLowerCase();
   const baseTokenType = resolveBaseType(rhs, rhsImage, aliasMap);
   if (!baseTokenType) {
-    // Unrecognised RHS — likely a relationship archetype (`->`) or
-    // a kind we don't model. Skip past the `<id> = <rhs>` triple.
+    // Unrecognised RHS — a kind we don't model. Skip past the `<id> = <rhs>` triple.
     return start + 3;
   }
   let next = start + 3;
-  let defaults: ArchetypeDefaults = {
-    ...EMPTY_DEFAULTS,
-    tags: parentTags(rhs, rhsImage, aliasMap),
-  };
+  let defaults = inheritedDefaults(
+    aliasMap.get(rhsImage)?.defaults ?? kindDefaults.get(rhsImage),
+  );
   if (next < blockEnd && tokenMatcher(tokens[next], LBrace)) {
     const bodyEnd = findMatchingBrace(tokens, next, blockEnd);
     if (bodyEnd > next) {
@@ -636,24 +724,6 @@ const resolveBaseType = (
   const chained = aliasMap.get(rhsImageLower);
   if (chained) return chained.baseTokenType;
   return undefined;
-};
-
-/**
- * When an alias chains to another alias, inherit the parent alias's
- * tags as the starting tag list for the child's defaults. Direct base
- * keywords contribute no inherited tags.
- */
-const parentTags = (
-  rhs: IToken,
-  rhsImageLower: string,
-  aliasMap: ReadonlyMap<string, ArchetypeAlias>,
-): readonly string[] => {
-  if (
-    rhs.tokenType !== Identifier &&
-    ARCHETYPE_BASE_KEYWORDS.has(rhsImageLower)
-  )
-    return [];
-  return aliasMap.get(rhsImageLower)?.defaults.tags ?? [];
 };
 
 const findMatchingBrace = (
