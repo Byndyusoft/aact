@@ -41,6 +41,21 @@ export const classify = (manifest: ParsedManifest): ResourceCategory => {
 };
 
 /**
+ * A custom resource with a pod template (Argo `Rollout`, …) — an
+ * application the model would silently miss. `ReplicaSet` is left out on
+ * purpose, see above.
+ */
+export const isUnknownWorkload = (manifest: ParsedManifest): boolean => {
+  if (classify(manifest) !== "other") return false;
+  if (manifest.kind === "ReplicaSet") return false;
+  const template = manifest.spec?.template as
+    | { spec?: { containers?: unknown } }
+    | null
+    | undefined;
+  return Array.isArray(template?.spec?.containers);
+};
+
+/**
  * Pod-spec lookup helper — workload kinds хранят podSpec в разных
  * местах:
  *   Deployment / StatefulSet / DaemonSet → spec.template.spec

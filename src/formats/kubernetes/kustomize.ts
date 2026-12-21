@@ -25,6 +25,7 @@ import { assertYamlParsed, YAML_PARSE_OPTIONS } from "../_shared/yamlSourceMap";
  *  - commonLabels / commonAnnotations
  *  - generators / transformers
  *  - helmCharts inline
+ *  - namespace / configMapGenerator / secretGenerator / replacements
  *
  * Когда любое из вышеперечисленных встретится — emit single combined
  * info-issue per file, чтобы Model осталась используемой для
@@ -45,6 +46,10 @@ const ADVANCED_FEATURES: readonly string[] = Object.freeze([
   "transformers",
   "helmCharts",
   "components",
+  "namespace",
+  "configMapGenerator",
+  "secretGenerator",
+  "replacements",
 ]);
 
 const isRemoteRef = (ref: string): boolean => {

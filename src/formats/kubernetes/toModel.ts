@@ -15,12 +15,12 @@ import {
   parseSkipFlag,
   resolveAnnotationKeys,
 } from "./annotations";
-import { classify } from "./classify";
+import { classify, isUnknownWorkload } from "./classify";
 import {
   inferElementKindFromManifest,
   technologyFromManifest,
 } from "./inferKind";
-import { buildRelationsFor } from "./relations";
+import { buildRelationsFor, collectConfigSources } from "./relations";
 import { buildServiceMap } from "./serviceMap";
 import type {
   KubernetesLoadOptions,
@@ -232,6 +232,18 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
     (m) => isInNamespaceFilter(m, resolved) && !isSkipped(m, resolved),
   );
 
+  for (const m of input.manifests) {
+    if (!isUnknownWorkload(m) || !isInNamespaceFilter(m, resolved)) continue;
+    if (isSkipped(m, resolved)) continue;
+    issues.push({
+      kind: "loader-warning",
+      source: "kubernetes",
+      code: "unknown-workload",
+      message: `${m.kind} "${m.metadata.name}" runs containers but aact does not read this kind; it is not in the model.`,
+      element: m.metadata.name,
+    });
+  }
+
   // Pre-pass: derive element name для каждого visible workload'а, чтобы
   // serviceMap резолвил selector → element name (не raw metadata.name).
   // Это нужно потому что aact.element annotation может переименовать.
@@ -264,6 +276,7 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
     }
   }
   const serviceMap = { byName };
+  const configSources = collectConfigSources(input.manifests);
 
   const elements: Element[] = [];
   const namespaceMembers = new Map<string, string[]>();
@@ -276,7 +289,13 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
       name,
       serviceMap,
       resolved.annotations,
+      configSources,
     );
+    const rawKind =
+      manifest.metadata.annotations[resolved.annotations.kind]?.trim();
+    if (rawKind && !isElementKind(rawKind)) {
+      issues.push({ kind: "unknown-kind", element: name, raw: rawKind });
+    }
     const element = buildElement(manifest, resolved, relations);
     elements.push(element);
 
