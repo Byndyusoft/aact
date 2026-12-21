@@ -6,7 +6,9 @@
  * (`generate.ts`) emits for a literal backslash and a carriage return.
  */
 export const unwrapStringLiteral = (image: string): string => {
-  const inner = image.slice(1, -1);
+  // A string that is not closed ends with its line.
+  const closed = /[^\\](?:\\\\)*"$/u.test(image);
+  const inner = closed ? image.slice(1, -1) : image.slice(1);
   return inner.replaceAll(/\\([\s\S])/g, (match, char: string) => {
     switch (char) {
       case "n": {

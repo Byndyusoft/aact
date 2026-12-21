@@ -143,8 +143,16 @@ class StructurizrParser extends CstParser {
 
   private workspaceBlock = this.RULE("workspaceBlock", () => {
     this.CONSUME(Workspace);
-    this.OPTION1(() => this.CONSUME1(StringLiteral, { LABEL: "name" }));
-    this.OPTION2(() => this.CONSUME2(StringLiteral, { LABEL: "description" }));
+    // `extends` is a word like any other to the lexer.
+    const notExtends = (): boolean => this.LA(1).tokenType !== Extends;
+    this.OPTION1({
+      GATE: notExtends,
+      DEF: () => this.CONSUME1(Value, { LABEL: "name" }),
+    });
+    this.OPTION2({
+      GATE: notExtends,
+      DEF: () => this.CONSUME2(Value, { LABEL: "description" }),
+    });
     this.OPTION3(() => {
       this.CONSUME(Extends);
       this.OR1([

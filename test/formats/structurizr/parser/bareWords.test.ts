@@ -128,3 +128,65 @@ workspace {
     expect(model.elements.c?.technology).toBe("Kotlin");
   });
 });
+
+describe("Structurizr DSL — forms found in public repositories", () => {
+  it("takes an unquoted workspace name, but not `extends`", () => {
+    const named = parse(
+      `workspace eosc "EOSC architecture" { model { a = person "A" } }`,
+    );
+    expect(named.parseErrors).toEqual([]);
+    expect(named.model.workspace).toMatchObject({
+      name: "eosc",
+      description: "EOSC architecture",
+    });
+    const child = parse(`workspace extends base.dsl { model { } }`);
+    expect(child.parseErrors).toEqual([]);
+    expect(child.model.workspace?.name).toBeUndefined();
+  });
+
+  it.each([".", "..", "./docs", "../docs"])("skips `!docs %s`", (path) => {
+    const { model, parseErrors } = parse(`workspace {
+  !docs ${path}
+  model {
+    a = person "A"
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["a"]);
+  });
+
+  it("ends an unclosed string with its line", () => {
+    const { model, parseErrors } = parse(`workspace {
+  model {
+    a = person "A" "unclosed
+    b = softwareSystem "B"
+    a -> b "calls" "HTTP" "L1,back
+    b -> a "answers""
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a?.description).toBe("unclosed");
+    expect(model.elements.a?.relations[0]?.tags).toEqual(["L1", "back"]);
+    expect(model.elements.b?.relations[0]?.description).toBe("answers");
+  });
+
+  it("reads an archetype used without an identifier", () => {
+    const { model, parseErrors } = parse(`workspace {
+  model {
+    archetypes {
+      datastore = container {
+        technology "PostgreSQL"
+      }
+    }
+    s = softwareSystem "S" {
+      api = container "API"
+      datastore "Orders"
+    }
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(
+      Object.values(model.elements).find((e) => e.label === "Orders"),
+    ).toMatchObject({ kind: "ContainerDb", technology: "PostgreSQL" });
+  });
+});

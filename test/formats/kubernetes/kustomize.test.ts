@@ -121,6 +121,14 @@ describe("kustomize resources", () => {
     ]);
   });
 
+  it("warns about a remote patch without calling it missing", async () => {
+    const { issues } = await build({
+      "kustomization.yaml":
+        "patches: [{ path: https://example.com/patch.yaml }]",
+    });
+    expect(codes(issues)).toEqual(["kustomize-remote-unsupported"]);
+  });
+
   it("warns about what it cannot find or apply", async () => {
     const { issues } = await build({
       "kustomization.yaml": `resources: [gone.yaml]

@@ -494,12 +494,8 @@ const readStdin = (): string => readFileSync(0, "utf8");
 const stdinScratchExt = (formatHint: string): string =>
   formatHint === "model-json" ? ".aact.json" : `.${formatHint}`;
 
-const COMPOSE_BASES = new Set([
-  "compose.yaml",
-  "compose.yml",
-  "docker-compose.yaml",
-  "docker-compose.yml",
-]);
+/** `compose.yaml` and variants such as `docker-compose-postgres.yml`. */
+const COMPOSE_NAME = /^(?:docker-)?compose(?:[.-].+)?\.ya?ml$/u;
 
 export const detectFormatFromPath = (
   filePath: string,
@@ -514,7 +510,7 @@ export const detectFormatFromPath = (
   if (ext === ".dsl") return "structurizr";
   if (base === "workspace.json") return "structurizr";
   if (base.endsWith(".aact.json")) return "model-json";
-  if (COMPOSE_BASES.has(base)) return "compose";
+  if (COMPOSE_NAME.test(base)) return "compose";
   return undefined;
 };
 

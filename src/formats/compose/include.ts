@@ -6,6 +6,7 @@ import { parseDocument } from "yaml";
 import type { ModelIssue } from "../../model";
 import {
   assertYamlParsed,
+  documentToPlain,
   YAML_PARSE_OPTIONS,
   YamlParseError,
 } from "../_shared/yamlSourceMap";
@@ -101,7 +102,7 @@ export const loadComposeFile = async (
   const documentFactory = () => parseDocument(source, YAML_PARSE_OPTIONS);
   const doc = documentFactory();
   assertYamlParsed(doc, absPath, "Compose");
-  const parsed = (doc.toJSON() ?? {}) as ParsedComposeFile;
+  const parsed = (documentToPlain(doc) ?? {}) as ParsedComposeFile;
   return Object.freeze({
     file: absPath,
     source,

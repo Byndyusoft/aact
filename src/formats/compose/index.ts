@@ -99,18 +99,19 @@ export const composeLoadOptionsSchema = v.strictObject({
  *  - `version` top-level — info ModelIssue (obsolete in current spec)
  */
 /**
- * 4 канонических имени по Compose Spec (auto-discovery приоритет
- * соответствует docker docs): `compose.yaml` > `compose.yml` >
- * `docker-compose.yaml` > `docker-compose.yml`. Override-файлы
- * (`compose.override.yaml`, env-specific `compose.prod.yaml` и т.д.)
- * пользователь подключает через `source.type: "compose"` явно —
- * auto-detect не угадывает их потому что они не stand-alone проекты.
+ * 4 канонических имени по Compose Spec и их варианты
+ * (`docker-compose-postgres.yml`, `compose.prod.yaml`): путь к файлу
+ * пользователь даёт сам, так что имя лишь подсказывает формат.
  */
 const COMPOSE_FILENAMES: readonly string[] = Object.freeze([
   "compose.yaml",
   "compose.yml",
   "docker-compose.yaml",
   "docker-compose.yml",
+  "compose[.-]*.yaml",
+  "compose[.-]*.yml",
+  "docker-compose[.-]*.yaml",
+  "docker-compose[.-]*.yml",
 ]);
 
 export const composeFormat: Format = {

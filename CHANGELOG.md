@@ -102,6 +102,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error in places; a boundary reopened with new content could list
   grandchildren as its own elements.
 
+- Structurizr forms the reference parser accepts were syntax errors: an
+  unquoted workspace name, `!docs .`, a string left unclosed at the end
+  of a line, and an archetype used without an identifier
+  (`datastore "Orders"`).
+- PlantUML: an empty macro argument (`Container(api, "API", )`) and text
+  after `@enduml` were syntax errors.
+- Compose: files such as `compose.prod.yaml` or
+  `docker-compose-postgres.yml` are recognised by name, and a file that
+  uses YAML aliases more than 100 times loads.
+
 ## v3.2.0 — 2026-12-12
 
 > Windows test failures reported after 3.1.0 led to a wide audit:

@@ -153,7 +153,10 @@ describe("loadAndValidateConfig", () => {
       "./compose.yml",
       "./docker-compose.yaml",
       "./docker-compose.yml",
-    ])("infers compose from canonical basename %s", async (sourcePath) => {
+      "./compose.prod.yaml",
+      "./docker-compose-postgres.yml",
+      "./docker-compose.dev.yml",
+    ])("infers compose from basename %s", async (sourcePath) => {
       mockLoadConfig.mockResolvedValue({ config: { source: sourcePath } });
       const { config } = await loadAndValidateConfig();
       expect(config.source.type).toBe("compose");

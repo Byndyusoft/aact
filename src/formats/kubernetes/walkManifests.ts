@@ -8,6 +8,7 @@ import type { ModelIssue, SourceLocation } from "../../model";
 import type { OffsetTable } from "../_shared/yamlSourceMap";
 import {
   assertYamlParsed,
+  documentToPlain,
   findKeyPair,
   rangeToLocation,
   YAML_PARSE_OPTIONS,
@@ -238,7 +239,7 @@ const parseFile = async (
   assertYamlParsed(docs, filePath, "Kubernetes");
   const table = { source: content, file: filePath };
   for (const [docIndex, doc] of docs.entries()) {
-    const json: unknown = doc.toJSON();
+    const json: unknown = documentToPlain(doc);
     if (!json || typeof json !== "object") continue; // empty doc
     const raw = json as Record<string, unknown>;
     const contents = doc.contents ?? undefined;

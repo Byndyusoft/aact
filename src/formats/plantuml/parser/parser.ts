@@ -321,15 +321,15 @@ class C4PumlParser extends CstParser {
    * `LAYOUT_WITH_LEGEND()` etc.; they are pre-parse-stripped, but
    * the parser shouldn't blow up if one slips through).
    *
-   * Trailing comma is NOT accepted by the reference C4-PlantUML stdlib
-   * — `Container(api, "API",)` is a syntax error.
+   * PlantUML takes empty arguments, in the middle (`Container(api,
+   * "API", , "Description")`) and at the end (`Container(api, "API", )`).
    */
   private argList = this.RULE("argList", () => {
     this.OPTION(() => {
       this.SUBRULE(this.argument);
       this.MANY(() => {
         this.CONSUME(Comma);
-        this.SUBRULE1(this.argument);
+        this.OPTION1(() => this.SUBRULE1(this.argument));
       });
     });
   });

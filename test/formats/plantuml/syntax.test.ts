@@ -324,6 +324,12 @@ describe("plantumlSyntax.rewriteRelation", () => {
     ).toBe('Rel(a, b, "reads", "SQL", $tags="t")');
   });
 
+  it("keeps empty arguments in their places", () => {
+    expect(
+      rewrite('Rel(a, b, "x", )', rel, { ...rel, to: "c", technology: "SQL" }),
+    ).toBe('Rel(a, c, "x", "SQL")');
+  });
+
   it("gives up where in-place editing can't express the change", () => {
     // tags change
     expect(

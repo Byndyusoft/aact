@@ -1537,9 +1537,9 @@ export const stripMacroCalls = (
 // ── Pass 6: keep only the first diagram ─────────────────────────────
 
 /**
- * Whitespace out everything after the first `@enduml` (inclusive of
- * subsequent `@startuml ... @enduml` blocks). Emits one info-issue
- * pointing at the start of the second `@startuml`.
+ * Whitespace out everything after the first `@enduml`: PlantUML ignores
+ * text outside a diagram, and aact reads one diagram per file. Another
+ * `@startuml` there gives one info-issue.
  */
 export const keepFirstDiagram = (
   text: string,
@@ -1547,20 +1547,18 @@ export const keepFirstDiagram = (
 ): { text: string; issues: PreParseIssue[] } => {
   const firstEndUml = text.search(/@enduml\b/);
   if (firstEndUml < 0) return { text, issues: [] };
-  const afterFirst = firstEndUml + "@enduml".length;
-  const remainder = text.slice(afterFirst);
-  const nextStart = remainder.search(/@startuml\b/);
-  if (nextStart < 0) return { text, issues: [] };
-  const absNextStart = afterFirst + nextStart;
-  // Whitespace out [absNextStart .. end of text).
+  const rest = firstEndUml + "@enduml".length;
+  const kept = text.slice(0, rest) + blank(text.slice(rest));
+  const nextStart = text.slice(rest).search(/@startuml\b/);
+  if (nextStart < 0) return { text: kept, issues: [] };
   return {
-    text: text.slice(0, absNextStart) + blank(text.slice(absNextStart)),
+    text: kept,
     issues: [
       {
         kind: "info",
         message:
           "Multiple `@startuml ... @enduml` diagrams in file — only the first is processed.",
-        range: rangeOf(text, absNextStart, text.length, file),
+        range: rangeOf(text, rest + nextStart, text.length, file),
       },
     ],
   };

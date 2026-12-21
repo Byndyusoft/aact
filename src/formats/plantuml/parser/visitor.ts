@@ -1029,8 +1029,29 @@ class C4PumlAstBuilder extends BaseVisitor {
     const positionals: ArgumentValue[] = [];
     const knownNamed: NamedArg[] = [];
     const unknownNamed: NamedArg[] = [];
-    const args = (cst.children as { argument?: CstNode[] }).argument ?? [];
-    for (const arg of args) {
+    const { argument = [], Comma: commas = [] } = cst.children as {
+      argument?: CstNode[];
+      Comma?: IToken[];
+    };
+    let comma = 0;
+    let filled = true;
+    for (const arg of argument) {
+      // A comma with nothing before it holds the place of an empty
+      // argument: `Container(api, "API", , "Description")`.
+      const start = cstRange(arg, this.filePath).start.offset;
+      for (; comma < commas.length; comma++) {
+        const token = commas[comma];
+        if (token.startOffset > start) break;
+        if (!filled) {
+          positionals.push({
+            kind: "bareToken",
+            range: rangeOf(token, token, this.filePath),
+            value: "",
+          });
+        }
+        filled = false;
+      }
+      filled = true;
       const argChildren = arg.children as {
         namedArg?: CstNode[];
         argValue?: CstNode[];

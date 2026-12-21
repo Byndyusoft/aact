@@ -78,10 +78,11 @@ export const Value = createToken({ name: "Value", pattern: Lexer.NA });
 
 // ── Literals ───────────────────────────────────────────────────────────
 
-/** `"..."` — double-quoted string with backslash escapes. */
+/** `"..."` — double-quoted string with backslash escapes. A string that
+ * is not closed ends with its line, as in the reference tokenizer. */
 export const StringLiteral = createToken({
   name: "StringLiteral",
-  pattern: /"(?:[^"\\]|\\.)*"/,
+  pattern: /"(?:[^"\\\r\n]|\\.)*"?/,
   categories: [Value],
 });
 
@@ -152,12 +153,13 @@ export const Slash = createToken({ name: "Slash", pattern: /\// });
  * We widen the lexical pattern to accept both forms as one token:
  *   - `bank.api.controller` — hierarchical reference, split on `.` in toModel
  *   - `path/to/file.dsl` — bare relative path argument to `!include`/`extends`
+ *   - `.`, `./docs`, `../adr` — path arguments of `!docs` and the like
  * The grammar then accepts the same `Identifier` token in identifier
  * slots and in path slots; downstream code disambiguates by context.
  */
 export const Identifier = createToken({
   name: "Identifier",
-  pattern: /\w[a-zA-Z0-9_./-]*/,
+  pattern: /(?:\w|\.{1,2}(?![^/\s]))[a-zA-Z0-9_./-]*/,
   categories: [BareWord, Value],
 });
 

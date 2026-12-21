@@ -78,6 +78,7 @@ import {
   Terminology,
   Theme,
   Themes,
+  Value,
   Views,
 } from "./tokens";
 
@@ -528,10 +529,7 @@ export const extractAndApplyArchetypes = (
         out.push(t);
         continue;
       }
-      // Only substitute at element-kind position — previous non-trivial
-      // token must be `Equals`.
-      const prev = out.at(-1);
-      if (!prev || !tokenMatcher(prev, Equals)) {
+      if (!isKindPosition(t, out.at(-1), tokens[k + 1])) {
         out.push(t);
         continue;
       }
@@ -550,7 +548,7 @@ export const extractAndApplyArchetypes = (
     // name matches a kind-default decl in `archetypes { … }`.
     const kindKey = t.tokenType.name.toLowerCase();
     const kindDefault = kindDefaults.get(kindKey);
-    if (kindDefault && isKindKeywordUsage(t, out)) {
+    if (kindDefault && isKindPosition(t, out.at(-1), tokens[k + 1])) {
       out.push(attachKindDefault(t, kindKey, kindDefault));
       continue;
     }
@@ -560,23 +558,21 @@ export const extractAndApplyArchetypes = (
 };
 
 /**
- * A base-keyword token (`person` / `softwareSystem` / …) is being used
- * to declare an element — not inside the archetypes block itself
- * (already filtered) and not as an identifier (already filtered by
- * tokenType.name check upstream). Two valid positions:
- *   1. After `Equals` (form `<id> = container "X"`)
- *   2. As the first non-trivial token of an element scope (anonymous
- *      form `container "X"` — rare but valid per `ContainerParser`).
- * We approximate (2) with "previous non-trivial token is `LBrace` or
- * `RBrace`" which covers model-body and element-body scopes.
+ * Whether `token` stands where the kind of a declared element does:
+ *   1. after `Equals` (`<id> = container "X"`)
+ *   2. first on its line and followed by a name (`container "X"`), the
+ *      form without an identifier.
  */
-const isKindKeywordUsage = (token: IToken, emitted: IToken[]): boolean => {
-  const prev = emitted.at(-1);
+const isKindPosition = (
+  token: IToken,
+  prev: IToken | undefined,
+  next: IToken | undefined,
+): boolean => {
   if (!prev) return false;
   if (tokenMatcher(prev, Equals)) return true;
-  if (tokenMatcher(prev, LBrace)) return true;
-  if (tokenMatcher(prev, RBrace)) return true;
-  return false;
+  const startsLine =
+    tokenMatcher(prev, LBrace) || (prev.endLine ?? 0) < (token.startLine ?? 0);
+  return startsLine && next !== undefined && tokenMatcher(next, Value);
 };
 
 const attachKindDefault = (

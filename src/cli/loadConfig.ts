@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { loadConfig } from "c12";
 import { createJiti } from "jiti";
 import { basename, dirname, isAbsolute, join, resolve } from "pathe";
+import pm from "picomatch";
 import * as v from "valibot";
 
 import type { AactConfig } from "../config";
@@ -12,27 +13,14 @@ import { canLoad } from "../formats/types";
 import type { RuleDefinition, RuleOptionsIssue } from "../rules/types";
 import { ToolError } from "./output";
 
-/**
- * Simple two-shape matcher для format.defaultPattern:
- *   - "*.puml" → extension match (ends with ".puml")
- *   - "workspace.json" → basename exact match
- *
- * Полноценный glob-engine не нужен — patterns в registry короткие и
- * предсказуемые. Format может объявить массив patterns (compose
- * shipит 4 канонических имени), iterate'ируем и матчим первый
- * подходящий.
- */
+/** `Format.defaultPattern` against a file name. */
 const matchesPattern = (
   filePath: string,
   pattern: string | readonly string[],
-): boolean => {
-  const patterns = typeof pattern === "string" ? [pattern] : pattern;
-  return patterns.some((p) =>
-    p.startsWith("*")
-      ? filePath.endsWith(p.slice(1))
-      : basename(filePath) === p,
-  );
-};
+): boolean =>
+  [pattern]
+    .flat()
+    .some((p) => pm.isMatch(basename(filePath), p, { dot: true }));
 
 /**
  * Validate каждый customRules entry — это `RuleDefinition` (name/description/

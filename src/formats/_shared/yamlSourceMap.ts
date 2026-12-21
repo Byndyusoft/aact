@@ -178,6 +178,12 @@ export const YAML_PARSE_OPTIONS = Object.freeze({
   keepSourceTokens: true,
 } as const);
 
+/** The plain value of a document. `yaml` allows 100 aliases by default,
+ *  which a compose file with a shared `<<: *defaults` in every service
+ *  outgrows; the limit against alias bombs stays, only higher. */
+export const documentToPlain = (document: Document): unknown =>
+  document.toJS({ json: true, maxAliasCount: 100_000 }) as unknown;
+
 /** Error-level YAML syntax error in a loader input file. */
 export class YamlParseError extends Error {
   readonly file: string;

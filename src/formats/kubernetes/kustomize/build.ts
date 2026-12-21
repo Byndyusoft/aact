@@ -6,6 +6,7 @@ import { parseAllDocuments, parseDocument } from "yaml";
 import type { ModelIssue } from "../../../model";
 import {
   assertYamlParsed,
+  documentToPlain,
   YAML_PARSE_OPTIONS,
 } from "../../_shared/yamlSourceMap";
 import type { ParsedManifest } from "../types";
@@ -338,7 +339,7 @@ class KustomizeBuild {
     const documents = parseAllDocuments(text, YAML_PARSE_OPTIONS);
     assertYamlParsed(documents, from, "Kustomize patch");
     for (const document of documents) {
-      const patch: unknown = document.toJSON();
+      const patch: unknown = documentToPlain(document);
       if (Array.isArray(patch)) {
         this.patchJson(patch, target, from, resources);
       } else if (isMap(patch)) {
@@ -407,6 +408,13 @@ class KustomizeBuild {
     directory: string,
     from: string,
   ): Promise<string | undefined> {
+    if (isRemoteRef(file)) {
+      this.warn(
+        "kustomize-remote-unsupported",
+        `Remote file "${file}" in ${from} is not fetched. Vendor it locally or pre-render with kustomize.`,
+      );
+      return undefined;
+    }
     const target = path.resolve(directory, file);
     try {
       return await fs.readFile(target, "utf8");
@@ -452,7 +460,7 @@ const readKustomization = async (file: string): Promise<JsonMap> => {
     YAML_PARSE_OPTIONS,
   );
   assertYamlParsed(document, file, "Kustomization");
-  return asMap(document.toJSON());
+  return asMap(documentToPlain(document));
 };
 
 const unquote = (value: string): string =>

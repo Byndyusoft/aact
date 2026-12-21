@@ -256,3 +256,37 @@ Container(a, "A")
     ).toBe(false);
   });
 });
+
+describe("parseSource — what PlantUML accepts and C4 samples use", () => {
+  it("keeps the place of an empty argument", () => {
+    const { model, parseErrors } = parseSource(
+      `@startuml
+Container(a, "A", )
+Container(b, "B", , "About b")
+Container(c, , "Go")
+Rel(a, b, "x", )
+@enduml`,
+      FILE,
+    );
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.b).toMatchObject({ description: "About b" });
+    expect(model.elements.b?.technology).toBeFalsy();
+    expect(model.elements.c?.technology).toBe("Go");
+    expect(model.elements.a?.relations).toMatchObject([
+      { to: "b", description: "x" },
+    ]);
+  });
+
+  it("ignores text after @enduml", () => {
+    const { model, parseErrors } = parseSource(
+      `@startuml
+Container(a, "A")
+@enduml
+ContainerDb(b, "B")
+}`,
+      FILE,
+    );
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["a"]);
+  });
+});
