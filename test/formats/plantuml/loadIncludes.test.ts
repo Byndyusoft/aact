@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "pathe";
 
 import { load } from "../../../src/formats/plantuml/load";
+import { canSymlink } from "../../helpers/canSymlink";
 
 describe("PlantUML load — include handling", () => {
   let dir: string;
@@ -178,16 +179,19 @@ describe("PlantUML load — include handling", () => {
     await expect(load(dir)).rejects.toThrow(/Not a regular file/);
   });
 
-  it("detects a cycle through a symlinked directory", async () => {
-    await symlink(".", path.join(dir, "loop"));
-    const file = await write(
-      "a.puml",
-      "@startuml",
-      "!include loop/a.puml",
-      "@enduml",
-    );
-    await expect(load(file)).rejects.toThrow(/include cycle detected/);
-  });
+  it.skipIf(!canSymlink)(
+    "detects a cycle through a symlinked directory",
+    async () => {
+      await symlink(".", path.join(dir, "loop"));
+      const file = await write(
+        "a.puml",
+        "@startuml",
+        "!include loop/a.puml",
+        "@enduml",
+      );
+      await expect(load(file)).rejects.toThrow(/include cycle detected/);
+    },
+  );
 
   it("stops an exponential include chain with a clear error", async () => {
     for (let i = 0; i < 16; i++) {
