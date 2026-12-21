@@ -220,7 +220,7 @@ describe("PUML preprocessor", () => {
     expect(Object.keys(elements(src))).toEqual(["a"]);
   });
 
-  it("takes only literal constants, and `?=` only when unset", () => {
+  it("takes literal constants and concatenations of them, and `?=` only when unset", () => {
     const constants = extractSimpleConstants(
       [
         '!$tech = "Java"',
@@ -237,6 +237,7 @@ describe("PUML preprocessor", () => {
     );
     expect(Object.fromEntries(constants)).toEqual({
       $tech: "Java",
+      $tech2: "ab",
       $other: "Go",
       $n: "3",
       DB: "PostgreSQL",
@@ -245,11 +246,14 @@ describe("PUML preprocessor", () => {
     });
   });
 
-  it("forgets a constant reassigned to an expression", () => {
+  it("forgets a constant reassigned to an expression it cannot evaluate", () => {
     const constants = extractSimpleConstants(
-      ['!$t = "Java"', "!$t = $t + 1", "!define D x", "!define D %f()"].join(
-        "\n",
-      ),
+      [
+        '!$t = "Java"',
+        "!$t = $t + $unknown",
+        "!define D x",
+        "!define D %f()",
+      ].join("\n"),
     );
     expect(constants.size).toBe(0);
   });

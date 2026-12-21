@@ -61,6 +61,7 @@ import type {
   RelationMacro,
 } from "./ast";
 import type { SimpleConstants } from "./preParse";
+import { evaluateConcat } from "./preParse";
 
 // ── Argument-extraction helpers ─────────────────────────────────────
 
@@ -77,7 +78,11 @@ const argString = (
   if (!value) return undefined;
   if (value.kind === "string") return value.value;
   if (value.kind === "bareToken") {
-    return constants?.get(value.value) ?? value.value;
+    return (
+      constants?.get(value.value) ??
+      evaluateConcat(value.value, constants ?? new Map()) ??
+      value.value
+    );
   }
   return undefined;
 };

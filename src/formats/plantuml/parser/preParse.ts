@@ -705,12 +705,46 @@ const literalConstantValue = (
   return undefined;
 };
 
+/** A quoted string, a number or a `$variable`, then `+` or the end. */
+const CONCAT_TERM_RE = /\s*("[^"]*"|'[^']*'|-?[\d.]+|\$\w+)\s*(\+|$)/uy;
+
+/**
+ * `$prefix + "_api"` — string concatenation of literals and known
+ * constants. `undefined` for anything else: a single term, a sum of
+ * numbers, an unknown variable or another operator.
+ */
+export const evaluateConcat = (
+  expression: string,
+  constants: SimpleConstants,
+): string | undefined => {
+  if (!expression.includes("+")) return undefined;
+  const terms: string[] = [];
+  let hasText = false;
+  let more = true;
+  CONCAT_TERM_RE.lastIndex = 0;
+  while (more) {
+    const match = CONCAT_TERM_RE.exec(expression);
+    if (!match) return undefined;
+    const [, term, plus] = match;
+    const value = term.startsWith("$")
+      ? constants.get(term)
+      : literalConstantValue(term, false);
+    if (value === undefined) return undefined;
+    if (!/^-?\d+(?:\.\d+)?$/u.test(term)) hasText = true;
+    terms.push(value);
+    more = plus === "+";
+  }
+  return terms.length > 1 && hasText ? terms.join("") : undefined;
+};
+
 export const extractSimpleConstants = (text: string): SimpleConstants => {
   const constants = new Map<string, string>();
   for (const line of text.split(/\r?\n/u)) {
     const variable = parseSimpleVariableConstant(line);
     if (variable) {
-      const value = literalConstantValue(variable.value, false);
+      const value =
+        literalConstantValue(variable.value, false) ??
+        evaluateConcat(variable.value, constants);
       if (variable.ifUnset && constants.has(variable.name)) continue;
       if (value === undefined) constants.delete(variable.name);
       else constants.set(variable.name, value);
@@ -846,7 +880,8 @@ const PLANTUML_ELEMENT_RE = new RegExp(
  *  a C4 macro call (`Rel(a, b, "x-->y")`) never matches. Scanned by
  *  hand: a regex with optional arrow heads around the operand
  *  backtracks badly on a long line. */
-const ARROW_MARK_RE = /--|\.\.|->|<-|-\[|\]-/;
+const ARROW_MARK_RE =
+  /--|\.\.|->|<-|-\[|\]-|[-.](?:left|right|up|down|le|ri|do|[lrud])[-.]/;
 const OPERAND_RE = /^(?:"[^"\r\n]*"|[^\s("',]+)$/;
 const isNativeArrow = (line: string): boolean => {
   const mark = ARROW_MARK_RE.exec(line);
@@ -990,6 +1025,70 @@ const openBraceDepth = (line: string): number => {
     depth += brace.char === "{" ? 1 : -1;
   }
   return depth;
+};
+
+const ARROW_DIRECTION_RE =
+  /([-.])(?:left|right|up|down|le|ri|do|[lrud])(?=[-.])/u;
+/** Arrow body, optional `x` / `o` head and `"1..*"` label, then a name. */
+const ARROW_TARGET_RE =
+  /^[^\s\w"]*(?:[ox](?=\s))?\s*(?:"[^"]*"\s*)?([\p{L}\p{N}_]+)/u;
+
+/** Both ends of a plain `a --> b` arrow; hidden (layout) arrows have none. */
+const arrowEnds = (line: string): readonly [string, string] | undefined => {
+  const mark = ARROW_MARK_RE.exec(line);
+  if (!mark || line.includes("hidden")) return undefined;
+  const from = /^([\p{L}\p{N}_]+)[^\p{L}\p{N}_]*$/u.exec(
+    line.slice(0, mark.index).trim(),
+  );
+  const to = ARROW_TARGET_RE.exec(
+    line
+      .slice(mark.index)
+      .replaceAll(/\[[^\]]*\]/g, "")
+      .replace(ARROW_DIRECTION_RE, "$1"),
+  );
+  return from && to ? [from[1], to[1]] : undefined;
+};
+
+const C4_ALIAS_RE = new RegExp(
+  String.raw`^[ \t]*${C4_ELEMENT_NAME}[ \t]*\([ \t]*([\p{L}\p{N}_]+)`,
+  "gmu",
+);
+
+/**
+ * PlantUML draws `a --> b` between two C4 elements, but C4 relations are
+ * the `Rel(…)` calls — the arrow has no description or technology and is
+ * not in the model. One note per file, so it does not pass unnoticed.
+ */
+export const plainArrowIssue = (
+  text: string,
+  file: string,
+): readonly PreParseIssue[] => {
+  const aliases = new Set([...text.matchAll(C4_ALIAS_RE)].map((m) => m[1]));
+  if (aliases.size === 0) return [];
+  let offset = 0;
+  let count = 0;
+  let first: { line: string; offset: number } | undefined;
+  for (const line of text.split("\n")) {
+    const ends = isNativeArrow(line) ? arrowEnds(line) : undefined;
+    if (ends && aliases.has(ends[0]) && aliases.has(ends[1])) {
+      count++;
+      first ??= { line, offset };
+    }
+    offset += line.length + 1;
+  }
+  if (!first) return [];
+  return [
+    {
+      kind: "info",
+      message: `${count} plain arrow(s) between C4 elements are not relations and were ignored, first: \`${first.line.trim()}\`. Use \`Rel(from, to, "label")\`.`,
+      range: rangeOf(
+        text,
+        first.offset,
+        first.offset + first.line.length,
+        file,
+      ),
+    },
+  ];
 };
 
 export const stripPlantumlNative = (text: string): string => {
@@ -1685,6 +1784,7 @@ export const preParse = (text: string, file: string): PreParseResult => {
   const macros = collectMacroDefinitions(blocks.text);
   let cur = stripPreprocessor(blocks.text);
   cur = stripLineComments(cur);
+  const arrows = plainArrowIssue(cur, file);
   cur = stripPlantumlNative(cur);
   const attachedProperties = extractAttachedProperties(cur);
   cur = stripOpaqueMacros(cur);
@@ -1713,6 +1813,7 @@ export const preParse = (text: string, file: string): PreParseResult => {
       ...blocks.issues,
       ...dep.issues,
       ...sequence,
+      ...arrows,
       ...calls.issues,
       ...diag.issues,
     ],

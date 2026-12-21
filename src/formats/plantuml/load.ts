@@ -109,6 +109,42 @@ const localIncludeDirective = (line: string): IncludeDirective | undefined => {
   return { kind, target, selector };
 };
 
+/** URL of an `!include` / `!includeurl` line. */
+const remoteIncludeTarget = (line: string): string | undefined =>
+  /^\s*!include(?:url|_once|_many|sub)?\s+["']?(https?:\/\/[^\s"']+)/iu.exec(
+    line,
+  )?.[1];
+
+/** The C4 stdlib and the icon packs: macros and sprites, no elements. */
+const REMOTE_LIBRARY_RE =
+  /\/C4(?:_[a-z]+)?\.puml(?:[?#!]|$)|C4-PlantUML|sprites|icons|Azure-PlantUML|plantuml-stdlib/iu;
+
+const DEFINE_VALUE_RE = /^\s*!define\s+(\w+)\s+["']?([^\s"']+)["']?\s*$/u;
+const VARIABLE_VALUE_RE = /^\s*!(\$\w+)\s*\??=\s*["']?([^\s"']+)["']?\s*$/u;
+const DEFINED_INCLUDE_RE =
+  /^(\s*!include(?:url|_once|_many|sub)?\s+["']?)(\$?\w+)(?=\/)/u;
+
+/**
+ * `!define ICONS https://…` + `!include ICONS/user.puml` — the form the
+ * C4-PlantUML and icon-pack docs recommend. Remembers the define and
+ * substitutes it at the start of an include path; keeps `line` when it
+ * is neither.
+ */
+const expandIncludeBase = (
+  line: string,
+  defines: Map<string, string>,
+): string => {
+  const define = DEFINE_VALUE_RE.exec(line) ?? VARIABLE_VALUE_RE.exec(line);
+  if (define) defines.set(define[1], define[2]);
+  return line.replace(
+    DEFINED_INCLUDE_RE,
+    (whole, head: string, name: string) => {
+      const value = defines.get(name);
+      return value === undefined ? whole : head + value.replace(/\/$/u, "");
+    },
+  );
+};
+
 const STARTUML_RE = /^[ \t]*@startuml\b/;
 const ENDUML_RE = /^[ \t]*@enduml\b/;
 const IF_OPEN_RE = /^[ \t]*!(?:if|ifdef|ifndef)\b/;
@@ -230,6 +266,8 @@ const MAX_INCLUDE_EXPANSIONS = 10_000;
 const MAX_EXPANDED_CHARS = 64 * 1024 * 1024;
 
 interface ExpandContext {
+  /** `!define` / `!$var` values an include path may start with. */
+  readonly defines: Map<string, string>;
   readonly stack: Set<string>;
   /** Includes inlined and characters read so far, against the budget. */
   expansions: number;
@@ -265,6 +303,20 @@ const includeWarning = (message: string, code: string): ModelIssue => ({
   code,
   message,
 });
+
+const remoteIncludeIssues = (
+  url: string,
+  at: string,
+  inConditional: boolean,
+): readonly ModelIssue[] =>
+  inConditional || REMOTE_LIBRARY_RE.test(url)
+    ? []
+    : [
+        includeWarning(
+          `!include "${url}" at ${at} was not loaded: aact does not fetch URLs. Elements declared there are missing from the model.`,
+          "include-not-expanded",
+        ),
+      ];
 
 const lineEnding = (line: string): string => {
   if (line.endsWith("\r\n")) return "\r\n";
@@ -343,7 +395,17 @@ const expandPlantumlIncludes = async (
 
       trackConditional(ifStack, content);
 
-      const directive = localIncludeDirective(content);
+      const includeLine = expandIncludeBase(content, ctx.defines);
+      const remote = remoteIncludeTarget(includeLine);
+      if (remote !== undefined) {
+        const inConditional = ifStack.includes(true);
+        const at = `${absPath}:${index + 1}`;
+        ctx.issues.push(...remoteIncludeIssues(remote, at, inConditional));
+        out.push({ ...piece, text: line.replaceAll(/[^\r\n]/gu, " ") });
+        continue;
+      }
+
+      const directive = localIncludeDirective(includeLine);
       if (directive === undefined || ifStack.includes(true)) {
         out.push(piece);
         continue;
@@ -483,6 +545,7 @@ export const load = async (filePath: string): Promise<LoadResult> => {
     chars: 0,
     fsCache: new Map(),
     includedOnce: new Set(),
+    defines: new Map(),
     issues: [],
   };
   const expanded = joinPieces(
