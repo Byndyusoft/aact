@@ -10,15 +10,16 @@
  * Out of scope, tracked in grammar.md "Remaining gaps":
  *   - Archetype alias usage (`db myDb "Orders"` shorthand) and
  *     default propagation
- *   - Selector body propagation (`!element <ref> { tag "x" }`)
  */
 
 import type {
   Boundary,
   Element,
   ElementKind,
+  Model,
   ModelIssue,
   Relation,
+  SourceLocation,
 } from "../../../model";
 import { buildModel } from "../../../model";
 import {
@@ -37,8 +38,17 @@ import type {
   RelationshipBodyNode,
   RelationshipNode,
   ReopenNode,
+  SelectorNode,
   WorkspaceNode,
 } from "./ast";
+import type { SelectableRelation } from "./selectors";
+import {
+  byCanonicalName,
+  relationsByCanonicalName,
+  select,
+  selectables,
+  SelectorError,
+} from "./selectors";
 
 const STRUCTURIZR_LOADER = "structurizr";
 type IdentifierScope = "flat" | "hierarchical";
@@ -50,6 +60,18 @@ interface IdentifierContext {
    * neither Structurizr nor aact can place them) → the reason, so a
    * relationship to them is reported accurately. */
   readonly dropped: Map<string, string>;
+  /** Lower-cased group identifiers → names of the members. */
+  readonly groups: Map<string, readonly string[]>;
+  /** Lower-cased relationship identifiers → where to find the relation. */
+  readonly relations: Map<string, RelationKey>;
+  /** Names of custom elements, which the Model keeps as containers. */
+  readonly custom: Set<string>;
+}
+
+/** A relation keeps its source location object through every edit. */
+interface RelationKey {
+  readonly from: string;
+  readonly at: SourceLocation;
 }
 
 /**
@@ -59,9 +81,9 @@ interface IdentifierContext {
  * ModelIssues (deployment family, hard-removed constructs) land in
  * later passes.
  */
-export const toModel = (workspace: WorkspaceNode): LoadResult => {
-  const containers: Element[] = [];
-  const boundaries: Boundary[] = [];
+export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
+  const containers: Element[] = Object.values(base?.elements ?? {});
+  const boundaries: Boundary[] = Object.values(base?.boundaries ?? {});
 
   // Identifier index — declaration site → element name. We rely on this
   // to resolve relationship endpoints against assigned identifiers
@@ -70,8 +92,13 @@ export const toModel = (workspace: WorkspaceNode): LoadResult => {
   // user-visible `name` doubles as the lookup key.
   const identifiers: IdentifierContext = {
     scope: identifierScope(workspace),
-    map: new Map<string, string>(),
+    map: new Map(
+      [...boundaries, ...containers].map((e) => [e.name.toLowerCase(), e.name]),
+    ),
     dropped: new Map<string, string>(),
+    groups: new Map(),
+    relations: new Map(),
+    custom: new Set(),
   };
 
   // Parser-emitted issues. Collisions on identifier registration land
@@ -114,7 +141,7 @@ export const toModel = (workspace: WorkspaceNode): LoadResult => {
     elements: containers,
     boundaries,
     rootBoundaryNames: findRootBoundaryNames(boundaries),
-    workspace: workspaceMetadata(workspace),
+    workspace: workspaceMetadata(workspace, base),
   });
   return {
     model: built.model,
@@ -198,7 +225,7 @@ const collectWorkspaceIssues = (workspace: WorkspaceNode): ModelIssue[] => {
       kind: "loader-warning",
       source: STRUCTURIZR_LOADER,
       code: "extends-not-expanded",
-      message: `workspace extends "${workspace.extendsTarget.value}" was recorded as metadata but not expanded; aact loaded only local definitions.`,
+      message: `workspace extends "${workspace.extendsTarget.value}" was not expanded: aact does not download workspaces, so it loaded only local definitions. Save the parent next to this file and extend the local copy.`,
     });
   }
   for (const node of workspace.body) {
@@ -243,11 +270,12 @@ const findRootBoundaryNames = (boundaries: readonly Boundary[]): string[] => {
  */
 const workspaceMetadata = (
   workspace: WorkspaceNode,
+  base: Model | undefined,
 ):
   | { name?: string; description?: string; extendsTarget?: string }
   | undefined => {
   const meta: { name?: string; description?: string; extendsTarget?: string } =
-    {};
+    { ...base?.workspace };
   if (workspace.name) meta.name = workspace.name.value;
   if (workspace.description) meta.description = workspace.description.value;
   for (const node of workspace.body) {
@@ -450,7 +478,7 @@ const ELEMENT_KINDS = new Set([
 
 type BodyStatementNode = Exclude<
   ElementBodyNode,
-  ElementNode | RelationshipNode
+  ElementNode | RelationshipNode | SelectorNode
 >;
 
 type AggregateBodyStatementNode =
@@ -480,6 +508,15 @@ const collectModelChild = (
   }
   if (child.kind === "reopen") {
     handleReopen(child, containers, boundaries, identifiers, parserIssues, ctx);
+    return;
+  }
+  if (child.kind === "selector") {
+    handleSelector(
+      child,
+      { containers, boundaries, identifiers, issues: parserIssues },
+      parentIdentifierPath,
+      ctx,
+    );
     return;
   }
   if (ELEMENT_KINDS.has(child.kind)) {
@@ -517,7 +554,9 @@ const collectModelChild = (
 const elementChildren = (
   element: ElementNode,
 ): readonly (ElementNode | RelationshipNode)[] => {
-  if (element.kind === "group") return element.members;
+  if (element.kind === "group") {
+    return element.members.filter((m) => m.kind !== "selector");
+  }
   const out: (ElementNode | RelationshipNode)[] = [];
   for (const item of element.body) {
     if (item.kind === "relationship" || isStructuralElementNode(item)) {
@@ -561,6 +600,13 @@ const handleGroup = (
         undefined,
         parentIdentifierPath,
       );
+    } else if (member.kind === "selector") {
+      handleSelector(
+        member,
+        { containers, boundaries, identifiers, issues: parserIssues },
+        parentIdentifierPath,
+        nestedCtx,
+      );
     } else {
       handleElement(
         member,
@@ -572,6 +618,12 @@ const handleGroup = (
         nestedCtx,
       );
     }
+  }
+  if (group.assignedIdentifier) {
+    identifiers.groups.set(
+      group.assignedIdentifier.name.toLowerCase(),
+      declaredNames(group, parentIdentifierPath, identifiers),
+    );
   }
   // Members pick the group up from `nestedCtx` (see `withGroup`):
   // only direct members carry it, matching Structurizr, which does
@@ -601,9 +653,9 @@ const withGroup = (
  * never reach this helper.
  */
 const flattenGroupTargets = (
-  node: ElementNode | RelationshipNode,
+  node: ElementNode | RelationshipNode | SelectorNode,
 ): readonly Exclude<ElementNode, { kind: "group" }>[] => {
-  if (node.kind === "relationship") return [];
+  if (node.kind === "relationship" || node.kind === "selector") return [];
   if (node.kind !== "group") {
     return [node];
   }
@@ -613,6 +665,23 @@ const flattenGroupTargets = (
   }
   return out;
 };
+
+/** Model names of the elements `node` declares directly, groups
+ *  flattened. Only valid once `node` has been collected. */
+const declaredNames = (
+  node: ElementNode | RelationshipNode,
+  parentPath: string | undefined,
+  identifiers: IdentifierContext,
+): string[] =>
+  flattenGroupTargets(node).map((real) => {
+    const lookup = real.assignedIdentifier?.name ?? real.name.value;
+    const path = parentPath ? `${parentPath}.${lookup}` : lookup;
+    return (
+      identifiers.map.get(path.toLowerCase()) ??
+      identifiers.map.get(lookup.toLowerCase()) ??
+      lookup
+    );
+  });
 
 const handleBoundary = (
   element: Extract<ElementNode, { kind: "softwareSystem" | "container" }>,
@@ -654,17 +723,15 @@ const handleBoundary = (
     // Flatten group members recursively instead so the boundary's
     // `elementNames` / `boundaryNames` describe what's actually in
     // the Model.
-    for (const real of flattenGroupTargets(child)) {
-      const childLookup = real.assignedIdentifier?.name ?? real.name.value;
-      const childIdentifierPath = `${selfIdentifierPath}.${childLookup}`;
-      const nestedName =
-        identifiers.map.get(childIdentifierPath.toLowerCase()) ??
-        identifiers.map.get(childLookup.toLowerCase()) ??
-        childLookup;
-      if (indexByName(boundaries, nestedName) === -1) {
-        childContainerNames.push(nestedName);
+    for (const nested of declaredNames(
+      child,
+      selfIdentifierPath,
+      identifiers,
+    )) {
+      if (indexByName(boundaries, nested) === -1) {
+        childContainerNames.push(nested);
       } else {
-        childBoundaryNames.push(nestedName);
+        childBoundaryNames.push(nested);
       }
     }
   }
@@ -812,6 +879,7 @@ const handleLeaf = (
   const agg = aggregateBody(element);
   const kind = kindFromLeaf(element, agg.technology, agg.tags);
   const external = ctx.inheritedExternal || hasExternalTag(agg.tags);
+  if (element.kind === "element") identifiers.custom.add(name);
   dropNestedElements(element, name, children, identifiers, parserIssues);
   containers.push({
     name,
@@ -926,17 +994,25 @@ const handleElement = (
       parserIssues,
       ctx,
     );
-    return;
+  } else {
+    handleLeaf(
+      element,
+      children,
+      containers,
+      identifiers,
+      modelName,
+      parentIdentifierPath,
+      parserIssues,
+      ctx,
+    );
   }
-  handleLeaf(
-    element,
-    children,
-    containers,
-    identifiers,
-    modelName,
-    parentIdentifierPath,
-    parserIssues,
-    ctx,
+  // Once the element itself is in the model, so that an expression can
+  // name it.
+  handleSelectorsIn(
+    element.body,
+    { containers, boundaries, identifiers, issues: parserIssues },
+    selfIdentifierPath,
+    ctx.groupSeparator,
   );
 };
 
@@ -1026,18 +1102,28 @@ const dropNestedElements = (
 ): void => {
   for (const child of children) {
     for (const nested of flattenGroupTargets(child)) {
-      const nestedName = nested.assignedIdentifier?.name ?? nested.name.value;
-      const reason = `it is nested inside ${parent.kind} "${parentName}", which cannot contain other elements`;
-      issues.push({
-        kind: "loader-warning",
-        source: STRUCTURIZR_LOADER,
-        code: "nested-element-dropped",
-        message: `${nested.kind} "${nestedName}" was dropped: ${reason}. Structurizr rejects this too — declare it at the right level (components go inside a container).`,
-        element: nestedName,
-      });
-      markDropped(nested, reason, identifiers);
+      dropNested(nested, parent.kind, parentName, identifiers, issues);
     }
   }
+};
+
+const dropNested = (
+  nested: Exclude<ElementNode, { kind: "group" }>,
+  parentKind: string,
+  parentName: string,
+  identifiers: IdentifierContext,
+  issues: ModelIssue[],
+): void => {
+  const nestedName = nested.assignedIdentifier?.name ?? nested.name.value;
+  const reason = `it is nested inside ${parentKind} "${parentName}", which cannot contain other elements`;
+  issues.push({
+    kind: "loader-warning",
+    source: STRUCTURIZR_LOADER,
+    code: "nested-element-dropped",
+    message: `${nested.kind} "${nestedName}" was dropped: ${reason}. Structurizr rejects this too — declare it at the right level (components go inside a container).`,
+    element: nestedName,
+  });
+  markDropped(nested, reason, identifiers);
 };
 
 const markDropped = (
@@ -1192,6 +1278,12 @@ const handleRelationship = (
     ...sourceContainer,
     relations: [...sourceContainer.relations, relation],
   };
+  if (rel.assignedIdentifier) {
+    identifiers.relations.set(rel.assignedIdentifier.name.toLowerCase(), {
+      from: sourceName,
+      at: rel.range,
+    });
+  }
 };
 
 /**
@@ -1318,114 +1410,9 @@ const handleReopen = (
   parserIssues: ModelIssue[],
   ctx: WalkContext,
 ): void => {
-  const targetDisplay =
-    resolveIdentifierRef(reopen.target, identifiers) ?? reopen.target.name;
-
-  const bodyStatements = reopen.body.filter(
-    (b): b is AggregateBodyStatementNode =>
-      b.kind !== "relationship" &&
-      (!ELEMENT_KINDS.has(b.kind) || isGroupPropertyStatement(b)),
-  );
-  const relationships = reopen.body.filter(
-    (b): b is RelationshipNode => b.kind === "relationship",
-  );
-  // Reopen may also introduce NEW nested element declarations:
-  //   `bank { db = container "DB" }` adds `db` under `bank`. Reference
-  //   parser walks them through the regular element handler with the
-  //   target as the parent identifier path; we mirror that.
-  const newElements = reopen.body.filter((b): b is ElementNode =>
-    isStructuralElementNode(b),
-  );
-  const childCtx: WalkContext = {
-    groupSeparator: ctx.groupSeparator,
-    currentGroupPath: undefined,
-    parent: { kind: "reopen", name: targetDisplay },
-    inheritedExternal: false,
-  };
-
-  const containerIdx = indexByName(containers, targetDisplay);
-  if (containerIdx !== -1) {
-    containers[containerIdx] = mergeContainerBody(
-      containers[containerIdx],
-      bodyStatements,
-    );
-    for (const rel of relationships) {
-      handleRelationship(
-        rel,
-        containers,
-        identifiers,
-        parserIssues,
-        targetDisplay,
-        targetDisplay,
-      );
-    }
-    // New child element on a leaf Container — process it as a
-    // standalone element. Reference would promote the Container to a
-    // Boundary; we land elements at model scope and let the user
-    // re-declare as Boundary if they need promotion.
-    for (const child of newElements) {
-      handleElement(
-        child,
-        containers,
-        boundaries,
-        identifiers,
-        targetDisplay,
-        parserIssues,
-        childCtx,
-      );
-    }
-    return;
-  }
-
-  const boundaryIdx = indexByName(boundaries, targetDisplay);
-  if (boundaryIdx !== -1) {
-    boundaries[boundaryIdx] = mergeBoundaryBody(
-      boundaries[boundaryIdx],
-      bodyStatements,
-    );
-    for (const rel of relationships) {
-      handleRelationship(
-        rel,
-        containers,
-        identifiers,
-        parserIssues,
-        targetDisplay,
-        targetDisplay,
-      );
-    }
-    // New nested elements: process them, then patch the target
-    // Boundary's elementNames / boundaryNames lists to include
-    // the newcomers so the structural Model stays consistent.
-    const containersBefore = containers.length;
-    const boundariesBefore = boundaries.length;
-    for (const child of newElements) {
-      handleElement(
-        child,
-        containers,
-        boundaries,
-        identifiers,
-        targetDisplay,
-        parserIssues,
-        childCtx,
-      );
-    }
-    if (
-      containers.length > containersBefore ||
-      boundaries.length > boundariesBefore
-    ) {
-      const addedContainerNames = containers
-        .slice(containersBefore)
-        .map((c) => c.name);
-      const addedBoundaryNames = boundaries
-        .slice(boundariesBefore)
-        .map((b) => b.name);
-      const target = boundaries[boundaryIdx];
-      boundaries[boundaryIdx] = {
-        ...target,
-        elementNames: [...target.elementNames, ...addedContainerNames],
-        boundaryNames: [...target.boundaryNames, ...addedBoundaryNames],
-      };
-    }
+  const state = { containers, boundaries, identifiers, issues: parserIssues };
+  const target = resolveIdentifierRef(reopen.target, identifiers);
+  if (target !== undefined && applyBody(target, reopen.body, state, ctx)) {
     return;
   }
   parserIssues.push({
@@ -1435,6 +1422,334 @@ const handleReopen = (
     message: `Reopen target "${reopen.target.name}" was not found; body was ignored.`,
     element: reopen.target.name,
   });
+};
+
+/** What the walk builds up. */
+interface ModelState {
+  readonly containers: Element[];
+  readonly boundaries: Boundary[];
+  readonly identifiers: IdentifierContext;
+  readonly issues: ModelIssue[];
+}
+
+/**
+ * Merge `body` into the element `name`: statements onto the element,
+ * relationships with it as the implicit source, new elements under it.
+ * False when there is no such element.
+ */
+const applyBody = (
+  name: string,
+  body: readonly ElementBodyNode[],
+  state: ModelState,
+  ctx: Pick<WalkContext, "groupSeparator" | "currentGroupPath">,
+): boolean => {
+  const { containers, boundaries, identifiers, issues } = state;
+  const statements = body.filter(
+    (b): b is AggregateBodyStatementNode =>
+      b.kind !== "relationship" &&
+      b.kind !== "selector" &&
+      (!ELEMENT_KINDS.has(b.kind) || isGroupPropertyStatement(b)),
+  );
+  const newElements = body.filter((b): b is ElementNode =>
+    isStructuralElementNode(b),
+  );
+
+  let leaf = indexByName(containers, name);
+  if (leaf !== -1) {
+    containers[leaf] = mergeContainerBody(containers[leaf], statements);
+    if (newElements.length > 0) {
+      promoteToBoundary(leaf, state);
+      leaf = indexByName(containers, name);
+    }
+  }
+  const boundary = indexByName(boundaries, name);
+  if (leaf === -1 && boundary === -1) return false;
+
+  if (boundary !== -1) {
+    // A promoted leaf already has the statements; merging is idempotent.
+    boundaries[boundary] = mergeBoundaryBody(boundaries[boundary], statements);
+    const childCtx: WalkContext = {
+      groupSeparator: ctx.groupSeparator,
+      currentGroupPath: undefined,
+      parent: { kind: "reopen", name },
+      inheritedExternal: isInsideExternal(name, boundaries),
+    };
+    const elementNames: string[] = [];
+    const boundaryNames: string[] = [];
+    for (const child of newElements) {
+      handleElement(
+        child,
+        containers,
+        boundaries,
+        identifiers,
+        name,
+        issues,
+        childCtx,
+      );
+      for (const nested of declaredNames(child, name, identifiers)) {
+        const nestedBoundary = indexByName(boundaries, nested) !== -1;
+        (nestedBoundary ? boundaryNames : elementNames).push(nested);
+      }
+    }
+    const target = boundaries[boundary];
+    boundaries[boundary] = {
+      ...target,
+      elementNames: [...target.elementNames, ...elementNames],
+      boundaryNames: [...target.boundaryNames, ...boundaryNames],
+    };
+  } else if (newElements.length > 0) {
+    dropElementsUnder(name, containers[leaf].kind, newElements, state);
+  }
+
+  for (const rel of body) {
+    if (rel.kind === "relationship") {
+      handleRelationship(rel, containers, identifiers, issues, name, name);
+    }
+  }
+  setGroup(name, ctx.currentGroupPath, state);
+  handleSelectorsIn(body, state, name, ctx.groupSeparator);
+  return true;
+};
+
+const PROMOTABLE: Partial<Record<ElementKind, Boundary["kind"]>> = {
+  System: "System",
+  Container: "Container",
+  ContainerDb: "Container",
+  ContainerQueue: "Container",
+};
+
+/**
+ * A software system or container that gets its first child becomes a
+ * boundary, as if it had been declared with children. Boundaries have
+ * no relations, so those it already had are reported.
+ */
+const promoteToBoundary = (index: number, state: ModelState): void => {
+  const { containers, boundaries, identifiers, issues } = state;
+  const leaf = containers[index];
+  const kind = PROMOTABLE[leaf.kind];
+  if (kind === undefined || identifiers.custom.has(leaf.name)) return;
+  containers.splice(index, 1);
+  nameIndexes.delete(containers);
+  for (const [i, parent] of boundaries.entries()) {
+    if (!parent.elementNames.includes(leaf.name)) continue;
+    boundaries[i] = {
+      ...parent,
+      elementNames: parent.elementNames.filter((n) => n !== leaf.name),
+      boundaryNames: [...parent.boundaryNames, leaf.name],
+    };
+  }
+  boundaries.push({
+    name: leaf.name,
+    label: leaf.label,
+    kind,
+    description: leaf.description || undefined,
+    tags: leaf.tags,
+    elementNames: [],
+    boundaryNames: [],
+    link: leaf.link,
+    properties: leaf.properties,
+    sourceLocation: leaf.sourceLocation,
+  });
+  for (const relation of leaf.relations) {
+    issues.push({
+      kind: "loader-warning",
+      source: STRUCTURIZR_LOADER,
+      code: "relationship-source-not-represented",
+      message: boundaryRelationMessage(
+        "source",
+        leaf.name,
+        leaf.name,
+        relation.to,
+      ),
+      element: leaf.name,
+    });
+  }
+};
+
+/** True when the boundary, or one around it, is tagged external. */
+const isInsideExternal = (
+  name: string,
+  boundaries: readonly Boundary[],
+): boolean => {
+  let current = boundaries.find((b) => b.name === name);
+  while (current) {
+    if (hasExternalTag(current.tags)) return true;
+    const inner = current.name;
+    current = boundaries.find((b) => b.boundaryNames.includes(inner));
+  }
+  return false;
+};
+
+const dropElementsUnder = (
+  name: string,
+  kind: ElementKind,
+  children: readonly ElementNode[],
+  { identifiers, issues }: ModelState,
+): void => {
+  for (const nested of children.flatMap((c) => flattenGroupTargets(c))) {
+    dropNested(nested, kind.toLowerCase(), name, identifiers, issues);
+  }
+};
+
+const setGroup = (
+  name: string,
+  group: string | undefined,
+  { containers, boundaries }: ModelState,
+): void => {
+  if (group === undefined) return;
+  const leaf = indexByName(containers, name);
+  if (leaf !== -1) {
+    const properties = { ...containers[leaf].properties, group };
+    containers[leaf] = { ...containers[leaf], properties };
+    return;
+  }
+  const boundary = indexByName(boundaries, name);
+  const properties = { ...boundaries[boundary].properties, group };
+  boundaries[boundary] = { ...boundaries[boundary], properties };
+};
+
+const handleSelectorsIn = (
+  body: readonly ElementBodyNode[],
+  state: ModelState,
+  path: string,
+  groupSeparator: string | undefined,
+): void => {
+  for (const node of body) {
+    if (node.kind !== "selector") continue;
+    handleSelector(node, state, path, { groupSeparator, ...MODEL_SCOPE });
+  }
+};
+
+const SELECTOR_KEYWORD: Readonly<Record<SelectorNode["selector"], string>> = {
+  element: "!element",
+  elements: "!elements",
+  relationship: "!relationship",
+  relationships: "!relationships",
+};
+
+const handleSelector = (
+  node: SelectorNode,
+  state: ModelState,
+  path: string | undefined,
+  ctx: WalkContext,
+): void => {
+  const { containers, boundaries, identifiers, issues } = state;
+  const { expression } = node;
+  const reject = (why: string): void => {
+    issues.push({
+      kind: "loader-warning",
+      source: STRUCTURIZR_LOADER,
+      code: "selector-not-applied",
+      message: `${SELECTOR_KEYWORD[node.selector]} ${expression} was not applied: ${why}.`,
+    });
+  };
+  const elements = selectables(containers, boundaries, identifiers.custom);
+  const relations = containers.flatMap((c) =>
+    c.relations.map((relation) => ({ from: c.name, relation })),
+  );
+  const resolve = (ref: string): string | undefined => {
+    const name = resolveIdentifierRef({ name: ref }, identifiers, path);
+    return elements.some((e) => e.name === name) ? name : undefined;
+  };
+
+  if (node.selector === "element") {
+    const name = expression.includes("://")
+      ? byCanonicalName(expression, elements)?.name
+      : resolve(expression);
+    if (name === undefined || !applyBody(name, node.body, state, ctx)) {
+      reject(
+        "no such element is declared before it (aact does not model deployment nodes)",
+      );
+      return;
+    }
+    if (node.assignedIdentifier) {
+      const alias = node.assignedIdentifier.name.toLowerCase();
+      identifiers.map.set(alias, name);
+    }
+    return;
+  }
+
+  const byId = (ref: string): SelectableRelation[] => {
+    const key = identifiers.relations.get(ref.toLowerCase());
+    return key
+      ? relations.filter(
+          (r) => r.from === key.from && r.relation.sourceLocation === key.at,
+        )
+      : [];
+  };
+  if (node.selector === "relationship") {
+    const found = expression.includes("://")
+      ? relationsByCanonicalName(expression, elements, relations)
+      : byId(expression);
+    if (found.length === 0) {
+      reject("no such relationship is declared before it");
+      return;
+    }
+    mergeIntoRelations(new Set(found), node.body, state);
+    return;
+  }
+
+  try {
+    const selection = select(expression, {
+      elements,
+      relations,
+      resolve,
+      group: (ref) => identifiers.groups.get(ref.toLowerCase()),
+      relation: byId,
+    });
+    if (node.selector === "relationships") {
+      if (selection.relations.size === 0) reject("it selects no relationships");
+      mergeIntoRelations(selection.relations, node.body, state);
+      return;
+    }
+    if (selection.elements.size === 0) reject("it selects no elements");
+    // Children belong to one parent, so they cannot be declared here.
+    const body = node.body.filter((b) => !isStructuralElementNode(b));
+    if (body.length < node.body.length) {
+      reject("elements cannot be declared inside it; the rest of the body was");
+    }
+    for (const element of selection.elements) {
+      applyBody(element.name, body, state, ctx);
+    }
+  } catch (error) {
+    if (!(error instanceof SelectorError)) throw error;
+    reject(error.message);
+  }
+};
+
+const mergeIntoRelations = (
+  selected: ReadonlySet<SelectableRelation>,
+  body: readonly ElementBodyNode[],
+  { containers }: ModelState,
+): void => {
+  const delta = aggregateRelationshipBody(
+    body.filter(
+      (b): b is RelationshipBodyNode =>
+        b.kind === "tags" ||
+        b.kind === "tag" ||
+        b.kind === "url" ||
+        b.kind === "properties" ||
+        b.kind === "perspectives",
+    ),
+  );
+  const chosen = new Set([...selected].map((s) => s.relation));
+  for (const from of new Set([...selected].map((s) => s.from))) {
+    const index = indexByName(containers, from);
+    const source = containers[index];
+    containers[index] = {
+      ...source,
+      relations: source.relations.map((r) =>
+        chosen.has(r)
+          ? {
+              ...r,
+              tags: dedupeTags([...r.tags, ...delta.tags]),
+              link: delta.link ?? r.link,
+              properties: mergeProperties(r.properties, delta.properties),
+            }
+          : r,
+      ),
+    };
+  }
 };
 
 /**

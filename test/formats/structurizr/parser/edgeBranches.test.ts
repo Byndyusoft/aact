@@ -348,21 +348,19 @@ describe("Structurizr parser — relationship lowering edge cases", () => {
 });
 
 describe("Structurizr parser — reopen lowering edge cases", () => {
-  it("adds a new child element when reopening a leaf container", () => {
-    // `api` starts as a leaf Container. Reopening it with a new element
-    // declaration routes the newcomer through the standalone element
-    // handler (we land it at model scope rather than promoting `api`).
+  it("turns a reopened leaf container with a new child into a boundary", () => {
     const src = `workspace {
       model {
         api = container "API"
         api {
-          worker = container "Worker"
+          worker = component "Worker"
         }
       }
     }`;
     const { model, parseErrors } = parse(src);
     expect(parseErrors).toEqual([]);
-    expect(model.elements["api"]).toBeDefined();
+    expect(model.elements["api"]).toBeUndefined();
+    expect(model.boundaries["api"]?.elementNames).toEqual(["worker"]);
     expect(model.elements["worker"]?.label).toBe("Worker");
   });
 

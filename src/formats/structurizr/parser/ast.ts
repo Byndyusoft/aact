@@ -118,6 +118,7 @@ export type ModelChildNode =
   | ElementNode
   | RelationshipNode
   | ReopenNode
+  | SelectorNode
   | DirectiveNode
   | PropertiesBlock;
 
@@ -137,6 +138,21 @@ export type ModelChildNode =
 export interface ReopenNode extends RecoverableNode {
   readonly kind: "reopen";
   readonly target: IdentifierRef;
+  readonly body: readonly ElementBodyNode[];
+}
+
+/**
+ * `!element <id> { … }`, `!elements <expression> { … }` and their
+ * relationship counterparts: apply the body to what the expression
+ * selects. `expression` is the header text after the keyword, quotes
+ * removed.
+ */
+export interface SelectorNode extends AstNodeBase {
+  readonly kind: "selector";
+  readonly selector: "element" | "elements" | "relationship" | "relationships";
+  /** `x = !element "SoftwareSystem://X"` */
+  readonly assignedIdentifier?: Identifier;
+  readonly expression: string;
   readonly body: readonly ElementBodyNode[];
 }
 
@@ -224,7 +240,7 @@ export interface GroupNode extends RecoverableNode {
   readonly kind: "group";
   readonly assignedIdentifier?: Identifier;
   readonly name: StringLiteral;
-  readonly members: readonly (ElementNode | RelationshipNode)[];
+  readonly members: readonly (ElementNode | RelationshipNode | SelectorNode)[];
 }
 
 /**
@@ -267,7 +283,8 @@ export type ElementBodyNode =
   | ElementNode
   // Relationships within the element body (`-> other` implicit or
   // `<src> -> other` explicit forms)
-  | RelationshipNode;
+  | RelationshipNode
+  | SelectorNode;
 
 export interface DescriptionStatement extends AstNodeBase {
   readonly kind: "description";

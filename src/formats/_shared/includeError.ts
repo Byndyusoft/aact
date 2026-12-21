@@ -26,9 +26,9 @@ export interface IncludeSite {
 export class IncludeNotFoundError extends Error {
   readonly site: IncludeSite;
 
-  constructor(site: IncludeSite, formatLabel: string) {
+  constructor(site: IncludeSite, formatLabel: string, directive = "!include") {
     super(
-      `${formatLabel} !include target not found: ${site.missingPath} ` +
+      `${formatLabel} ${directive} target not found: ${site.missingPath} ` +
         `(included from ${site.includedFrom}:${site.line}:${site.column} as "${site.target}")`,
     );
     this.name = "IncludeNotFoundError";
@@ -53,8 +53,10 @@ export const toIncludeError = (
   error: unknown,
   site: IncludeSite,
   formatLabel: string,
+  directive?: string,
 ): unknown => {
   if (error instanceof IncludeNotFoundError) return error;
-  if (isEnoent(error)) return new IncludeNotFoundError(site, formatLabel);
+  if (isEnoent(error))
+    return new IncludeNotFoundError(site, formatLabel, directive);
   return error;
 };

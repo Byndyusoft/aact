@@ -12,7 +12,7 @@
 
 import type { IToken } from "chevrotain";
 
-import type { ModelIssue } from "../../../model";
+import type { Model, SourceLocation } from "../../../model";
 import { buildModel } from "../../../model";
 import { knownPosition } from "../../_shared/includeMap";
 import type { LoadResult } from "../../types";
@@ -26,6 +26,7 @@ import type {
 import {
   extractAndApplyArchetypes,
   findHardRemovedTokens,
+  foldSelectorHeaders,
   normalizeKeywordCase,
   stripDeploymentBlocks,
   stripInlineDirectives,
@@ -70,6 +71,14 @@ export interface ChevrotainParseResult extends LoadResult {
   readonly archetypeAliases: ReadonlyMap<string, ArchetypeAlias>;
 }
 
+/** What the workspace in the text extends. */
+export interface ExtendedWorkspaces {
+  /** DSL workspaces placed in the text before it. */
+  readonly parents?: number;
+  /** Model of the JSON workspace at the root of the chain. */
+  readonly base?: Model;
+}
+
 /**
  * Parse a Structurizr DSL source string. `filePath` is recorded on
  * every `SourceLocation` for downstream diagnostics; it does NOT need
@@ -82,9 +91,10 @@ export interface ChevrotainParseResult extends LoadResult {
 export const parseSource = (
   text: string,
   filePath: string,
+  extended: ExtendedWorkspaces = {},
 ): ChevrotainParseResult => {
   try {
-    return parseChecked(text, filePath);
+    return parseChecked(text, filePath, extended);
   } catch (error) {
     // The parser, the AST builder and toModel all recurse once per
     // nesting level. `MAX_NESTING_DEPTH` keeps realistic input far from
@@ -135,6 +145,7 @@ const tooDeep = (tokens: readonly IToken[]): IToken | undefined => {
 const parseChecked = (
   text: string,
   filePath: string,
+  extended: ExtendedWorkspaces,
 ): ChevrotainParseResult => {
   // Pre-lexer rewrite: join backslash-newline continuations into one
   // logical line (reference `StructurizrDslParser.preProcessLines`) and
@@ -173,6 +184,7 @@ const parseChecked = (
   //      (`softwaresystem`, …) from Identifier back to canonical
   //      keyword tokens so the grammar matches the reference parser's
   //      case-insensitive dispatch.
+  //   1b. Fold selector headers (`!elements <expression>`) into one token.
   //   2. Extract `archetypes { … }` alias declarations and substitute
   //      every alias-as-kind usage with the resolved base keyword.
   //      Runs BEFORE opaque stripping so the archetypes-block contents
@@ -188,7 +200,8 @@ const parseChecked = (
   //   7. Convert hard-removed tokens (`!ref`/`enterprise`/…) into
   //      explicit errors with replacement hints.
   const normalizedTokens = normalizeKeywordCase(lex.tokens);
-  const archetyped = extractAndApplyArchetypes(normalizedTokens);
+  const folded = foldSelectorHeaders(normalizedTokens, source.text, filePath);
+  const archetyped = extractAndApplyArchetypes(folded.tokens);
   const stripped = stripOpaqueBlocks(archetyped.tokens, filePath);
   const deployment = stripDeploymentBlocks(stripped.tokens, filePath);
   const inlineStripped = stripInlineDirectives(deployment.tokens);
@@ -205,6 +218,10 @@ const parseChecked = (
     ...b,
     range: remapRange(b.range, source),
   }));
+  const skipped = [
+    ...opaqueBlocks.map((b) => b.range),
+    ...folded.headers.map((range) => remapRange(range, source)),
+  ];
   const infoBlocks = deployment.blocks.map((b) => ({
     ...b,
     range: remapRange(b.range, source),
@@ -213,6 +230,7 @@ const parseChecked = (
   const { cst, errors: parserErrors } = parseStructurizrDsl(
     hardRemoved.tokens,
     lineStarts,
+    extended.parents,
   );
 
   const parseErrors: ChevrotainParseError[] = [];
@@ -220,7 +238,7 @@ const parseChecked = (
     // Lex errors inside an opaque block (e.g. `*` in `include *` inside
     // `views { ... }`) are noise — the block is dropped before parsing,
     // so we drop the diagnostic too.
-    if (isInsideOpaqueBlock(err, opaqueBlocks)) continue;
+    if (isInside(err, skipped)) continue;
     parseErrors.push({
       message: err.message,
       line: err.line ?? undefined,
@@ -264,12 +282,11 @@ const parseChecked = (
   }
 
   const workspace = buildAst(cst, filePath);
-  const loadResult = toModel(workspace);
-  const opaqueIssues = unsupportedOpaqueIssues(opaqueBlocks);
+  const loadResult = toModel(workspace, extended.base);
 
   return {
     model: loadResult.model,
-    issues: [...loadResult.issues, ...opaqueIssues],
+    issues: loadResult.issues,
     parseErrors,
     opaqueBlocks,
     infoBlocks,
@@ -286,30 +303,12 @@ const unterminatedMessage = (token: IToken): string =>
     ? "Unterminated block comment: `/*` is never closed with `*/`; everything after it was ignored."
     : 'Unterminated text block: `"""` is never closed with `"""`; everything after it was ignored.';
 
-const unsupportedOpaqueIssues = (
-  blocks: readonly OpaqueBlock[],
-): ModelIssue[] =>
-  blocks
-    .filter((block) => isSelectorBlock(block.name))
-    .map((block) => ({
-      kind: "loader-warning" as const,
-      source: "structurizr",
-      code: "selector-body-not-applied",
-      message: `${block.name} selector body was parsed as opaque and not applied to the aact Model.`,
-    }));
-
-const isSelectorBlock = (name: string): boolean =>
-  name === "!element" ||
-  name === "!elements" ||
-  name === "!relationship" ||
-  name === "!relationships";
-
 const SUBSTITUTION = /\$\{([a-zA-Z0-9_.-]+)\}/g;
 const CONTINUATION = /\\\r?\n[ \t]*/g;
 const CONST_OR_VAR =
-  /!(?:const|var)\s+([a-zA-Z0-9_.-]+)\s+(?:"""([\s\S]*?)"""|"((?:[^"\\]|\\.)*)")/g;
+  /!(?:const|var)\s+"?([a-zA-Z0-9_.-]+)"?\s+(?:"""([\s\S]*?)"""|"((?:[^"\\]|\\.)*)")/g;
 /** `!const NAME value` with an unquoted value. */
-const CONST_OR_VAR_BARE = /!(?:const|var)[ \t]+([\w.-]+)[ \t]+([^\s"{}]+)/g;
+const CONST_OR_VAR_BARE = /!(?:const|var)[ \t]+"?([\w.-]+)"?[ \t]+([^\s"{}]+)/g;
 /** A `//` or `#` comment line — the reference never continues one. */
 const COMMENT_LINE = /^[ \t]*(?:\/\/|#)/;
 
@@ -395,20 +394,11 @@ const hardRemovedToParseError = (
   column: e.range.start.col,
 });
 
-const isInsideOpaqueBlock = (
-  err: { offset?: number; line?: number | null },
-  blocks: readonly OpaqueBlock[],
-): boolean => {
-  if (typeof err.offset === "number") {
-    return blocks.some(
-      (b) =>
-        err.offset! >= b.range.start.offset && err.offset! < b.range.end.offset,
-    );
-  }
-  if (typeof err.line === "number") {
-    return blocks.some(
-      (b) => err.line! >= b.range.start.line && err.line! <= b.range.end.line,
-    );
-  }
-  return false;
-};
+const isInside = (
+  err: { offset?: number },
+  ranges: readonly SourceLocation[],
+): boolean =>
+  err.offset !== undefined &&
+  ranges.some(
+    (r) => err.offset! >= r.start.offset && err.offset! < r.end.offset,
+  );

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 
 import path from "pathe";
 
+import type { ModelBuildResult } from "../../model";
 import { toIncludeError } from "../_shared/includeError";
 import type { IncludePiece } from "../_shared/includeMap";
 import {
@@ -14,6 +15,7 @@ import { SourceParseError } from "../_shared/sourceParseError";
 import type { LoadResult } from "../types";
 import { workspaceToModel } from "./json";
 import { parseSource } from "./parser";
+import { StructurizrLexer } from "./parser/tokens";
 
 const HTTP_URL_RE = /^https?:\/\//i;
 
@@ -46,7 +48,7 @@ const parseLocalIncludeTarget = (line: string): string | undefined => {
 /** `!const NAME value` / `!var NAME value` on one line — quoted or bare
  * value. Text-block values (`"""`) never name an include path. */
 const CONST_DECLARATION =
-  /^\s*!(?:const|var)\s+([a-zA-Z0-9_.-]+)\s+("(?:[^"\\]|\\.)*"|[^\s"]\S*)\s*$/u;
+  /^\s*!(?:const|var)\s+"?([a-zA-Z0-9_.-]+)"?\s+("(?:[^"\\]|\\.)*"|[^\s"]\S*)\s*$/u;
 const SUBSTITUTION = /\$\{([a-zA-Z0-9_.-]+)\}/gu;
 
 /**
@@ -85,10 +87,14 @@ const readUtf8 = async (file: string): Promise<string> => {
   return bytes.toString("utf8");
 };
 
+const loadJson = async (filepath: string): Promise<ModelBuildResult> => {
+  const data = (await readUtf8(filepath)).replace(/^\uFEFF/u, "");
+  return workspaceToModel(JSON.parse(data));
+};
+
 const expandDslIncludePath = async (
   includePath: string,
-  stack: Set<string>,
-  constants: IncludeConstants,
+  expansion: Expansion,
 ): Promise<IncludePiece[]> => {
   const stat = await fs.stat(includePath);
   if (stat.isDirectory()) {
@@ -102,21 +108,109 @@ const expandDslIncludePath = async (
       parts.push(
         ...(await expandDslIncludes(
           path.join(includePath, entry.name),
-          stack,
-          constants,
+          expansion,
         )),
       );
     }
     return parts;
   }
-  return expandDslIncludes(includePath, stack, constants);
+  return expandDslIncludes(includePath, expansion);
 };
+
+/** What `workspace extends` pulled in while expanding a file. */
+interface ExtendedState {
+  parents: number;
+  base?: ModelBuildResult;
+}
+
+interface ExtendsClause {
+  /** Range of `extends <target>` in the file. */
+  readonly start: number;
+  readonly end: number;
+  readonly line: number;
+  readonly column: number;
+  readonly target: string;
+}
+
+const EXTENDS_TARGET = /\s+(?:"([^"\n]*)"|([^\s{"]+))/uy;
+
+/** The `extends <file>` of the workspace declared in `text`. */
+const findExtends = (text: string): ExtendsClause | undefined => {
+  if (!/\bextends\s/iu.test(text)) return undefined;
+  const { tokens } = StructurizrLexer.tokenize(text);
+  const header = tokens.findIndex((t) => /^workspace$/iu.test(t.image));
+  if (header === -1) return undefined;
+  const keyword = tokens
+    .slice(header + 1, header + 4)
+    .find((t) => /^extends$/iu.test(t.image));
+  if (!keyword) return undefined;
+  EXTENDS_TARGET.lastIndex = keyword.startOffset + keyword.image.length;
+  const match = EXTENDS_TARGET.exec(text);
+  if (!match) return undefined;
+  return {
+    start: keyword.startOffset,
+    end: EXTENDS_TARGET.lastIndex,
+    line: keyword.startLine ?? 1,
+    column: keyword.startColumn ?? 1,
+    target: match[1] ?? match[2],
+  };
+};
+
+/**
+ * Pieces of the workspace `clause` names, to be placed in front of the
+ * file: identifiers, constants and archetypes carry over by being in
+ * the same text. A JSON parent has no text and goes into `state.base`.
+ * `undefined` for a URL — aact downloads nothing.
+ */
+const expandParent = async (
+  file: string,
+  clause: ExtendsClause,
+  expansion: Expansion,
+): Promise<IncludePiece[] | undefined> => {
+  const target = substituteConstants(clause.target, expansion.constants);
+  if (HTTP_URL_RE.test(target)) return undefined;
+  const parent = path.resolve(path.dirname(file), target);
+  try {
+    if ((await fs.stat(parent)).isDirectory()) {
+      throw new Error(
+        `${file}:${clause.line}: workspace extends "${target}": ${parent} is a directory, a single file is expected`,
+      );
+    }
+    if (target.toLowerCase().endsWith(".json")) {
+      expansion.extended.base = await loadJson(parent);
+      return [];
+    }
+    const pieces = await expandDslIncludes(parent, expansion);
+    expansion.extended.parents += 1;
+    return [...pieces, { text: "\n" }];
+  } catch (error) {
+    throw toIncludeError(
+      error,
+      {
+        missingPath: parent,
+        target,
+        includedFrom: file,
+        line: clause.line,
+        column: clause.column,
+      },
+      "Structurizr DSL",
+      "workspace extends",
+    );
+  }
+};
+
+/** State shared by the files that make up one workspace. */
+interface Expansion {
+  readonly stack: Set<string>;
+  readonly constants: IncludeConstants;
+  readonly extended: ExtendedState;
+}
 
 const expandDslIncludes = async (
   filepath: string,
-  stack = new Set<string>(),
-  constants: IncludeConstants = new Map(),
+  expansion: Expansion,
 ): Promise<IncludePiece[]> => {
+  const { stack, constants } = expansion;
   const absPath = path.resolve(filepath);
   if (stack.has(absPath)) {
     throw new Error(`Structurizr DSL include cycle detected: ${absPath}`);
@@ -126,8 +220,16 @@ const expandDslIncludes = async (
   try {
     // A UTF-8 BOM stays in the text — the lexer skips it as whitespace,
     // so offsets keep matching the file on disk.
-    const text = await readUtf8(absPath);
+    let text = await readUtf8(absPath);
     const out: IncludePiece[] = [];
+    const clause = findExtends(text);
+    const parent = clause && (await expandParent(absPath, clause, expansion));
+    if (clause && parent) {
+      out.push(...parent);
+      // Blanked, so every offset in the file stays as it is.
+      const blank = " ".repeat(clause.end - clause.start);
+      text = text.slice(0, clause.start) + blank + text.slice(clause.end);
+    }
     let lineNumber = 0;
     let lineOffset = 0;
     for (const line of text.split(/(?<=\n)/u)) {
@@ -157,7 +259,7 @@ const expandDslIncludes = async (
       const includePath = path.resolve(path.dirname(absPath), target);
       let expanded: IncludePiece[];
       try {
-        expanded = await expandDslIncludePath(includePath, stack, constants);
+        expanded = await expandDslIncludePath(includePath, expansion);
       } catch (error) {
         // Name the missing include, not the workspace file that
         // references it — the latter is the one file that does exist.
@@ -197,8 +299,7 @@ export const load = async (filePath: string): Promise<LoadResult> => {
   if (filepath.toLowerCase().endsWith(".dsl")) {
     return loadFromDsl(filepath);
   }
-  const data = (await readUtf8(filepath)).replace(/^\uFEFF/u, "");
-  return workspaceToModel(JSON.parse(data));
+  return loadJson(filepath);
 };
 
 /**
@@ -209,8 +310,17 @@ export const load = async (filePath: string): Promise<LoadResult> => {
  * `LoadResult.issues` for the linter to render.
  */
 const loadFromDsl = async (filepath: string): Promise<LoadResult> => {
-  const expanded = joinPieces(filepath, await expandDslIncludes(filepath));
-  const result = parseSource(expanded.text, filepath);
+  const extended: ExtendedState = { parents: 0 };
+  const pieces = await expandDslIncludes(filepath, {
+    stack: new Set(),
+    constants: new Map(),
+    extended,
+  });
+  const expanded = joinPieces(filepath, pieces);
+  const result = parseSource(expanded.text, filepath, {
+    parents: extended.parents,
+    base: extended.base?.model,
+  });
   if (result.parseErrors.length > 0) {
     const summary = result.parseErrors
       .slice(0, 5)
@@ -228,7 +338,10 @@ const loadFromDsl = async (filepath: string): Promise<LoadResult> => {
     );
   }
   return remapIncludedLocations(
-    { model: result.model, issues: result.issues },
+    {
+      model: result.model,
+      issues: [...(extended.base?.issues ?? []), ...result.issues],
+    },
     expanded,
   );
 };

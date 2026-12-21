@@ -163,17 +163,6 @@ const OPAQUE_KEYWORDS = [
   BangScript,
   BangPlugin,
   BangComponents,
-  // Selector blocks (`!element <ref> { ... }`, `!relationship <ref>
-  // { ... }`, and the plural `!elements` / `!relationships` with
-  // selector expressions). Reference parsers attach the body
-  // statements to the selected elements / relationships. aact strips
-  // the block so selector-bearing fixtures parse; applying the body
-  // to selected elements is a known follow-up (documented in
-  // grammar.md).
-  BangElementSelector,
-  BangElementsSelector,
-  BangRelationshipSelector,
-  BangRelationshipsSelector,
 ];
 
 /**
@@ -201,14 +190,14 @@ const HARD_REMOVED = new Map<unknown, { construct: string; hint: string }>([
     BangRefHardError,
     {
       construct: "!ref",
-      hint: "Removed in Structurizr DSL 1.0 — use `!extend` or a direct identifier reference instead.",
+      hint: "Removed in Structurizr DSL 1.0 — use `!element` or `!relationship` instead.",
     },
   ],
   [
     BangExtendHardError,
     {
       construct: "!extend",
-      hint: 'Removed in Structurizr DSL 1.0 — workspace extension is now via `workspace extends "..."`.',
+      hint: "Removed in Structurizr DSL 1.0 — use `!element` or `!relationship` instead.",
     },
   ],
   [
@@ -264,9 +253,7 @@ const findOpeningBrace = (
  * `tokens[keywordIdx]`, whatever sits in between — or -1. The
  * reference parser is line-based, so a block's header never spans
  * lines once `\`-continuations are joined. Used where the header
- * carries arbitrary arguments: selector expressions
- * (`!elements element.type==Container {`, `!element group {`) and
- * deployment headers.
+ * carries arbitrary arguments, as in deployment headers.
  */
 const findOpeningBraceOnLine = (
   tokens: readonly IToken[],
@@ -287,6 +274,62 @@ const SELECTOR_KEYWORDS = new Set<TokenType>([
   BangRelationshipSelector,
   BangRelationshipsSelector,
 ]);
+
+/** Header text of a selector block, carried by its keyword token. */
+export interface SelectorToken extends IToken {
+  readonly expression?: string;
+}
+
+/**
+ * Fold each selector header (`!elements element.type==Container {`) into
+ * its keyword token: the expression has its own syntax, which the DSL
+ * tokens do not cover. `headers` are the folded ranges — lexer errors
+ * inside them are not errors.
+ */
+export const foldSelectorHeaders = (
+  tokens: readonly IToken[],
+  text: string,
+  file: string,
+): { tokens: IToken[]; headers: SourceLocation[] } => {
+  const out: IToken[] = [];
+  const headers: SourceLocation[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const keyword = tokens[i];
+    i++;
+    if (!SELECTOR_KEYWORDS.has(keyword.tokenType)) {
+      out.push(keyword);
+      continue;
+    }
+    while (
+      i < tokens.length &&
+      tokens[i].startLine === keyword.startLine &&
+      !tokenMatcher(tokens[i], LBrace)
+    ) {
+      i++;
+    }
+    const last = tokens[i - 1];
+    const from = keyword.startOffset + keyword.image.length;
+    const brace = tokens[i];
+    let to = text.indexOf("\n", from);
+    if (brace?.startLine === keyword.startLine) to = brace.startOffset;
+    else if (to === -1) to = text.length;
+    const raw = text.slice(from, to).trim();
+    const folded: SelectorToken = {
+      ...keyword,
+      endOffset: last.endOffset,
+      endLine: last.endLine,
+      endColumn: last.endColumn,
+      expression: /^"[^"]*"$/u.test(raw) ? raw.slice(1, -1) : raw,
+    };
+    out.push(folded);
+    headers.push({
+      ...rangeOfTokens(keyword, last, file),
+      end: { line: keyword.startLine!, col: 1, offset: to },
+    });
+  }
+  return { tokens: out, headers };
+};
 
 const rangeOfTokens = (
   first: IToken,
@@ -331,9 +374,7 @@ export const stripOpaqueBlocks = (
       i++;
       continue;
     }
-    const braceIdx = SELECTOR_KEYWORDS.has(t.tokenType)
-      ? findOpeningBraceOnLine(tokens, i)
-      : findOpeningBrace(tokens, i);
+    const braceIdx = findOpeningBrace(tokens, i);
     if (braceIdx < 0) {
       out.push(t);
       i++;
@@ -381,8 +422,33 @@ const ARCHETYPE_BASE_KEYWORDS: ReadonlyMap<string, TokenType> = new Map([
   ["element", Element],
 ]);
 
+interface ArchetypeBlock {
+  readonly start: number;
+  readonly brace: number;
+  readonly end: number;
+}
+
+/** The `archetypes { … }` blocks: one per workspace, so more than one
+ *  when a workspace extends another. */
+const archetypeBlocks = (tokens: readonly IToken[]): ArchetypeBlock[] => {
+  const blocks: ArchetypeBlock[] = [];
+  for (const [start, token] of tokens.entries()) {
+    if (!tokenMatcher(token, Archetypes)) continue;
+    const brace = findOpeningBrace(tokens, start);
+    if (brace < 0) continue;
+    let depth = 1;
+    let end = brace + 1;
+    for (; end < tokens.length; end++) {
+      if (tokenMatcher(tokens[end], LBrace)) depth++;
+      else if (tokenMatcher(tokens[end], RBrace) && --depth === 0) break;
+    }
+    if (depth === 0) blocks.push({ start, brace, end });
+  }
+  return blocks;
+};
+
 /**
- * Reads the first `archetypes { ... }` block from the token stream,
+ * Reads the `archetypes { ... }` blocks from the token stream,
  * extracts alias declarations of the form
  * `<aliasName> = <baseKeyword|otherAlias> [ { defaults? } ]`, and walks
  * the rest of the stream substituting each alias-as-kind usage with
@@ -409,28 +475,8 @@ export const extractAndApplyArchetypes = (
   const relationshipMap = new Map<string, ArchetypeDefaults>();
   const { tokens, usages } = plainRelationshipArrows(source);
 
-  // Find the archetypes block. There's at most one in a workspace per
-  // the reference parser (`ArchetypesParser` is dispatched once).
-  const archetypesIdx = tokens.findIndex((t) => tokenMatcher(t, Archetypes));
-  if (archetypesIdx === -1) {
-    return { tokens: [...tokens], aliasMap };
-  }
-  const braceIdx = findOpeningBrace(tokens, archetypesIdx);
-  if (braceIdx < 0) {
-    return { tokens: [...tokens], aliasMap };
-  }
-  // Find the matching close brace for the archetypes block.
-  let depth = 1;
-  let blockEnd = braceIdx + 1;
-  while (blockEnd < tokens.length && depth > 0) {
-    if (tokenMatcher(tokens[blockEnd], LBrace)) depth++;
-    else if (tokenMatcher(tokens[blockEnd], RBrace)) depth--;
-    if (depth === 0) break;
-    blockEnd++;
-  }
-  if (depth !== 0) {
-    return { tokens: [...tokens], aliasMap };
-  }
+  const blocks = archetypeBlocks(tokens);
+  if (blocks.length === 0) return { tokens: [...tokens], aliasMap };
 
   // Walk the block contents and extract every declaration. Two forms:
   //
@@ -444,18 +490,20 @@ export const extractAndApplyArchetypes = (
   // The two forms are distinguished by whether `Equals` follows the
   // first identifier-like token.
   const kindDefaults = new Map<string, ArchetypeDefaults>();
-  let i = braceIdx + 1;
-  while (i < blockEnd) {
-    const advance = tryConsumeArchetypeDecl(
-      tokens,
-      i,
-      blockEnd,
-      aliasMap,
-      kindDefaults,
-      relationshipMap,
-      usages,
-    );
-    i = advance ?? i + 1;
+  for (const { brace, end } of blocks) {
+    let i = brace + 1;
+    while (i < end) {
+      const advance = tryConsumeArchetypeDecl(
+        tokens,
+        i,
+        end,
+        aliasMap,
+        kindDefaults,
+        relationshipMap,
+        usages,
+      );
+      i = advance ?? i + 1;
+    }
   }
 
   // Token-stream substitution pass. The archetypes block stays in
@@ -470,7 +518,7 @@ export const extractAndApplyArchetypes = (
   //     element. The token type doesn't change.
   const out: IToken[] = [];
   for (const [k, t] of tokens.entries()) {
-    if (k >= archetypesIdx && k <= blockEnd) {
+    if (blocks.some((block) => k >= block.start && k <= block.end)) {
       out.push(t);
       continue;
     }

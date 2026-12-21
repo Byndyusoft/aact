@@ -141,85 +141,6 @@ describe("Structurizr parser — auxiliary directives (!docs / !script / etc)", 
     expect(opaqueBlocks.some((b) => b.name.startsWith("!script"))).toBe(true);
   });
 
-  it("strips `!element <ref> { ... }` selector block", () => {
-    const src = `workspace {
-      model {
-        api = container "API"
-        !element api {
-          tag "auto"
-        }
-      }
-    }`;
-    const { issues, parseErrors } = parse(src);
-    expect(parseErrors).toEqual([]);
-    expect(issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "loader-warning",
-          code: "selector-body-not-applied",
-        }),
-      ]),
-    );
-  });
-
-  it("strips `!relationships <selector> { ... }` selector block", () => {
-    const src = `workspace {
-      model {
-        a = container "A"
-        b = container "B"
-        a -> b
-        !relationships "*" {
-          tags "auto"
-        }
-      }
-    }`;
-    const { issues, parseErrors } = parse(src);
-    expect(parseErrors).toEqual([]);
-    expect(issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "loader-warning",
-          code: "selector-body-not-applied",
-        }),
-      ]),
-    );
-  });
-
-  it("strips selector blocks whatever the selector expression is", () => {
-    // `group` lexes as a keyword, `==` as two `=` — the header is
-    // skipped up to the `{` on the same line regardless.
-    const src = `workspace {
-      model {
-        user = person "User"
-        group = group "Group" {
-          softwareSystem "A"
-        }
-        !elements group {
-          user -> this "Uses"
-        }
-        !elements element.type==SoftwareSystem {
-          tag "x"
-        }
-      }
-    }`;
-    const { model, parseErrors, opaqueBlocks } = parse(src);
-    expect(parseErrors).toEqual([]);
-    expect(opaqueBlocks.map((b) => b.name)).toEqual(["!elements", "!elements"]);
-    expect(Object.keys(model.elements)).toHaveLength(2);
-    expect(model.elements.user?.relations).toEqual([]);
-  });
-
-  it("leaves a selector without a same-line `{` to the parser", () => {
-    const { parseErrors } = parse(`workspace {
-      model {
-        !element api
-        {
-        }
-      }
-    }`);
-    expect(parseErrors.length).toBeGreaterThan(0);
-  });
-
   it("strips `archetypes { ... }` block (declaration parses cleanly)", () => {
     // Reference fixture `archetypes.dsl` declares alias→base-kind
     // mappings; aact does not yet support alias usages in the model
@@ -280,7 +201,7 @@ describe("Structurizr parser — hard-removed constructs", () => {
     const { parseErrors } = parse(src);
     const ext = parseErrors.find((e) => e.message.includes("!extend"));
     expect(ext).toBeDefined();
-    expect(ext?.message).toMatch(/workspace extends/);
+    expect(ext?.message).toMatch(/`!element`/);
   });
 
   it("reports `!constant` with rename hint to `!const`", () => {
