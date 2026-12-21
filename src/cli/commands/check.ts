@@ -1075,6 +1075,34 @@ const snapshotSources = async (
   return snapshot;
 };
 
+/** Loader notes quoted in the "nothing to check" error. */
+const MAX_REASONS_SHOWN = 5;
+
+/**
+ * Every rule passes on a model without elements, so a source aact could
+ * not make sense of would look like a clean architecture in CI. The
+ * loader's notes usually say why, and an error drops the diagnostics
+ * collected so far — so they go into the message.
+ */
+const assertNotEmpty = (
+  model: Model,
+  notes: readonly Diagnostic[],
+  source: { readonly path: string; readonly type: string },
+): void => {
+  if (Object.keys(model.elements).length > 0) return;
+  const reasons = notes.slice(0, MAX_REASONS_SHOWN).map((n) => n.message);
+  const more = notes.length - reasons.length;
+  if (more > 0) reasons.push(`…and ${more} more`);
+  throw new ToolError(
+    "model.empty",
+    [
+      `No elements found in ${source.path}, so there is nothing to check. Make sure the path is right and the source declares elements aact reads as "${source.type}".`,
+      ...reasons.map((reason) => `  ${reason}`),
+    ].join("\n"),
+    { path: source.path, type: source.type },
+  );
+};
+
 export const executeCheck = async (
   config: AactConfig,
   args: CheckArgs,
@@ -1090,6 +1118,7 @@ export const executeCheck = async (
     mode === "fix" ? await readEntry(config.source.path) : undefined;
   const { model, issues } = await loadModel(config);
   for (const issue of issues) diagnostics.push(issueToDiagnostic(issue));
+  assertNotEmpty(model, diagnostics, config.source);
   const snapshot =
     mode === "fix"
       ? await snapshotSources(model, config.source.path, entryBefore)

@@ -29,6 +29,7 @@ export type DiagnosticKind =
   | "model.includeNotFound"
   | "model.parseError"
   | "model.unsupportedLoad"
+  | "model.empty"
   // Config layer
   | "config.unknownRule"
   | "config.loadFailed"

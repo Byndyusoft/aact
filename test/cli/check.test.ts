@@ -110,6 +110,25 @@ describe("executeCheck — exit code matrix", () => {
     mockLoadFormat.mockResolvedValue(fakeFormat("plantuml"));
   });
 
+  it("refuses a model without elements and quotes the loader's notes", async () => {
+    mockLoadModel.mockResolvedValue({
+      model: makeModel({ elements: [] }),
+      issues: Array.from({ length: 7 }, (_, i) => ({
+        kind: "loader-warning" as const,
+        source: "plantuml" as const,
+        code: "preparse-info",
+        message: `note ${i}`,
+      })),
+    });
+    await expect(executeCheck(plantumlConfig, {})).rejects.toMatchObject({
+      name: "ToolError",
+      kind: "model.empty",
+      message: expect.stringMatching(
+        /No elements found[\s\S]*note 0[\s\S]*note 4[\s\S]*and 2 more/,
+      ),
+    });
+  });
+
   it("exitCode 0 on clean model", async () => {
     mockLoadModel.mockResolvedValue({ model: cleanModel(), issues: [] });
     const result = await executeCheck(plantumlConfig, {});
