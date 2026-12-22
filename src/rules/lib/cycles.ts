@@ -187,6 +187,8 @@ const tangles = (
   };
 };
 
+const MAX_SEARCH_STEPS = 100_000;
+
 /**
  * Cycles closed inside a system or container: `api -> web` is written on
  * `api` itself, `web -> api.controller` ends at its component. No path
@@ -195,13 +197,14 @@ const tangles = (
  * nested in it, and what is written on a parent may be done by any of its
  * elements, unless something inside details it. `reaches` reads relations
  * the same way, so `--fix` avoids the cycles reported here.
- * One per tangle, and none for a tangle with an ordinary cycle in it.
+ * The shortest one of every tangle; `alsoNested` are those of tangles
+ * with an ordinary cycle in them, which is reported already.
  */
 const nestedCycles = (
   model: Model,
   graph: Graph,
   components: readonly (readonly string[])[],
-): NestedCycle[] => {
+): Pick<DependencyCycles, "nested" | "alsoNested"> => {
   const { ancestorsOf, isDetailed } = nestingOf(model);
   const undetailed = new Map(
     [...graph].map(([from, relations]) => [
@@ -222,10 +225,17 @@ const nestedCycles = (
   // Tangles with a cycle that is already reported.
   const reported = new Set(components.flatMap(([name]) => tangle.of(name)));
 
-  /** Shortest way from `start` back to `goal`, or to a part of it. */
+  // Looking from every relation of a huge tangle takes too long: past
+  // this many steps the shortest cycle so far will do.
+  const budget = new Map<number, number>();
+
+  /** Shortest way from `start` back to `goal`, or to a part of it, if it
+   * takes fewer steps than `limit`. */
   const shortestPath = (
     start: string,
     goal: string,
+    limit: number,
+    spend: () => void,
   ): CycleStep[] | undefined => {
     const goalParents = ancestorsOf(goal);
     // Ending at a parent of `goal` closes the cycle too, but not at one
@@ -242,9 +252,13 @@ const nestedCycles = (
       { readonly at: string; readonly step: CycleStep }
     >();
     const arrived = new Set([start]);
+    const depth = new Map([[start, 0]]);
     const left = new Set<string>();
     // for-of over a growing set visits what is added on the way.
     for (const at of arrived) {
+      const steps = depth.get(at)! + 1;
+      if (steps >= limit) return undefined;
+      spend();
       const parents = ancestorsOf(at).filter(
         (n) => !goalParents.includes(n) && n !== goal,
       );
@@ -264,6 +278,7 @@ const nestedCycles = (
           }
           if (arrived.has(next)) continue;
           arrived.add(next);
+          depth.set(next, steps);
           via.set(next, { at, step: { to: next, relation } });
         }
       }
@@ -271,20 +286,34 @@ const nestedCycles = (
     return undefined;
   };
 
-  const found: NestedCycle[] = [];
+  const found = new Map<number, NestedCycle>();
   for (const [from, relations] of undetailed) {
     for (const relation of relations) {
       const { to } = relation;
       if (!hasBoundaryEnd(model, from, to)) continue;
       const around = tangle.around(from, to);
-      if (around === undefined || reported.has(around)) continue;
-      const back = shortestPath(to, from);
+      if (around === undefined) continue;
+      const best = found.get(around);
+      const left = budget.get(around) ?? MAX_SEARCH_STEPS;
+      if (best && left <= 0) continue;
+      let spent = 0;
+      const back = shortestPath(
+        to,
+        from,
+        best ? best.steps.length - 1 : Infinity,
+        () => spent++,
+      );
+      budget.set(around, left - spent);
       if (!back) continue;
-      found.push({ start: from, steps: [{ to, relation }, ...back] });
-      reported.add(around);
+      found.set(around, { start: from, steps: [{ to, relation }, ...back] });
     }
   }
-  return found;
+  const isReported = ([around]: [number, NestedCycle]): boolean =>
+    reported.has(around);
+  return {
+    nested: [...found].filter((f) => !isReported(f)).map(([, c]) => c),
+    alsoNested: [...found].filter(isReported).map(([, c]) => c),
+  };
 };
 
 /** Everything `acyclic` and `analyze` need to tell about cycles. */
@@ -292,6 +321,8 @@ export interface DependencyCycles {
   readonly graph: Graph;
   readonly components: readonly (readonly string[])[];
   readonly nested: readonly NestedCycle[];
+  /** Not to be counted: seen as one of `components` already. */
+  readonly alsoNested: readonly NestedCycle[];
 }
 
 /**
@@ -305,6 +336,8 @@ export const dependencyCycles = (
   const hasBoundaries = [...full.keys()].some((n) => boundaryEnd(model, n));
   const graph = hasBoundaries ? withoutRepeats(model, full) : full;
   const components = cyclicComponents(graph);
-  const nested = hasBoundaries ? nestedCycles(model, graph, components) : [];
-  return { graph, components, nested };
+  const nested = hasBoundaries
+    ? nestedCycles(model, graph, components)
+    : { nested: [], alsoNested: [] };
+  return { graph, components, ...nested };
 };

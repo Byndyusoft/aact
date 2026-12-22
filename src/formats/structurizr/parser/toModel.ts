@@ -6,10 +6,6 @@
  * canonical `Model` shape. Source positions captured by the lexer
  * propagate to `sourceLocation` on every Container / Boundary /
  * Relation that lands in the Model.
- *
- * Out of scope, tracked in grammar.md "Remaining gaps":
- *   - Archetype alias usage (`db myDb "Orders"` shorthand) and
- *     default propagation
  */
 
 import type {
@@ -25,6 +21,7 @@ import { buildModel } from "../../../model";
 import {
   inferComponentKind,
   inferKindFromTechnology,
+  storeFields,
 } from "../../_shared/kindHeuristics";
 import type { LoadResult } from "../../types";
 import { hasExternalTag } from "../types";
@@ -554,6 +551,9 @@ const handleBoundary = (
   boundaries.push({
     name,
     label: displayName,
+    ...(element.kind === "container"
+      ? storeFields(agg.technology, displayName, agg.tags)
+      : {}),
     kind: element.kind === "softwareSystem" ? "System" : "Container",
     description: agg.description,
     tags: agg.tags,
@@ -563,8 +563,7 @@ const handleBoundary = (
     properties: withGroup(agg.properties, ctx.currentGroupPath),
     sourceLocation: element.range,
   });
-  const childContainerNames: string[] = [];
-  const childBoundaryNames: string[] = [];
+  const childNames: string[] = [];
   for (const child of children) {
     if (child.kind === "relationship") continue;
     collectModelChild(
@@ -584,17 +583,7 @@ const handleBoundary = (
     // Flatten group members recursively instead so the boundary's
     // `elementNames` / `boundaryNames` describe what's actually in
     // the Model.
-    for (const nested of declaredNames(
-      child,
-      selfIdentifierPath,
-      identifiers,
-    )) {
-      if (indexByName(boundaries, nested) === -1) {
-        childContainerNames.push(nested);
-      } else {
-        childBoundaryNames.push(nested);
-      }
-    }
+    childNames.push(...declaredNames(child, selfIdentifierPath, identifiers));
   }
   for (const child of children) {
     if (child.kind === "relationship") {
@@ -609,11 +598,18 @@ const handleBoundary = (
       );
     }
   }
+  // Only now: `!element a { … }` in a later child may have made `a` a
+  // boundary.
+  const isBoundary = (child: string): boolean =>
+    indexByName(boundaries, child) !== -1;
   const built = boundaries[at];
   boundaries[at] = {
     ...built,
-    elementNames: [...built.elementNames, ...childContainerNames],
-    boundaryNames: [...built.boundaryNames, ...childBoundaryNames],
+    elementNames: [
+      ...built.elementNames,
+      ...childNames.filter((n) => !isBoundary(n)),
+    ],
+    boundaryNames: [...built.boundaryNames, ...childNames.filter(isBoundary)],
   };
 };
 
@@ -1399,6 +1395,9 @@ const promoteToBoundary = (index: number, state: ModelState): void => {
     name: leaf.name,
     label: leaf.label,
     kind,
+    ...(kind === "Container"
+      ? storeFields(leaf.technology, leaf.label, leaf.tags)
+      : {}),
     description: leaf.description || undefined,
     tags: leaf.tags,
     elementNames: [],
@@ -1648,10 +1647,14 @@ const mergeBoundaryBody = (
   statements: readonly AggregateBodyStatementNode[],
 ): Boundary => {
   const delta = aggregateBodyStatements(statements);
+  const tags = dedupeTags([...b.tags, ...delta.tags]);
   return {
     ...b,
+    ...(b.kind === "Container"
+      ? storeFields(delta.technology ?? b.technology, b.label, tags)
+      : {}),
     description: delta.description ?? b.description,
-    tags: dedupeTags([...b.tags, ...delta.tags]),
+    tags,
     link: delta.link ?? b.link,
     properties: mergeProperties(b.properties, delta.properties),
   };

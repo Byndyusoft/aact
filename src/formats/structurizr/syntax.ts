@@ -118,27 +118,37 @@ const restyleRelation = (
 };
 
 interface Token {
-  readonly kind: "string" | "arrow" | "equals" | "brace" | "word";
+  readonly kind: "string" | "arrow" | "equals" | "word";
   readonly start: number;
   readonly end: number;
 }
 
+const TOKENS: readonly (readonly [Token["kind"] | "space", RegExp])[] = [
+  ["space", /(?:\s|\\\r?\n)+/y],
+  ["string", /"(?:\\.|[^"\\\n])*"/y],
+  // An arrow may name an archetype, `--https->`.
+  ["arrow", /(?:--[\w.-]+)?->/y],
+  ["equals", /=/y],
+  ["word", /(?:\$\{[^\s{}]*\}|(?!->)[^\s"{}=])+/y],
+];
+
 /** Tokens of a relationship's head line — up to its `{` block, if any. */
 const headTokens = (text: string): Token[] | undefined => {
   const tokens: Token[] = [];
-  const pattern =
-    /\s+|("(?:\\.|[^"\\\n])*")|(->)|(=)|(\{)|((?:(?!->)[^\s"{}=])+)/y;
-  let match: RegExpExecArray | null;
-  while (pattern.lastIndex < text.length && (match = pattern.exec(text))) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (match[1]) tokens.push({ kind: "string", start, end });
-    else if (match[2]) tokens.push({ kind: "arrow", start, end });
-    else if (match[3]) tokens.push({ kind: "equals", start, end });
-    else if (match[4]) return tokens;
-    else if (match[5]) tokens.push({ kind: "word", start, end });
+  let start = 0;
+  while (start < text.length && text[start] !== "{") {
+    let end: number | undefined;
+    for (const [kind, pattern] of TOKENS) {
+      pattern.lastIndex = start;
+      if (!pattern.test(text)) continue;
+      end = pattern.lastIndex;
+      if (kind !== "space") tokens.push({ kind, start, end });
+      break;
+    }
+    if (end === undefined) return undefined;
+    start = end;
   }
-  return pattern.lastIndex < text.length ? undefined : tokens;
+  return tokens;
 };
 
 const sameTags = (
@@ -189,7 +199,7 @@ const rewriteRelation = (
   const explicitSource =
     arrow > 0 && source?.kind === "word" ? source : undefined;
   const dest = tokens.at(arrow + 1);
-  if (dest?.kind !== "word") return undefined;
+  if (dest?.kind !== "word" && dest?.kind !== "string") return undefined;
   const strings = tokens.slice(arrow + 2);
   if (strings.some((t) => t.kind !== "string") || strings.length > 3)
     return undefined;
@@ -273,8 +283,43 @@ const relationsInViews: FormatSyntax["relationsInViews"] = (source) => {
       }
     }
   }
-  return found;
+  return [...found, ...relationsRemoved(text), ...relationsSelected(text)];
 };
+
+/** `web -/> db` in a deployment: takes away a relation that has to exist.
+ *  The ends are instances, `web = containerInstance shop.api`. */
+const relationsRemoved = (text: string): { from: string; to: string }[] => {
+  const removed = [
+    ...text.matchAll(/(?<![\w.-])([\w.-]+)[ \t]+-\/>[ \t]+([\w.-]+)/g),
+  ];
+  if (removed.length === 0) return [];
+  const instances = new Map<string, string[]>();
+  for (const [, id, of] of text.matchAll(
+    /(?<![\w.-])([\w.-]+)[ \t]*=[ \t]*(?:container|softwareSystem)Instance[ \t]+"?([\w.-]+)/gi,
+  )) {
+    const key = id.toLowerCase();
+    instances.set(key, [...(instances.get(key) ?? []), of]);
+  }
+  const elementsOf = (end: string): readonly string[] => {
+    const name = end.toLowerCase();
+    return (
+      instances.get(name) ??
+      instances.get(name.slice(name.lastIndexOf(".") + 1)) ?? [end]
+    );
+  };
+  return removed.flatMap(([, from, to]) =>
+    elementsOf(from).flatMap((f) =>
+      elementsOf(to).map((t) => ({ from: f, to: t })),
+    ),
+  );
+};
+
+/** `!relationships "web -> db" { … }` selects what has to exist as well. */
+const relationsSelected = (text: string): { from: string; to: string }[] =>
+  [...text.matchAll(/!relationships?\b([^\n{]*)/gi)].flatMap(([, selector]) => {
+    const [from, to] = selector.replaceAll('"', " ").split("->");
+    return to ? [{ from: from.trim(), to: to.trim() }] : [];
+  });
 
 const relationIdentifier = (original: string): string | undefined =>
   /^\s*([\w.-]+)\s*=(?!=)/.exec(original)?.[1];
@@ -337,6 +382,7 @@ export const structurizrDslSyntax: FormatSyntax = {
   rewriteRelation,
   canReference,
   relationsInViews,
+  impliesParentRelations: true,
   relationIdentifier,
   identifiersUsed,
 };

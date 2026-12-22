@@ -35,15 +35,23 @@ interface ServiceAddress {
  * Services a host may stand for inside the cluster:
  *   orders-svc                               → orders-svc, own namespace
  *   orders-svc.shop / orders-svc.shop.svc…   → orders-svc in shop
- *   kafka-0.kafka.shop.svc…  (StatefulSet)   → kafka in shop
+ *   kafka-0.kafka[.shop[.svc…]] (StatefulSet) → kafka, in shop
  * A public domain (`api.example.com`) is none of them.
  */
 const serviceCandidates = (host: string): readonly ServiceAddress[] => {
   const parts = host.split(".");
   if (parts.length === 1) return [{ name: host }];
   // A Service name has no dots, but an external one is matched as written.
-  if (parts.length === 2)
-    return [{ name: host }, { name: parts[0], namespace: parts[1] }];
+  const isPod = /-\d+$/u.test(parts[0]);
+  if (parts.length === 2) {
+    return [
+      { name: host },
+      { name: parts[0], namespace: parts[1] },
+      ...(isPod ? [{ name: parts[1] }] : []),
+    ];
+  }
+  if (parts.length === 3 && isPod)
+    return [{ name: parts[1], namespace: parts[2] }];
   if (parts[2] === "svc") return [{ name: parts[0], namespace: parts[1] }];
   if (parts[3] === "svc") return [{ name: parts[1], namespace: parts[2] }];
   return [];

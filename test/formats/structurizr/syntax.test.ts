@@ -224,7 +224,6 @@ describe("structurizrDslSyntax.rewriteRelation", () => {
   it("gives up on what it can't edit in place", () => {
     expect(rewrite("a -> b", rel, { ...rel, tags: ["x"] })).toBeUndefined();
     expect(rewrite('a = container "A"', rel, rel)).toBeUndefined();
-    expect(rewrite('a -> "b"', rel, rel)).toBeUndefined();
     expect(rewrite('a -> b "x" // note', rel, rel)).toBeUndefined();
     expect(rewrite('a -> b "unterminated', rel, rel)).toBeUndefined();
   });

@@ -65,6 +65,7 @@ export {
   type LoadableFormat,
   type LoadResult,
   type RelationDeclOptions,
+  type RelationState,
   type SourceSpan,
   type TextEdit,
 } from "./formats/types";

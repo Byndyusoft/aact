@@ -1,5 +1,5 @@
 import type { Boundary, Element, Model, Relation } from "../../model";
-import { boundaryEnd, nestingOf } from "../../model";
+import { boundaryEnd, isDatabaseElement, nestingOf } from "../../model";
 
 /**
  * Role helpers shared by the rules: tag matching and "is this our own
@@ -74,6 +74,47 @@ export const containerOf = (
   return undefined;
 };
 
+/** A store by itself, or drawn with what is inside it. */
+export type Store = Element | Boundary;
+
+/**
+ * The database (or queue) a relation to `name` reaches. One drawn with its
+ * tables is a boundary, and naming a table reaches the database all the
+ * same. A component that is a database on its own stands for itself.
+ */
+export const storeBehind = (
+  model: Model,
+  name: string,
+  role: NonNullable<Boundary["role"]>,
+): Store | undefined => {
+  const element = model.elements[name];
+  const boundary = element
+    ? containerOf(model, element)
+    : boundaryEnd(model, name);
+  if (boundary?.role === role) return boundary;
+  if (!element) return undefined;
+  const isStore =
+    role === "database"
+      ? isDatabaseElement(element)
+      : element.kind === "ContainerQueue" || element.kind === "ComponentQueue";
+  return isStore ? element : undefined;
+};
+
+/** The same, when the database is ours: an external system's store is not
+ * ours to put behind a repo. */
+export const ownDatabaseBehind = (
+  model: Model,
+  name: string,
+): Store | undefined => {
+  const store = storeBehind(model, name, "database");
+  if (!store) return undefined;
+  const isOwn =
+    "elementNames" in store
+      ? !nestingOf(model).isExternal(store)
+      : isOwnSoftware(store);
+  return isOwn ? store : undefined;
+};
+
 /**
  * Our own callers: every element that is our software, then our own
  * boundaries of `kinds`. Without the latter, giving a container its first
@@ -86,6 +127,14 @@ export const ownCallers = (
   const nesting = nestingOf(model);
   const notDetailed = (from: string, relations: readonly Relation[]) =>
     relations.filter((r) => !nesting.isDetailed(from, r));
+  const boundariesIn = new Map<string, Boundary[]>();
+  for (const nested of Object.values(model.boundaries)) {
+    for (const around of nesting.ancestorsOf(nested.name)) {
+      const list = boundariesIn.get(around);
+      if (list) list.push(nested);
+      else boundariesIn.set(around, [nested]);
+    }
+  }
   return [
     ...Object.values(model.elements)
       .filter((e) => isOwnSoftware(e))
@@ -111,12 +160,7 @@ export const ownCallers = (
         tags: b.tags,
         targetKind: "boundary",
         relations: notDetailed(b.name, b.relations ?? []),
-        inside: [
-          ...nesting.elementsIn(b),
-          ...Object.values(model.boundaries).filter((nested) =>
-            nesting.ancestorsOf(nested.name).includes(b.name),
-          ),
-        ],
+        inside: [...nesting.elementsIn(b), ...(boundariesIn.get(b.name) ?? [])],
       })),
   ];
 };
@@ -149,7 +193,7 @@ export const isOwnTarget = (model: Model, name: string): boolean => {
 export const foreignTarget = (
   model: Model,
   relation: Relation,
-): Element | Boundary | undefined => {
+): Store | undefined => {
   const element = model.elements[relation.to];
   if (element) {
     return element.external && element.kind !== "Person" ? element : undefined;

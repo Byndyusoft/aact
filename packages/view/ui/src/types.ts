@@ -57,6 +57,9 @@ export interface Boundary {
   readonly tags: readonly string[];
   readonly elementNames: readonly string[];
   readonly boundaryNames: readonly string[];
+  /** A database or a queue drawn with what is inside it. */
+  readonly role?: "database" | "queue";
+  readonly technology?: string;
   /** Relations written on it although it has nested elements. */
   readonly relations?: readonly Relation[];
   readonly link?: string;

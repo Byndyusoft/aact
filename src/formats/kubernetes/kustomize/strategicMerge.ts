@@ -1,5 +1,5 @@
 import type { JsonMap } from "./json";
-import { asList, asMap, isMap } from "./json";
+import { asList, asMap, cloneJson, isMap } from "./json";
 import { isBuiltin } from "./resource";
 
 /**
@@ -88,4 +88,4 @@ export const applyStrategicMerge = (
 ): JsonMap | undefined =>
   patch[DIRECTIVE] === "delete"
     ? undefined
-    : mergeMap(target, structuredClone(patch), isBuiltin(target));
+    : mergeMap(target, cloneJson(patch), isBuiltin(target));

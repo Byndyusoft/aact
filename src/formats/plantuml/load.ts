@@ -124,10 +124,42 @@ const REMOTE_LIBRARY_RE =
   /\/C4(?:_[a-z]+)?\.puml(?:[?#!]|$)|C4-PlantUML|sprites|icons|Azure-PlantUML|plantuml-stdlib/iu;
 
 const DEFINE_VALUE_RE = /^\s*!define\s+(\w+)\s+["']?([^\s"']+)["']?\s*$/u;
-const VARIABLE_VALUE_RE = /^\s*!(\$\w+)\s*\??=\s*["']?([^\s"']+)["']?\s*$/u;
+const VARIABLE_VALUE_RE =
+  /^\s*!(?:(?:global|local)\s+)?(\$\w+)\s*\??=\s*["']?([^\s"']+)["']?\s*$/u;
+/** Any other way to give a name a value, or to take it away. */
+const ASSIGNMENTS_RE = [
+  /^\s*!define\s+(\w+)/u,
+  /^\s*!undef(?:ine)?\s+(\$?\w+)/u,
+  /^\s*!(?:(?:global|local)\s+)?(\$\w+)\s*[?+]?=/u,
+];
 const DEFINED_INCLUDE_RE = /^(\s*!include\w*\s+["']?)(\$?\w+)(?=\/|["']?\s*$)/u;
 /** A path only the preprocessor could work out: `$file`, `%string(…)`. */
 const COMPUTED_INCLUDE_RE = /^\s*!include\w*\s+["']?([$%].*)$/u;
+
+/** Marks a name whose value depends on an `!if` or on a computation. */
+const UNKNOWN = Symbol("unknown");
+type PathBases = Map<string, string | typeof UNKNOWN>;
+
+/** Remember what `line` gives a name an include path may start with. */
+const recordBase = (
+  line: string,
+  isConditional: boolean,
+  bases: PathBases,
+): void => {
+  const name = ASSIGNMENTS_RE.map((re) => re.exec(line)?.[1]).find(Boolean);
+  if (name === undefined) return;
+  const known = bases.get(name);
+  // `?=` keeps the value the variable already has.
+  if (/^[^=]*\?=/u.test(line) && known !== undefined) return;
+  const value = (DEFINE_VALUE_RE.exec(line) ??
+    VARIABLE_VALUE_RE.exec(line))?.[2];
+  const isCertain =
+    value !== undefined &&
+    !value.includes("$") &&
+    !value.startsWith("%") &&
+    (!isConditional || known === undefined || known === value);
+  bases.set(name, isCertain ? value : UNKNOWN);
+};
 
 /**
  * `!define ICONS https://…` + `!include ICONS/user.puml` — the form the
@@ -137,17 +169,25 @@ const COMPUTED_INCLUDE_RE = /^\s*!include\w*\s+["']?([$%].*)$/u;
  */
 const expandIncludeBase = (
   line: string,
-  defines: Map<string, string>,
-): string => {
-  const define = DEFINE_VALUE_RE.exec(line) ?? VARIABLE_VALUE_RE.exec(line);
-  if (define) defines.set(define[1], define[2]);
-  return line.replace(
+  isConditional: boolean,
+  bases: PathBases,
+): { readonly line: string; readonly computed?: string } => {
+  recordBase(line, isConditional, bases);
+  let isUnknown = false;
+  const expanded = line.replace(
     DEFINED_INCLUDE_RE,
     (whole, head: string, name: string) => {
-      const value = defines.get(name);
-      return value === undefined ? whole : head + value.replace(/\/$/u, "");
+      const value = bases.get(name);
+      if (value === UNKNOWN) isUnknown = true;
+      return typeof value === "string"
+        ? head + value.replace(/\/$/u, "")
+        : whole;
     },
   );
+  const computed = isUnknown
+    ? /^\s*!include\w*\s+["']?(.*)$/u.exec(line)
+    : COMPUTED_INCLUDE_RE.exec(expanded);
+  return { line: expanded, computed: computed?.[1].trim() };
 };
 
 const STARTUML_RE = /^[ \t]*@startuml\b/;
@@ -266,7 +306,7 @@ class IncludeCycleError extends Error {}
 
 interface ExpandContext {
   /** `!define` / `!$var` values an include path may start with. */
-  readonly defines: Map<string, string>;
+  readonly defines: PathBases;
   readonly stack: Set<string>;
   /** Includes inlined and characters read so far, against the budget. */
   expansions: number;
@@ -423,14 +463,17 @@ const expandPlantumlIncludes = async (
         else ctx.issues.push(...issues);
       };
 
-      const includeLine = expandIncludeBase(content, ctx.defines);
+      const { line: includeLine, computed } = expandIncludeBase(
+        content,
+        conditionals > 0,
+        ctx.defines,
+      );
       const remote = remoteIncludeTarget(includeLine);
       if (remote !== undefined) {
         skipLine(remoteIncludeIssues(remote, `${absPath}:${index + 1}`));
         continue;
       }
 
-      const computed = COMPUTED_INCLUDE_RE.exec(includeLine)?.[1].trim();
       if (computed !== undefined) {
         const blanked = { ...piece, text: line.replaceAll(/[^\r\n]/gu, " ") };
         out.push(blanked);

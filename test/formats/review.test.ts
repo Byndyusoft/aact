@@ -9,6 +9,7 @@ import { load as loadKubernetes } from "../../src/formats/kubernetes/load";
 import { load as loadPuml } from "../../src/formats/plantuml/load";
 import { generate as generateDsl } from "../../src/formats/structurizr/generate";
 import { load as loadDsl } from "../../src/formats/structurizr/load";
+import { parseSource } from "../../src/formats/structurizr/parser";
 import { makeModel } from "../helpers/makeModel";
 
 // Found by an independent review of loaders and generators.
@@ -96,6 +97,97 @@ spec: { selector: { app: ${name} } }
     expect(model.elements.web.relations.map((r) => r.to)).toEqual(expected);
   });
 
+  it("adds labels to the anchor only, not to its aliases", async () => {
+    await write({
+      "kustomization.yaml":
+        "resources: [a.yaml]\nlabels: [{ pairs: { env: prod } }]\n",
+      "a.yaml": `${workload("orders", "x")}---
+apiVersion: v1
+kind: Service
+metadata: { name: orders-svc, namespace: x, labels: &l { app: orders } }
+spec: { selector: *l }
+${workload("web", "x", ', env: [{ name: A_URL, value: "http://orders-svc:80" }]')}`,
+    });
+    const { model } = await loadKubernetes(dir);
+    expect(model.elements.web.relations.map((r) => r.to)).toEqual(["orders"]);
+  });
+
+  it.each([
+    [{ a: "b" }, ["a", "b", "c"]],
+    [{ a: "b", b: "a" }, ["b", "a", "c"]],
+    [{ a: "b", b: "c" }, ["a", "b", "c"]],
+    [{ a: "x", b: "x" }, ["x", "b", "c"]],
+  ])(
+    "keeps every namespace whatever they are called: %j",
+    async (names, expected) => {
+      const overrides: Record<string, string | undefined> = names;
+      const namespace = (ns: string): string => `---
+apiVersion: v1
+kind: Namespace
+metadata: { name: ${ns}, annotations: { aact.element: "${overrides[ns] ?? ""}" } }
+`;
+      const file = await write({
+        "all.yaml": ["a", "b", "c"]
+          .map((ns) => namespace(ns) + workload(`w${ns}`, ns))
+          .join(""),
+      });
+      const { model, issues } = await loadKubernetes(file);
+      expect(issues).toEqual([]);
+      expect(model.rootBoundaryNames).toEqual(expected);
+      expect(model.boundaries[expected[0]].elementNames).toEqual(["wa"]);
+    },
+  );
+
+  it.each([
+    ["ORIGIN", "http://web:3000", []],
+    ["WEB_ORIGIN", "http://web:3000", []],
+    ["WEB_REDIRECT", "http://web:3000", []],
+    ["WEBHOOK_SERVICE_URL", "http://webhook-service:80", ["webhook-service"]],
+    ["CALLBACK_SERVICE_HOST", "callback-service", ["callback-service"]],
+    ["IMAGE_SERVICE_ADDR", "image-service:8080", ["image-service"]],
+    ["POSTGRES_TAG", "postgres:16", []],
+  ])("tells an address from a setting: %s=%s", (name, value, hosts) => {
+    expect(hostsInEnvVar(name, value)).toEqual(hosts);
+  });
+
+  it.each([
+    ["https://sentry.io", []],
+    ["http://sentry.shop", ["sentry"]],
+    ["http://kafka-0.kafka:9092", ["kafka"]],
+    ["http://kafka-0.kafka.shop:9092", ["kafka"]],
+  ])("without namespaces, reads %s", async (url, expected) => {
+    const bare = (text: string): string => text.replace(", namespace: x", "");
+    const file = await write({
+      "all.yaml": [
+        ...["sentry", "kafka"].flatMap((n) => [
+          workload(n, "x"),
+          service(n, "x"),
+        ]),
+        workload("web", "x", `, env: [{ name: A, value: "${url}" }]`),
+      ]
+        .map((text) => bare(text))
+        .join(""),
+    });
+    const { model } = await loadKubernetes(file);
+    expect(model.elements.web.relations.map((r) => r.to)).toEqual(expected);
+  });
+
+  it.each([
+    ["api.stripe.com", []],
+    ["payments.billing.svc.cluster.local", ["payments"]],
+  ])("follows ExternalName %s", async (target, expected) => {
+    const file = await write({
+      "all.yaml": `${workload("payments", "billing")}${service("payments", "billing")}---
+apiVersion: v1
+kind: Service
+metadata: { name: payments, namespace: shop }
+spec: { type: ExternalName, externalName: ${target} }
+${workload("web", "shop", ', env: [{ name: A, value: "http://payments:80" }]')}`,
+    });
+    const { model } = await loadKubernetes(file);
+    expect(model.elements.web.relations.map((r) => r.to)).toEqual(expected);
+  });
+
   it("names the file of a broken patch", async () => {
     await write({
       "kustomization.yaml":
@@ -118,7 +210,8 @@ spec: { selector: { app: ${name} } }
     files["kustomization.yaml"] = "resources: [l20]\n";
     await write(files);
     await expect(loadKubernetes(dir)).rejects.toThrow(/repeatedly/);
-  });
+    // Reads thousands of files before the limit stops it.
+  }, 30_000);
 });
 
 describe("Structurizr", () => {
@@ -212,6 +305,68 @@ describe("Structurizr", () => {
     });
   });
 
+  it.each([
+    'b = container "B" {\n!element a {\nc = component "C"\n}\n}',
+    'group "G" {\n!element a {\nc = component "C"\n}\n}',
+  ])("opens a sibling from another body: %s", async (body) => {
+    const { model, issues } = await dsl({
+      "w.dsl": `workspace {\nmodel {\nshop = softwareSystem "Shop" {\na = container "A"\n${body}\n}\n}\n}`,
+    });
+    expect(issues).toEqual([]);
+    expect(model.boundaries.shop.boundaryNames).toEqual(["a"]);
+    expect(model.boundaries.shop.elementNames).not.toContain("a");
+    expect(model.boundaries.a.elementNames).toEqual(["c"]);
+  });
+
+  it("reads variables the way they were when written", async () => {
+    // Checked with structurizr-cli.
+    const { model } = await dsl({
+      "w.dsl": `workspace {
+  !const DESC """
+    Takes "big" orders
+      and pays
+    """
+  !var P shop
+  !const FULL "\${P}-api"
+  !var P crm
+  !var T "a"
+  !var T "\${T}-b"
+  model {
+    s = softwareSystem "Shop \${FULL} \${T}" "\${DESC}"
+    b = softwareSystem "B" {
+      description """
+      x \${T}
+        y
+      """
+    }
+  }
+}`,
+    });
+    expect(model.elements.s.label).toBe("Shop shop-api a-b");
+    expect(model.elements.s.description).toBe('Takes "big" orders\n  and pays');
+    expect(model.elements.b.description).toBe("x a-b\n  y");
+  });
+
+  it("blames a broken JSON parent, not its child", async () => {
+    await expect(
+      dsl({
+        "w.dsl": "workspace extends base.json {\n}\n",
+        "base.json": "{ no",
+      }),
+    ).rejects.toThrow(
+      /w\.dsl:1:\d+ extends .*base\.json, which is not valid JSON/,
+    );
+  });
+
+  it("includes a directory with a very long file", async () => {
+    const { model } = await dsl({
+      "w.dsl":
+        'workspace {\nmodel {\na = softwareSystem "A"\n!include parts\n}\n}\n',
+      "parts/long.dsl": "\n".repeat(150_000),
+    });
+    expect(Object.keys(model.elements)).toEqual(["a"]);
+  });
+
   it("reads a text block in an element", async () => {
     const { model } = await dsl({
       "w.dsl":
@@ -242,7 +397,8 @@ describe("Structurizr", () => {
       files[`f${i}.dsl`] = `!include f${i + 1}.dsl\n!include f${i + 1}.dsl\n`;
     }
     await expect(dsl(files)).rejects.toThrow(/repeatedly/);
-  });
+    // Reads thousands of files before the limit stops it.
+  }, 30_000);
 });
 
 describe("Compose", () => {
@@ -265,6 +421,91 @@ describe("Compose", () => {
       { overrides: ["o.yaml"] },
     );
     expect(model.elements.z.relations).toEqual([]);
+  });
+});
+
+describe("PlantUML preprocessor", () => {
+  const puml = async (text: string) =>
+    loadPuml(await write({ "w.puml": text }));
+
+  it.each(["%lower()", "%size()", "%mod(1)", "%chr(99999999)"])(
+    "loads a diagram that calls %s",
+    async (call) => {
+      const { model } = await puml(
+        `@startuml\n!$x = ${call}\nContainer(a, "A")\n@enduml\n`,
+      );
+      expect(Object.keys(model.elements)).toEqual(["a"]);
+    },
+  );
+
+  it.each([
+    [
+      '!function $rel($a, $b)\n!return "Rel(" + $a + ", " + $b + ")"\n!endfunction\n$rel("a", "b")',
+      true,
+    ],
+    ["!$link = 'Rel(a, b)'\n$link", true],
+    ['!$to = "b"\nRel(a, $to)', undefined],
+    ['!function $to()\n!return "b"\n!endfunction\nRel(a, $to())', undefined],
+  ])(
+    "marks a relation written by a function or a variable: %s",
+    async (text, generated) => {
+      const { model } = await puml(
+        `@startuml\nContainer(a, "A")\nContainer(b, "B")\n${text}\n@enduml\n`,
+      );
+      const [relation] = model.elements.a.relations;
+      expect(relation.to).toBe("b");
+      expect(relation.sourceLocation?.generated).toBe(generated);
+    },
+  );
+
+  it("copies a very long rest of the file", async () => {
+    const { model } = await puml(
+      `@startuml\n!$x = 1\nContainer(a, "A")\n@enduml\n${"' note\n".repeat(150_000)}`,
+    );
+    expect(Object.keys(model.elements)).toEqual(["a"]);
+  });
+});
+
+describe("PlantUML includes that depend on a condition", () => {
+  it.each([
+    [
+      "branches",
+      '!$e = 1\n!if ($e == 1)\n!$f = "a.puml"\n!else\n!$f = "b.puml"\n!endif\n!include $f',
+      [],
+      1,
+    ],
+    [
+      "a computed value",
+      '!$f = "a.puml"\n!$f = "b" + ".puml"\n!include $f',
+      [],
+      1,
+    ],
+    [
+      "defines",
+      "!ifdef X\n!define F a.puml\n!else\n!define F b.puml\n!endif\n!include F",
+      [],
+      1,
+    ],
+    ["a default", '!$f = "a.puml"\n!$f ?= "b.puml"\n!include $f', ["a"], 0],
+    ["a guard", "!ifndef F\n!define F a.puml\n!endif\n!include F", ["a"], 0],
+    [
+      "a later value",
+      '!if (1)\n!$f = "a.puml"\n!else\n!$f = "b.puml"\n!endif\n!$f = "b.puml"\n!include $f',
+      ["b"],
+      0,
+    ],
+  ])("%s", async (_, text, loaded, warnings) => {
+    const { model, issues } = await loadPuml(
+      await write({
+        "w.puml": `@startuml\n${text}\nContainer(z, "Z")\n@enduml\n`,
+        "a.puml": 'Container(a, "A")\n',
+        "b.puml": 'Container(b, "B")\n',
+      }),
+    );
+    expect(Object.keys(model.elements).toSorted()).toEqual([...loaded, "z"]);
+    expect(
+      issues.filter((i) => "code" in i && i.code === "include-not-expanded"),
+    ).toHaveLength(warnings);
   });
 });
 
@@ -294,4 +535,27 @@ describe("PlantUML includes", () => {
     );
     expect(notes).toHaveLength(isLoaded === false ? 1 : 0);
   });
+});
+
+describe("Structurizr relationships", () => {
+  it.each(['r1 = -> db "Reads"', '-> "db" "Reads"', "r1 = this -> db Reads"])(
+    "reads %s",
+    (line) => {
+      const { model, parseErrors } = parseSource(
+        `workspace {
+  model {
+    db = softwareSystem "DB"
+    web = softwareSystem "Web" {
+      ${line}
+    }
+  }
+}`,
+        "w.dsl",
+      );
+      expect(parseErrors).toEqual([]);
+      expect(model.elements.web.relations).toMatchObject([
+        { to: "db", description: "Reads" },
+      ]);
+    },
+  );
 });

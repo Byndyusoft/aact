@@ -2,7 +2,7 @@ import path from "node:path";
 
 import consola from "consola";
 
-import type { FormatSyntax } from "../formats/types";
+import type { FormatSyntax, SourceSpan } from "../formats/types";
 import type { Model, Relation, SourceLocation } from "../model";
 import { allRelations, nestingOf } from "../model";
 import { editLocation } from "../rules/lib/applyEdits";
@@ -20,6 +20,32 @@ export const locationKey = (loc: SourceLocation): string =>
 const pairKey = (from: string, to: string): string =>
   JSON.stringify([from.toLowerCase(), to.toLowerCase()]);
 
+/** Statements that are the relation of more than one element — a selector's
+ *  body, a fragment included twice — by location, with those elements. */
+const sharedStatements = (
+  model: Model,
+): ReadonlyMap<string, readonly string[]> => {
+  const byLocation = new Map<string, Map<string, string>>();
+  for (const { from, relation } of allRelations(model)) {
+    const loc = relation.sourceLocation;
+    if (!loc) continue;
+    const key = locationKey(loc);
+    const pairs = byLocation.get(key) ?? new Map<string, string>();
+    byLocation.set(key, pairs);
+    // Both directions of a `BiRel` are one relation.
+    const pair =
+      from.name < relation.to
+        ? pairKey(from.name, relation.to)
+        : pairKey(relation.to, from.name);
+    if (!pairs.has(pair)) pairs.set(pair, from.name);
+  }
+  return new Map(
+    [...byLocation]
+      .filter(([, pairs]) => pairs.size > 1)
+      .map(([key, pairs]) => [key, [...new Set(pairs.values())]]),
+  );
+};
+
 /**
  * Relations that something outside the model depends on: a step of a
  * dynamic view, or a name (`r1 = a -> b`) used elsewhere. Rewiring one
@@ -30,9 +56,15 @@ export const findPinnedRelations = (
   syntax: FormatSyntax,
   files: readonly string[],
   readSource: ReadSource,
+  sources?: readonly SourceSpan[],
 ): PinnedRelations => {
   const pinned = new Map<string, string>();
-  const texts = files.flatMap((file) => readSource(file) ?? []);
+  // As read, with `!include`s in place: a view may keep its steps in a
+  // file of their own.
+  const whole = (sources ?? [])
+    .map((span) => readSource(span.file)?.slice(span.start, span.end) ?? "")
+    .join("\n");
+  const texts = [whole, ...files.flatMap((file) => readSource(file) ?? [])];
   // A step back is the response to the same relation.
   const shown = new Set(
     texts
@@ -46,6 +78,8 @@ export const findPinnedRelations = (
   // A view may show what a relation of nested elements implies. Between two
   // systems the implied one stays: a rewired relation connects the same two.
   const isShown = (from: string, to: string): boolean =>
+    shown.has(pairKey(from, "*")) ||
+    shown.has(pairKey("*", to)) ||
     [from, ...ancestorsOf(from)].some((f) =>
       [to, ...ancestorsOf(to)].some((t) => {
         if (!shown.has(pairKey(f, t))) return false;
@@ -54,13 +88,22 @@ export const findPinnedRelations = (
         return !isSystem(f) || f === from || ancestorsOf(to).length > 0;
       }),
     );
+  const shared = sharedStatements(model);
   for (const { from, relation } of allRelations(model)) {
     const loc = relation.sourceLocation;
     if (!loc) continue;
+    const several = shared.get(locationKey(loc));
+    if (several) {
+      pinned.set(
+        locationKey(loc),
+        `one line gives a relation to several elements (${several.join(", ")}) — rewiring it would change them all, change it by hand`,
+      );
+      continue;
+    }
     if (shown.size > 0 && isShown(from.name, relation.to)) {
       pinned.set(
         locationKey(loc),
-        `a dynamic view shows "${from.name} -> ${relation.to}" — rewiring the relation would break the view, change both by hand`,
+        `a dynamic view shows "${from.name} -> ${relation.to}", or a deployment or a selector refers to it — rewiring the relation would break that, change both by hand`,
       );
       continue;
     }

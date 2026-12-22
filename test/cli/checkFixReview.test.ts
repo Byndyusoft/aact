@@ -329,3 +329,290 @@ Rel(bapi, sdb, "Reads orders", "SQL")
     },
   );
 });
+
+describe("--fix leaves alone what more than the relation depends on", () => {
+  const SHOP = `    shop = softwareSystem "Shop" {
+      db = container "DB" "" "PostgreSQL"
+      repo = container "Repo" "" "" "repo"
+      web = container "Web"
+      api = container "API"
+    }
+    repo -> db "Saves"`;
+
+  it("a selector's relation of several elements", async () => {
+    const dsl = workspace(`${SHOP}
+    !elements "element.name==Web || element.name==API" {
+      -> db "Reads"
+    }`);
+    // Whatever the selector supports, nothing may be written for one only.
+    const { text } = await fix({ "w.dsl": dsl }, { crud: true });
+    expect(text).toBe(dsl);
+  });
+
+  it("a fragment included twice", async () => {
+    const dsl = workspace(`${SHOP}
+    !element web {
+      !include common.dsl
+    }
+    !element api {
+      !include common.dsl
+    }`);
+    const { text, read, skipped } = await fix(
+      { "w.dsl": dsl, "common.dsl": '-> db "Reads"\n' },
+      { crud: true },
+    );
+    expect(text).toBe(dsl);
+    expect(await read("common.dsl")).toBe('-> db "Reads"\n');
+    expect(skipped).toEqual([
+      expect.stringContaining("several elements (api, web)"),
+    ]);
+  });
+
+  it("steps of a view in a file of their own", async () => {
+    const dsl = workspace(
+      `${SHOP}\n    web -> db "Reads"`,
+      "  views {\n    dynamic shop {\n      !include steps.dsl\n    }\n  }",
+    );
+    const { text, skipped } = await fix(
+      { "w.dsl": dsl, "steps.dsl": "web -> db\n" },
+      { crud: true },
+    );
+    expect(text).toBe(dsl);
+    expect(skipped).toEqual([
+      expect.stringContaining('a dynamic view shows "web -> db"'),
+    ]);
+  });
+
+  it.each([
+    `    prod = deploymentEnvironment "Prod" {
+      deploymentNode "Node" {
+        w = containerInstance web
+        d = containerInstance db
+        w -/> d
+      }
+    }`,
+    '    !relationships "web->db" {\n      tag "Slow"\n    }',
+    '    !relationships "*->db" {\n      tag "Slow"\n    }',
+  ])("a relation referred to by its ends: %s", async (rest) => {
+    const dsl = workspace(`${SHOP}\n    web -> db "Reads"\n${rest}`);
+    const { text, skipped } = await fix({ "w.dsl": dsl }, { crud: true });
+    expect(text).toBe(dsl);
+    expect(skipped).toEqual([expect.stringContaining("refers to it")]);
+  });
+
+  it("a relation its parent repeats", async () => {
+    const dsl = workspace(`${SHOP}
+    crm = softwareSystem "CRM" {
+      ui = container "UI"
+    }
+    crm -> db "Reads"
+    ui -> db "Reads orders"`);
+    const { text, skipped } = await fix({ "w.dsl": dsl }, { crud: true });
+    expect(text).toBe(dsl);
+    expect(skipped).toContainEqual(
+      expect.stringContaining('"crm", which contains "ui"'),
+    );
+  });
+});
+
+describe("acl --fix and a relation the parent repeats", () => {
+  const model = (gate: string) =>
+    workspace(`    crm = softwareSystem "CRM" {
+      ${gate === "crm" ? 'gate = container "Gate" "" "" "acl"' : ""}
+      ui = container "UI"
+    }
+    hub = softwareSystem "Hub" {
+      ${gate === "hub" ? 'gate = container "Gate" "" "" "acl"' : ""}
+      job = container "Job"
+    }
+    gate -> email "Sends"
+    crm -> email "Uses"
+    ui -> email "Writes"`);
+
+  it("rewires it when the ACL is in the same parent", async () => {
+    const { text } = await fix({ "w.dsl": model("crm") }, { acl: true });
+    expect(text).toContain('ui -> gate "Writes"');
+  });
+
+  it("leaves it when the ACL is somewhere else", async () => {
+    const dsl = model("hub");
+    const { text, skipped } = await fix({ "w.dsl": dsl }, { acl: true });
+    expect(text).toBe(dsl);
+    expect(skipped).toContainEqual(
+      expect.stringContaining('"crm", which contains "ui"'),
+    );
+  });
+});
+
+describe("--fix writes what Structurizr reads", () => {
+  it("tells a component's relation from the same one of its container", async () => {
+    const { text } = await fix(
+      {
+        "w.dsl": workspace(`    shop = softwareSystem "Shop" {
+      db = container "DB" "" "PostgreSQL"
+      repo = container "Repo" "" "" "repo"
+      gate = container "Gate" "" "" "acl"
+      web = container "Web" {
+        ui = component "UI"
+      }
+    }
+    repo -> db "Reads"
+    gate -> email "Sends"
+    web -> repo "Reads"
+    web -> gate "Pays"
+    ui -> db "Reads"
+    ui -> email "Pays"`),
+      },
+      { crud: true, acl: true },
+    );
+    expect(text).toContain('ui -> repo "Reads (db)"');
+    expect(text).toContain('ui -> gate "Pays (Email)"');
+  });
+
+  it("asks a shared ACL once for the same thing", async () => {
+    const { text } = await fix(
+      {
+        "w.dsl": workspace(`    sms = softwareSystem "SMS" "" "External"
+    shop = softwareSystem "Shop" {
+      gate = container "Gate" "" "" "acl"
+      web = container "Web"
+    }
+    gate -> email "Syncs"
+    gate -> sms "Syncs"
+    web -> email "Uses"
+    web -> sms "Uses"`),
+      },
+      { acl: true },
+    );
+    expect(text.match(/web -> gate/g)).toHaveLength(1);
+  });
+
+  it("does not name a caller that has no identifier", async () => {
+    const dsl = workspace(`    shop = softwareSystem "Shop" {
+      db = container "DB" "" "PostgreSQL"
+      container "Web" {
+        -> db "Reads"
+      }
+      repo = container "Repo" "" "" "repo" {
+        -> db "Reads"
+      }
+    }`);
+    const { text, skipped } = await fix(
+      { "w.dsl": dsl },
+      { crud: true, dbPerService: true },
+    );
+    expect(text).toBe(dsl);
+    expect(skipped).toHaveLength(2);
+    expect(skipped[0]).toContain('"Web" is declared without an identifier');
+  });
+
+  it("takes names that differ in case for the same", async () => {
+    const { text, skipped } = await fix(
+      {
+        "w.dsl": workspace(`    shop = softwareSystem "Shop" {
+      ordersDb = container "DB" "" "PostgreSQL"
+      OrdersREPO = container "Old"
+      EmailACL = container "Old ACL"
+      web = container "Web"
+    }
+    web -> ordersDb "Reads"
+    web -> email "Sends"`),
+      },
+      { crud: true, acl: true },
+    );
+    expect(text).toContain("web -> ordersDb");
+    expect(skipped.join("\n")).toContain('"ordersRepo" already exists');
+  });
+
+  it("rewrites archetype arrows, constants and continued lines", async () => {
+    const { text } = await fix(
+      {
+        "w.dsl": workspace(`    !const DB db
+    archetypes {
+      https = -> {
+        technology "HTTPS"
+      }
+    }
+    shop = softwareSystem "Shop" {
+      db = container "DB" "" "PostgreSQL"
+      repo = container "Repo" "" "" "repo"
+      web = container "Web"
+    }
+    repo -> db "Saves"
+    web --https-> db "Reads"
+    web -> \${DB} "Counts" {
+      url https://x
+    }
+    web -> "db" "Lists"
+    web -> db \\
+      "Finds" "SQL" {
+      url https://y
+    }`),
+      },
+      { crud: true },
+    );
+    expect(text).toContain('web --https-> repo "Reads"');
+    expect(text).toContain('web -> repo "Counts" {\n      url https://x');
+    expect(text).toContain('web -> repo "Lists"');
+    expect(text).toContain('web -> repo "Finds" {\n      url https://y');
+  });
+
+  it("keeps every numbered step in PlantUML", async () => {
+    const { text } = await fix(
+      {
+        "w.puml": `@startuml
+Container(api, "Api")
+Container(repo, "Repo", $tags="repo")
+ContainerDb(db, "DB")
+RelIndex(1, api, db, "Reads", "SQL")
+RelIndex(2, repo, db, "Reads", "SQL")
+RelIndex(3, api, db, "Reads", "SQL")
+@enduml
+`,
+      },
+      { crud: true },
+    );
+    expect(text).toContain("RelIndex(1, api, repo");
+    expect(text).toContain("RelIndex(3, api, repo");
+  });
+});
+
+describe("--fix says why it did nothing", () => {
+  it("a container with components calls", async () => {
+    const { skipped } = await fix(
+      {
+        "w.dsl": workspace(`    shop = softwareSystem "Shop" {
+      db = container "DB" "" "PostgreSQL"
+      web = container "Web" {
+        ui = component "UI"
+      }
+    }
+    web -> email "Sends"
+    web -> db "Reads"`),
+      },
+      { acl: true, crud: true },
+    );
+    expect(skipped).toEqual([
+      expect.stringContaining('fix acl: "web" calls'),
+      expect.stringContaining('fix crud: "web" reaches'),
+    ]);
+  });
+
+  it("a macro makes the caller", async () => {
+    const { skipped } = await fix(
+      {
+        "w.puml": `@startuml
+!procedure $svc($id)
+Container($id, "Svc")
+!endprocedure
+System_Ext(ext, "Ext")
+$svc(web)
+Rel(web, ext, "Pays")
+@enduml
+`,
+      },
+      { acl: true },
+    );
+    expect(skipped).toEqual([expect.stringContaining("a macro or a loop")]);
+  });
+});

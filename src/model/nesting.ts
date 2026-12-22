@@ -140,7 +140,8 @@ const build = (model: Model): Nesting => {
 
 const cache = new WeakMap<Model, Nesting>();
 
-/** Nesting facts about a model, computed once per model. */
+/** Nesting facts about a model, computed once per model: changes made to
+ *  it later are not seen, so build a new model instead. */
 export const nestingOf = (model: Model): Nesting => {
   let nesting = cache.get(model);
   if (!nesting) {

@@ -33,7 +33,18 @@ export interface ServiceMap {
    * несколько workloads.
    */
   readonly byName: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** Every Service in the manifests (`serviceKey`), also one that leads
+   *  to no workload here. */
+  readonly declared?: ReadonlySet<string>;
 }
+
+/** `sentry.io` is a website, not Service `sentry` in namespace `io`,
+ *  unless the manifests say so. */
+const PUBLIC_ZONES: ReadonlySet<string> = new Set(
+  "ai biz ca cn co com de edu eu fr gov info io jp me net org ru uk us".split(
+    " ",
+  ),
+);
 
 /** `namespace/name`, or the bare name when the manifest gives none. */
 export const serviceKey = (
@@ -70,14 +81,19 @@ const keysOf = (
  * the only Service of that name, wherever it is.
  */
 export const resolveService = (
-  { byName }: ServiceMap,
+  { byName, declared }: ServiceMap,
   name: string,
   namespace: string | undefined,
   from: string | undefined,
 ): readonly string[] => {
-  const exact =
-    byName.get(serviceKey(name, namespace ?? from)) ?? byName.get(name);
+  const key = serviceKey(name, namespace ?? from);
+  const exact = byName.get(key);
   if (exact) return exact;
+  // It is there, but what it leads to is outside the manifests.
+  if (declared?.has(key)) return [];
+  if (namespace !== undefined && PUBLIC_ZONES.has(namespace)) return [];
+  const anywhere = byName.get(name);
+  if (anywhere) return anywhere;
   const keys = namespace === undefined ? keysOf(byName, name) : [];
   return keys.length === 1 ? (byName.get(keys[0]) ?? []) : [];
 };
@@ -177,5 +193,19 @@ export const buildServiceMap = (
     }
   }
 
-  return Object.freeze({ byName });
+  // `ExternalName: db.data.svc.cluster.local` stands for another Service.
+  for (const { spec, metadata } of services) {
+    const target = spec?.type === "ExternalName" ? spec.externalName : "";
+    const parts = typeof target === "string" ? target.split(".") : [];
+    const behind =
+      parts[2] === "svc" ? byName.get(serviceKey(parts[0], parts[1])) : [];
+    if (behind?.length) {
+      byName.set(serviceKey(metadata.name, metadata.namespace), behind);
+    }
+  }
+
+  const declared = new Set(
+    services.map((s) => serviceKey(s.metadata.name, s.metadata.namespace)),
+  );
+  return Object.freeze({ byName, declared });
 };

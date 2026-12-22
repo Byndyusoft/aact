@@ -17,6 +17,10 @@ const REVERSE_VAR_RE =
  *  is one under any name (`IMAGE_SERVICE_URL=http://image-service`). */
 const IMAGE_VAR_RE = /(?:^|_)(?:IMAGE|TAG|VERSION)(?:_|$)/iu;
 
+/** What is left of `ORDERS_URL` after the name of the service. */
+const ADDRESS_RE =
+  /^_(?:HOSTS?|HOSTNAME|URLS?|URI|ENDPOINT|SERVICE|SVC|SERVERS?|ADDR|ADDRESS|BROKERS?|NODES|DSN)$/iu;
+
 /** A bare word counts as a host only when the name says so. */
 const HOST_VAR_RE =
   /(?:^|_)(?:HOST|HOSTS|HOSTNAME|URL|URI|ENDPOINT|SERVICE|SVC|SERVER|SERVERS|ADDR|ADDRESS|BROKER|BROKERS|NODES)$/iu;
@@ -48,12 +52,14 @@ const envKey = (text: string): string =>
   text.toUpperCase().replaceAll(/[^A-Z0-9]+/gu, "_");
 
 /** `WEBHOOK_GATEWAY_URL` is the address of `webhook-gateway-svc`, not a
- *  webhook setting: the service's name and one word. */
+ *  webhook setting: the service's name and a word for an address. */
 const isNamedAfter = (variable: string, host: string): boolean => {
-  const service = host.split(".")[0].replace(/-(?:svc|service)$/iu, "");
+  const service = host.split(".")[0];
   const key = envKey(variable);
-  const prefix = `${envKey(service)}_`;
-  return key.startsWith(prefix) && !key.slice(prefix.length).includes("_");
+  return [service, service.replace(/-(?:svc|service)$/iu, "")].some((name) => {
+    const prefix = envKey(name);
+    return key.startsWith(prefix) && ADDRESS_RE.test(key.slice(prefix.length));
+  });
 };
 
 /**
@@ -73,9 +79,13 @@ export const hostsInEnvVar = (
     : value
         .split(",")
         .map((item) => item.trim())
-        .filter((item) => !isImage || URL_RE.test(item))
-        .map((item) => hostOf(item, bareAllowed))
-        .filter((host) => host !== undefined);
+        .map((item) => ({ item, host: hostOf(item, bareAllowed) }))
+        .filter(
+          ({ item, host }) =>
+            host !== undefined &&
+            (!isImage || URL_RE.test(item) || isNamedAfter(name, host)),
+        )
+        .map(({ host }) => host!);
   const isReverse = REVERSE_VAR_RE.test(name);
   return [...new Set(hosts)].filter(
     (host) => !isReverse || isNamedAfter(name, host),

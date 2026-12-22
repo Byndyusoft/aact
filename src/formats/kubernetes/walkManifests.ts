@@ -27,8 +27,8 @@ import type { ParsedManifest, ParsedMetadata } from "./types";
  * Entry point — file ИЛИ directory:
  *  - Файл: parse as multi-doc YAML, каждый doc → `ParsedManifest`.
  *  - Директория: recursive walk по `*.yaml` / `*.yml`, skip скрытых
- *    папок (`.git`, `.helm` etc.) и `kustomization.yaml` (Phase C
- *    обрабатывает kustomize отдельно).
+ *    папок (`.git`, `.helm` etc.). Папка с `kustomization.yaml` —
+ *    собирается как `kubectl kustomize` (`kustomize/build.ts`).
  *
  * Helm templates — fail-fast с понятной ошибкой. Helm — отдельная
  * история (Phase 3), user должен сначала `helm template` сам. A file

@@ -25,6 +25,7 @@ import type {
 } from "../../model";
 import { allRelations, boundaryEnd, getElement, nestingOf } from "../../model";
 import {
+  inferBoundaryRole,
   inferComponentKind,
   inferKindFromTechnology,
 } from "../_shared/kindHeuristics";
@@ -631,6 +632,17 @@ const kindTagFor = (element: Element, label: string): string | undefined => {
   return element.kind.endsWith("Queue") ? "Queue" : undefined;
 };
 
+/** The same for a container with nested elements. */
+const roleTagFor = (boundary: Boundary, label: string): string | undefined => {
+  if (
+    boundary.role ===
+    inferBoundaryRole(boundary.technology, label, boundary.tags)
+  )
+    return undefined;
+  if (boundary.role === "database") return "Database";
+  return boundary.role === "queue" ? "Queue" : undefined;
+};
+
 const emitElement = (
   element: Element,
   label: string,
@@ -676,13 +688,19 @@ const emitScope = (
   const pad = INDENT.repeat(depth);
   const keyword = SCOPE_KEYWORD[scope.level as 1 | 2];
   const boundary = scope.boundary;
+  const isContainer = keyword === "container";
+  const roleTag =
+    boundary && isContainer ? roleTagFor(boundary, scope.label) : undefined;
   const bodyLines = boundary
     ? emitBodyLines(
         {
           description: boundary.description,
-          technology: undefined,
+          technology: isContainer ? boundary.technology : undefined,
           link: boundary.link,
-          tags: userTagsForBoundary(boundary),
+          tags: [
+            ...userTagsForBoundary(boundary),
+            ...(roleTag ? [roleTag] : []),
+          ],
           props: extractProperties(boundary.properties),
         },
         depth + 1,

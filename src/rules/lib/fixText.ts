@@ -1,5 +1,7 @@
+import consola from "consola";
+
 import type { FormatSyntax, RelationDeclOptions } from "../../formats/types";
-import type { Element, Relation, SourceLocation } from "../../model";
+import type { Element, Model, Relation, SourceLocation } from "../../model";
 import { nestingOf } from "../../model";
 import type { FixContext, SourceEdit } from "../types";
 import { splitScopedName } from "./namingUtils";
@@ -101,7 +103,10 @@ export interface ReplaceRelationOptions {
 /** Relations written so far in one fix run, by from, to and description. */
 export type RewiredRelations = Map<string, RelationFacts>;
 
-type RelationFacts = Pick<Relation, "tags" | "link" | "sprite" | "properties">;
+type RelationFacts = Pick<
+  Relation,
+  "tags" | "link" | "sprite" | "properties" | "order"
+>;
 
 /** Whether `rel` says something that is lost if only `kept` stays. */
 export const saysMoreThan = (
@@ -109,6 +114,7 @@ export const saysMoreThan = (
   kept: RelationFacts,
 ): boolean =>
   rel.tags.some((tag) => !kept.tags.includes(tag)) ||
+  (rel.order !== undefined && rel.order !== kept.order) ||
   (rel.link !== undefined && rel.link !== kept.link) ||
   (rel.sprite !== undefined && rel.sprite !== kept.sprite) ||
   Object.entries(rel.properties ?? {}).some(
@@ -132,6 +138,91 @@ export const distinctDescription = (
 };
 
 /**
+ * Whether a parent of `from` has a relation to `to`, or to a parent of
+ * `to`, with this description. A new `from → to` would imply it, and the
+ * format takes the written one for a second (`impliesParentRelations`).
+ */
+export const parentsSay = (
+  from: string,
+  to: string,
+  label: string,
+  { model, syntax }: Pick<FixContext, "model" | "syntax">,
+): boolean => {
+  if (!syntax.impliesParentRelations) return false;
+  const { ancestorsOf } = nestingOf(model);
+  const targets = new Set([to, ...ancestorsOf(to)]);
+  return [from, ...ancestorsOf(from)].some((name) =>
+    model.boundaries[name]?.relations?.some(
+      (r) => targets.has(r.to) && (r.description ?? "") === label,
+    ),
+  );
+};
+
+/** Whether `rel` has to move below the declaration of `to`. There its source
+ *  is written out, so it needs an identifier. */
+const hasToMove = (
+  rel: Relation & { readonly sourceLocation: SourceLocation },
+  to: Element | string,
+  { readingOrder }: Pick<FixContext, "readingOrder">,
+): to is Element & { readonly sourceLocation: SourceLocation } =>
+  typeof to !== "string" &&
+  to.sourceLocation !== undefined &&
+  isBefore(rel.sourceLocation, to.sourceLocation, readingOrder);
+
+/**
+ * Whether a parent of `caller` has the relation as well; says so. Rewiring
+ * only the nested one would leave the parent's, and the same violation
+ * with it — unless the parent also holds `next`, the element the new
+ * relation goes through.
+ */
+export const isRepeatedByParent = (
+  ruleName: string,
+  rel: Relation,
+  caller: Element,
+  next: string,
+  model: Model,
+): boolean => {
+  const { ancestorsOf } = nestingOf(model);
+  const shared = new Set(ancestorsOf(next));
+  const parent = ancestorsOf(caller.name).find(
+    (name) =>
+      !shared.has(name) &&
+      model.boundaries[name]?.relations?.some((r) => r.to === rel.to),
+  );
+  if (parent === undefined) return false;
+  consola.warn(
+    `fix ${ruleName}: "${parent}", which contains "${caller.name}", has a relation to "${rel.to}" as well — remove or rewire it by hand, then re-run`,
+  );
+  return true;
+};
+
+/** Whether `redirectRelation` can write the relation; says why not. */
+export const canRedirect = (
+  ruleName: string,
+  rel: Relation & { readonly sourceLocation: SourceLocation },
+  caller: Element,
+  to: Element | string,
+  ctx: Pick<FixContext, "model" | "syntax" | "readSource" | "readingOrder">,
+): boolean => {
+  if (isRepeatedByParent(ruleName, rel, caller, rel.to, ctx.model))
+    return false;
+  if (!hasToMove(rel, to, ctx) || isNameable(caller, ctx)) return true;
+  consola.warn(`fix ${ruleName}: ${namelessWarning(caller.label)}`);
+  return false;
+};
+
+/** Whether the model has `name`, whatever its case: Structurizr takes
+ *  `ordersRepo` and `OrdersREPO` for one identifier. */
+export const isNameTaken = (model: Model, name: string): boolean => {
+  if (name in model.elements || name in model.boundaries) return true;
+  const wanted = name.toLowerCase();
+  return [
+    ...Object.keys(model.elements),
+    ...Object.keys(model.boundaries),
+  ].some((n) => n.toLowerCase() === wanted);
+};
+
+/**
  * Point `rel` of `caller` at `to` instead. If the caller already has, or
  * this run already gave it, a relation there with the same description,
  * Structurizr rejects a second one alike: the old one just goes, unless it
@@ -142,7 +233,7 @@ export const redirectRelation = (
   caller: Element,
   to: Element | string,
   rewired: RewiredRelations,
-  ctx: Pick<FixContext, "syntax" | "readSource" | "readingOrder">,
+  ctx: Pick<FixContext, "model" | "syntax" | "readSource" | "readingOrder">,
 ): SourceEdit[] => {
   const target = typeof to === "string" ? to : to.name;
   const keyOf = (label: string): string =>
@@ -155,11 +246,14 @@ export const redirectRelation = (
   const same = existing(rel.description ?? "");
   if (same && !saysMoreThan(rel, same))
     return [{ kind: "remove", range: rel.sourceLocation }];
-  const description = same
+  const isTaken = (label: string): boolean =>
+    existing(label) !== undefined ||
+    parentsSay(caller.name, target, label, ctx);
+  const description = isTaken(rel.description ?? "")
     ? distinctDescription(
         rel.description,
         splitScopedName(rel.to).local,
-        (label) => existing(label) !== undefined,
+        isTaken,
       )
     : rel.description;
   rewired.set(keyOf(description ?? ""), rel);
@@ -167,13 +261,12 @@ export const redirectRelation = (
   // is a call to a repo or a service, so it is dropped.
   const opts = { description, tags: rel.tags };
 
-  const declared = typeof to === "string" ? undefined : to.sourceLocation;
   // An element has to be declared before a relation names it.
-  if (declared && isBefore(rel.sourceLocation, declared, ctx.readingOrder)) {
+  if (hasToMove(rel, to, ctx)) {
     return [
       { kind: "remove", range: rel.sourceLocation },
       insertLinesAfter(
-        declared,
+        to.sourceLocation,
         [movedRelation(rel, caller.name, target, opts, ctx)],
         ctx.readSource,
       ),

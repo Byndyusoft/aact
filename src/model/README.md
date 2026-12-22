@@ -70,6 +70,8 @@ classDiagram
     +string name
     +string label
     +BoundaryKind kind
+    +string? role
+    +string? technology
     +string[] elementNames
     +string[] boundaryNames
     +Relation[]? relations
@@ -104,6 +106,9 @@ Component · ComponentDb · ComponentQueue
 PlantUML `*_Ext` macros via a single flag.
 
 `BoundaryKind` covers `System · Container · Component · Enterprise`.
+A container that is a database or a queue and is drawn with its tables
+or topics is a boundary with `role: "database"` or `"queue"`, so rules
+still treat it as one.
 `Enterprise` is loader-only (Structurizr's `enterprise` was removed
 upstream; we keep the kind for round-trip from older fixtures).
 

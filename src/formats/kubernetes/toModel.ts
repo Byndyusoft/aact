@@ -30,6 +30,32 @@ import type {
 } from "./types";
 
 /**
+ * What each namespace's boundary is called. Two claiming one name would
+ * lose a boundary, so the later one goes by its own; that may in turn
+ * take the name from a third, hence the loop.
+ */
+const namespaceNames = (
+  namespaces: readonly string[],
+  overrideOf: (namespace: string) => string | undefined,
+): ReadonlyMap<string, string> => {
+  const names = new Map(namespaces.map((ns) => [ns, overrideOf(ns) || ns]));
+  let isSettled = false;
+  while (!isSettled) {
+    isSettled = true;
+    const taken = new Set(namespaces.filter((ns) => names.get(ns) === ns));
+    for (const [ns, name] of names) {
+      if (name === ns) continue;
+      if (taken.has(name)) {
+        names.set(ns, ns);
+        isSettled = false;
+      }
+      taken.add(name);
+    }
+  }
+  return names;
+};
+
+/**
  * ParsedManifest[] → C4 Model.
  *
  * Phase B (foundation):
@@ -40,9 +66,8 @@ import type {
  *    description / technology / tags / external / link / skip)
  *  - skip patterns + per-resource `aact.skip`
  *  - namespace filter
- *
- * Phase C добавит relations через Service selectors + env-vars +
- * `aact.depends-on`. До тех пор Element.relations = [].
+ *  - relations через Service selectors, env-vars, ConfigMap / Secret и
+ *    `aact.depends-on`
  */
 
 export interface ToModelInput {
@@ -271,7 +296,7 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
       byName.set(serviceKey(service, manifest.metadata.namespace), [name]);
     }
   }
-  const serviceMap = { byName };
+  const serviceMap = { ...workloadMap, byName };
   const configSources = collectConfigSources(input.manifests);
 
   const elements: Element[] = [];
@@ -310,16 +335,18 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
       .filter((m) => classify(m) === "namespace")
       .map((m) => [m.metadata.name, m.metadata.annotations]),
   );
+  const names = namespaceNames(
+    [...namespaceMembers.keys()].toSorted((a, b) => a.localeCompare(b)),
+    (ns) =>
+      namespaceAnnotations.get(ns)?.[resolved.annotations.element]?.trim(),
+  );
   const boundaries: Boundary[] = [];
   const rootBoundaryNames: string[] = [];
   for (const [ns, members] of [...namespaceMembers.entries()].toSorted(
     ([a], [b]) => a.localeCompare(b),
   )) {
     const annotations = namespaceAnnotations.get(ns) ?? {};
-    const override = annotations[resolved.annotations.element]?.trim() || ns;
-    // Two namespaces claiming one name would lose a boundary: the second
-    // one keeps its own.
-    const name = rootBoundaryNames.includes(override) ? ns : override;
+    const name = names.get(ns) ?? ns;
     boundaries.push(
       buildNamespaceBoundary(name, annotations, members, resolved.annotations),
     );

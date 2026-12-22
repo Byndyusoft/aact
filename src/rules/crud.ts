@@ -29,12 +29,16 @@ import {
   hasTag,
   isOwnSoftware,
   ownCallers,
+  ownDatabaseBehind,
   SERVICE_KINDS,
+  storeBehind,
 } from "./lib/elementRoles";
 import type { RewiredRelations } from "./lib/fixText";
 import {
+  canRedirect,
   insertLinesAfter,
   isNameable,
+  isNameTaken,
   namelessWarning,
   redirectRelation,
 } from "./lib/fixText";
@@ -82,12 +86,18 @@ const DEFAULT_REPO_TAGS: readonly string[] = ["repo", "relay"];
 /** Outbox relay: reads its DB and publishes to a queue/topic. */
 const RELAY_TAG = "relay";
 
-const isQueueElement = (element: Element | undefined): boolean =>
-  element?.kind === "ContainerQueue" || element?.kind === "ComponentQueue";
-
 /** A database of our own — not a Person's or an external system's store. */
 const isOwnDatabase = (element: Element | undefined): element is Element =>
   isDatabaseElement(element) && isOwnSoftware(element);
+
+/** A database that is one element. `--fix` does not touch one that is
+ *  drawn with its tables. */
+const isPlainDatabase = (model: Model, relation: Relation): boolean => {
+  const target = targetOf(model, relation);
+  return (
+    isOwnDatabase(target) && ownDatabaseBehind(model, relation.to) === target
+  );
+};
 
 /** What role detection reads: elements and boundaries have both. */
 type Named = Pick<Element, "name" | "tags">;
@@ -117,13 +127,12 @@ const forbiddenRepoRelations = (
   return repo.relations.filter((r) => {
     // Components of one repo work together.
     if (own.some((e) => e.name === r.to)) return false;
-    const target = targetOf(model, r);
-    if (isDatabaseElement(target)) return false;
-    const boundary = boundaryEnd(model, r.to);
-    if (boundary && isNamed(boundary, STORE_WORDS)) return false;
+    if (storeBehind(model, r.to, "database")) return false;
+    const end = getElement(model, r.to) ?? boundaryEnd(model, r.to);
+    if (end && isNamed(end, STORE_WORDS)) return false;
     return !(
       relay &&
-      (isQueueElement(target) || (boundary && isNamed(boundary, QUEUE_WORDS)))
+      (storeBehind(model, r.to, "queue") || (end && isNamed(end, QUEUE_WORDS)))
     );
   });
 };
@@ -134,15 +143,14 @@ const plays = (caller: Caller, hasRole: (e: Named) => boolean): boolean =>
   (caller.container !== undefined && hasRole(caller.container));
 
 /**
- * A store or a queue drawn with what it holds is a boundary, and a
- * boundary has no `ContainerDb` kind — recognise it by the last word of its
- * name: `Orders database` is one, `Cache warmer` is a service.
+ * Stores that neither a kind nor a technology tells, by the last word of
+ * the name: `Orders storage` is one, `Cache warmer` is a service.
  */
 const STORE_WORDS = /(?:^|[^a-z])(?:db|database|storage|store|cache)$/i;
 const QUEUE_WORDS = /(?:^|[^a-z])(?:queue|topic)$/i;
 
-const isNamed = (boundary: Boundary, words: RegExp): boolean =>
-  [boundary.name, boundary.label, ...boundary.tags].some((text) =>
+const isNamed = (node: Named & { label: string }, words: RegExp): boolean =>
+  [node.name, node.label, ...node.tags].some((text) =>
     // `ordersDb` ends with the word `Db`.
     words.test(text.trim().replaceAll(/([a-z\d])([A-Z])/g, "$1 $2")),
   );
@@ -356,14 +364,13 @@ const dbsGettingNewRepo = (
   for (const accessor of accessors) {
     for (const rel of accessor.relations) {
       const db = targetOf(run.model, rel);
-      if (!isOwnDatabase(db)) continue;
+      if (!isOwnDatabase(db) || !isPlainDatabase(run.model, rel)) continue;
       if (!db.sourceLocation || !rel.sourceLocation) continue;
       if (isCrossBoundary(probe, accessor, db)) continue;
       if (findExistingRepo(probe, accessor, db)) continue;
       if (findRepoBoundary(run.model, db, run.options)) continue;
       const repoName = deriveRepoName(db.name, run.convention);
-      if (repoName in run.model.elements || repoName in run.model.boundaries)
-        continue;
+      if (isNameTaken(run.model, repoName)) continue;
       if (!isNameable(db, run.ctx)) continue;
       out.add(db.name);
     }
@@ -378,9 +385,15 @@ const fixNonRepoAccessesDb = (
   const { model, syntax, options, readSource } = run;
   const ownerTags = options?.repoTags ?? DEFAULT_REPO_TAGS;
   const isOwner = (e: Element): boolean => isPartOfRepo(model, e, options);
-  const dbRels = accessor.relations.filter((r) =>
-    isOwnDatabase(targetOf(model, r)),
-  );
+  const dbRels = accessor.relations.filter((r) => isPlainDatabase(model, r));
+  for (const rel of accessor.relations) {
+    const db = ownDatabaseBehind(model, rel.to);
+    if (!db || isPlainDatabase(model, rel)) continue;
+    if (db.name === containerOf(model, accessor)?.name) continue;
+    consola.warn(
+      `fix crud: ${db.name} is described with what is inside it — add a repo for "${accessor.name}" manually`,
+    );
+  }
   // What each rewired DB edge now goes through — for the fix description,
   // which has to name the real target (a repo, or another context's API).
   const routes: string[] = [];
@@ -418,6 +431,8 @@ const fixNonRepoAccessesDb = (
         (e) => isNameable(e, run.ctx),
       );
       if (!redirectTarget) return [];
+      if (!canRedirect("crud", located, accessor, redirectTarget, run.ctx))
+        return [];
       // If the existing repo was identified by name convention only
       // (no explicit tag), the rewire alone isn't enough — re-running
       // `check` would still flag the same accessor because
@@ -474,6 +489,8 @@ const fixNonRepoAccessesDb = (
           (e) => isNameable(e, run.ctx),
         );
         if (!redirectTarget) return [];
+        if (!canRedirect("crud", located, accessor, redirectTarget, run.ctx))
+          return [];
         routes.push(`${db.name} via ${redirectTarget.name}`);
         return reroute(located, redirectTarget);
       }
@@ -482,6 +499,8 @@ const fixNonRepoAccessesDb = (
       );
       return [];
     }
+
+    if (!canRedirect("crud", located, accessor, db.name, run.ctx)) return [];
 
     // A repo another accessor's fix declares in this run: just use it.
     const created = run.createdRepos.get(db.name);
@@ -497,8 +516,7 @@ const fixNonRepoAccessesDb = (
 
     const repoName = deriveRepoName(db.name, run.convention);
     if (
-      repoName in model.elements ||
-      repoName in model.boundaries ||
+      isNameTaken(model, repoName) ||
       [...run.createdRepos.values()].some((r) => r.name === repoName)
     ) {
       consola.warn(
@@ -598,9 +616,11 @@ Rel(orders_repo, orders_db, "SQL")`,
     const violations: Violation[] = [];
 
     for (const element of ownCallers(model, SERVICE_KINDS)) {
-      const dbRelations = element.relations.filter((r) =>
-        isOwnDatabase(targetOf(model, r)),
-      );
+      const dbRelations = element.relations.filter((r) => {
+        const db = ownDatabaseBehind(model, r.to);
+        // The tables of one database may refer to each other.
+        return db !== undefined && db.name !== element.container?.name;
+      });
       const isRepoContainer = plays(element, (e) => isRepo(e, options));
       // A container whose relation doesn't say which component makes the
       // call may well go through the repository it contains.
@@ -656,6 +676,15 @@ Rel(orders_repo, orders_db, "SQL")`,
       const element = getElement(model, v.target);
       return element ? [element] : [];
     });
+    for (const { target } of violations) {
+      const container = getElement(model, target)
+        ? undefined
+        : model.boundaries[target];
+      if (!container || isRepo(container, options)) continue;
+      consola.warn(
+        `fix crud: "${target}" reaches a database without naming the component that does — name it, or fix manually`,
+      );
+    }
     // A repo's non-database dependencies get no fix: removing them would
     // drop architecture facts, and moving them is a design decision.
     const accessors = elements.filter((e) => !isPartOfRepo(model, e, options));

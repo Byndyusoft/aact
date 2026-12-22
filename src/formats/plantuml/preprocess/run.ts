@@ -91,6 +91,9 @@ const asC4Arg = (value: string, wasBare: boolean): string => {
   return `"${escaped}"`;
 };
 
+/** Whether a value is a declaration (`Rel(a, b)`) rather than part of one. */
+const holdsCall = (value: string): boolean => /[\p{L}_]\w*\(/u.test(value);
+
 export class Preprocessor implements ExpressionHost {
   private readonly globals = new Map<string, Value>();
   /** `!define NAME text`: re-read where it is used. */
@@ -431,7 +434,12 @@ export class Preprocessor implements ExpressionHost {
       ? PURE_BUILTINS[name]
       : undefined;
     const value = (index: number): Value => this.evaluate(args[index] ?? '""');
-    if (pure) return pure(...args.map((a) => this.evaluate(a)));
+    if (pure) {
+      if (args.length < pure.length) {
+        throw new NotComputable(`\`${name}()\` needs an argument`);
+      }
+      return pure(...args.map((a) => this.evaluate(a)));
+    }
     switch (name) {
       case "%variable_exists": {
         return this.exists(stringify(value(0))) ? 1 : 0;
@@ -552,11 +560,12 @@ export class Preprocessor implements ExpressionHost {
     const variable = this.lookup(name);
     if (variable !== undefined) {
       const path = this.jsonPath(text, end, variable);
+      const value = stringify(path.value);
       return {
-        text: stringify(path.value),
+        text: value,
         end: path.end,
         generated:
-          this.constants.has(name) && /\(/u.test(stringify(path.value)),
+          holdsCall(value) || (this.constants.has(name) && value.includes("(")),
       };
     }
     const atStart = text.slice(0, start).trim() === "";
@@ -598,7 +607,8 @@ export class Preprocessor implements ExpressionHost {
     }
     const macro = this.pick(target, rest);
     if (!macro || macro.kind === "function") {
-      return { text: stringify(this.call(target, rest)), generated: false };
+      const value = stringify(this.call(target, rest));
+      return { text: value, generated: holdsCall(value) };
     }
     return { text: this.invoke(macro, rest).text, generated: true };
   }

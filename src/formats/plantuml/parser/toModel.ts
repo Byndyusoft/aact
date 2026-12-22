@@ -49,6 +49,7 @@ import type {
 } from "../../../model";
 import { buildModel } from "../../../model";
 import { parseBoundaryMacro, parseC4MacroKind } from "../../_shared/c4Mapping";
+import { inferBoundaryRole } from "../../_shared/kindHeuristics";
 import { parseCsvTags } from "../../_shared/tags";
 import type { LoadResult } from "../../types";
 import type {
@@ -345,12 +346,20 @@ const buildBoundary = (
     macro.positionals[descrIdx],
   );
 
+  const tags = parseCsvTags(tagsRaw);
+  // C4-PlantUML has no `ContainerDb` with contents: go by the name.
+  const role =
+    kind === "Container"
+      ? (inferBoundaryRole(undefined, label, tags) ??
+        inferBoundaryRole(undefined, alias, tags))
+      : undefined;
   const boundary: Boundary = {
     name: alias,
     label,
     kind,
+    ...(role ? { role } : {}),
     description,
-    tags: parseCsvTags(tagsRaw),
+    tags,
     elementNames: childContainerNames,
     boundaryNames: childBoundaryNames,
     link,

@@ -1,7 +1,9 @@
 import { analyzeArchitecture } from "../../src/analyze";
+import { generate } from "../../src/formats/structurizr/generate";
 import { parseSource } from "../../src/formats/structurizr/parser";
 import type { Model } from "../../src/model";
 import { ruleRegistry } from "../../src/rules/registry";
+import { loadPumlString } from "../helpers/loadPumlString";
 import { makeModel } from "../helpers/makeModel";
 
 const load = (dsl: string): Model => {
@@ -64,17 +66,19 @@ describe("crud — what a repo may call", () => {
     ["ordersDb", "Orders", []],
     ["orders", "Orders database", []],
     ["cache", "Redis", []],
-  ])("a boundary named %s / %s", (id, label, expected) => {
-    expect(
-      targets(
-        "crud",
-        `s = softwareSystem "S" {
+  ])("a container named %s / %s", (id, label, expected) => {
+    for (const parts of ["", '{ c = component "C" }']) {
+      expect(
+        targets(
+          "crud",
+          `s = softwareSystem "S" {
   repo = container "Repo" "" "" "repo"
-  ${id} = container "${label}" { c = component "C" }
+  ${id} = container "${label}" ${parts}
   repo -> ${id}
 }`,
-      ),
-    ).toEqual(expected);
+        ),
+      ).toEqual(expected);
+    }
   });
 
   it("lets a relay publish to a queue drawn with topics", () => {
@@ -88,6 +92,70 @@ describe("crud — what a repo may call", () => {
 }`,
       ),
     ).toEqual([]);
+  });
+});
+
+describe("a database drawn with its tables", () => {
+  const SHOP = (tables: string, to = "orders_db") => `
+  shop = softwareSystem "Shop" {
+    orders = container "Orders"
+    billing = container "Billing"
+    orders_repo = container "Repo" "" "" "repo"
+    orders_db = container "Orders" "" "PostgreSQL" ${tables}
+  }
+  orders -> ${to}
+  billing -> ${to}
+  orders_repo -> ${to}`;
+  const TABLES = `{ t = component "Orders table"
+    l = component "Lines table"
+    l -> t }`;
+
+  it.each(["crud", "dbPerService"])("is a database for %s", (rule) => {
+    const plain = targets(rule, SHOP(""));
+    expect(plain.length).toBeGreaterThan(0);
+    expect(targets(rule, SHOP(TABLES))).toEqual(plain);
+    expect(targets(rule, SHOP(TABLES, "t"))).toEqual(plain);
+  });
+
+  it("belongs to somebody else in an external system", () => {
+    const dsl = SHOP(TABLES).replace(
+      'softwareSystem "Shop" {',
+      'softwareSystem "Shop" {\ntags "External"',
+    );
+    expect(targets("crud", dsl)).toEqual([]);
+  });
+
+  it("counts once in analyze, whatever is inside", () => {
+    const count = (dsl: string) =>
+      analyzeArchitecture(load(dsl)).report.databases;
+    expect(count(SHOP(TABLES))).toEqual(count(SHOP("")));
+    expect(count(SHOP(TABLES, "t"))).toEqual(count(SHOP("")));
+  });
+
+  it("is recognised when opened with !element, and in PlantUML", async () => {
+    const opened = load(`${SHOP("")}
+!element orders_db {
+  t = component "Orders table"
+}`);
+    const { model: puml } = await loadPumlString(`@startuml
+Container_Boundary(orders_db, "Orders DB") {
+  Component(t, "Orders table")
+}
+@enduml`);
+    expect(opened.boundaries.orders_db).toMatchObject({
+      role: "database",
+      technology: "PostgreSQL",
+    });
+    expect(puml.boundaries.orders_db.role).toBe("database");
+  });
+
+  it("is written back by generate", () => {
+    const model = load(SHOP(TABLES));
+    const [file] = generate(model).files;
+    const again = parseSource(file.content, "w.dsl").model;
+    expect(
+      again.boundaries["shop.orders_db"] ?? again.boundaries.orders_db,
+    ).toMatchObject({ role: "database", technology: "PostgreSQL" });
   });
 });
 
@@ -128,6 +196,33 @@ crm -> shop`,
       ).length;
     expect(count("a", "b", "c")).toBe(count("b", "c", "a"));
   });
+
+  it("tells the shortest one of a tangle", () => {
+    const model = load(`p9 = person "P"
+s1 = softwareSystem "S1" { c4 = container "C4" }
+s5 = softwareSystem "S5"
+c4 -> p9
+p9 -> s1
+s1 -> s5
+s5 -> c4`);
+    expect(analyzeArchitecture(model).report.cycles.smallest).toHaveLength(2);
+  });
+
+  it("does not search every system for every other", () => {
+    const names = Array.from({ length: 2000 }, (_, i) => `s${i}`);
+    const model = load(
+      [
+        ...names.map(
+          (n) => `${n} = softwareSystem "${n}" { c${n} = container "C" }`,
+        ),
+        ...names.map((n, i) => `${n} -> ${names[(i + 1) % names.length]}`),
+      ].join("\n"),
+    );
+    const started = performance.now();
+    for (const rule of ruleRegistry) rule.check(model);
+    analyzeArchitecture(model);
+    expect(performance.now() - started).toBeLessThan(5000);
+  }, 30_000);
 
   const ring = (size: number, chords: [number, number][] = []): Model => {
     const next = (i: number): string => `e${(i + 1) % size}`;

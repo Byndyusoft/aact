@@ -1,7 +1,7 @@
 import type { SourceLocation } from "../../../model";
 import type { ParsedManifest } from "../types";
 import type { JsonMap } from "./json";
-import { asMap, asString } from "./json";
+import { asMap, asString, cloneJson } from "./json";
 
 export interface ResourceId {
   readonly name: string;
@@ -27,7 +27,7 @@ export const toResource = (manifest: ParsedManifest): Resource => ({
   ...(manifest.sourceLocation
     ? { sourceLocation: manifest.sourceLocation }
     : {}),
-  raw: structuredClone(manifest.raw),
+  raw: cloneJson(manifest.raw),
   formerIds: [],
 });
 

@@ -41,7 +41,13 @@ export const PURE_BUILTINS: Readonly<
   "%backslash": () => "\\",
   "%boolval": (v) => toBoolean(v),
   "%breakline": () => NEWLINE,
-  "%chr": (code) => String.fromCodePoint(int(code)),
+  "%chr": (code) => {
+    const point = int(code);
+    if (point < 0 || point > 1_114_111) {
+      throw new NotComputable("not a character");
+    }
+    return String.fromCodePoint(point);
+  },
   "%dec2hex": (n) => int(n).toString(16),
   "%dollar": () => "$",
   "%false": () => 0,
@@ -63,9 +69,9 @@ export const PURE_BUILTINS: Readonly<
   "%string": (v) => stringify(v),
   "%strlen": (s) => stringify(s).length,
   "%strpos": (s, part) => stringify(s).indexOf(stringify(part)),
-  "%substr": (s, start, length?: Value) => {
+  "%substr": (s, start, ...length) => {
     const text = stringify(s).slice(int(start));
-    return length === undefined ? text : text.slice(0, int(length));
+    return length.length === 0 ? text : text.slice(0, int(length[0]));
   },
   "%true": () => 1,
   "%upper": (s) => stringify(s).toUpperCase(),

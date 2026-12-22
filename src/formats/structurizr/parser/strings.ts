@@ -1,3 +1,26 @@
+/** The text of a `"""` block: without the lines of the quotes and the
+ *  indentation of the block, as in the reference. */
+export const unwrapTextBlock = (image: string): string => {
+  const lines = image.slice(3, -3).split(/\r?\n/u);
+  if (lines.length === 1) return lines[0];
+  if (lines[0].trim() === "") lines.shift();
+  if (lines.at(-1)?.trim() === "") lines.pop();
+  let indent = Infinity;
+  for (const line of lines) {
+    if (line.trim() === "") continue;
+    indent = Math.min(indent, line.length - line.trimStart().length);
+  }
+  return lines.map((l) => l.slice(indent)).join("\n");
+};
+
+/** `text` as it has to be written between quotes to read back the same. */
+export const escapeForQuotes = (text: string): string =>
+  text
+    .replaceAll("\\", String.raw`\\`)
+    .replaceAll('"', String.raw`\"`)
+    .replaceAll("\r", String.raw`\r`)
+    .replaceAll("\n", String.raw`\n`);
+
 /**
  * Unescape a `"..."` token. The reference (`Tokens.get`) only turns
  * `\"` into `"` and `\n` into a newline and keeps every other

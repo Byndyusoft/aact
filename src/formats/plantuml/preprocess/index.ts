@@ -140,7 +140,9 @@ export const preprocess = (
   const pieces: IncludePiece[] = [];
   const sink: Sink = {
     copy: (text, at, generated) => {
-      pieces.push(...copyPieces(source, text, at, generated));
+      for (const piece of copyPieces(source, text, at, generated)) {
+        pieces.push(piece);
+      }
     },
     put: (text, at, to, generated) => {
       const start = positionAtPiece(source, at);

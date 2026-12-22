@@ -41,7 +41,7 @@ import type {
 import { parserInstance } from "./parser";
 import type { SelectorToken } from "./preParse";
 import type { ArchetypeDefaults } from "./preParse";
-import { unwrapStringLiteral } from "./strings";
+import { unwrapStringLiteral, unwrapTextBlock } from "./strings";
 
 const sourcePosFromTokenStart = (token: IToken): SourcePosition => ({
   line: token.startLine!,
@@ -126,13 +126,6 @@ const collectTokens = (cst: CstNode): IToken[] => {
 
 const firstTokenIn = (cst: CstNode): IToken | undefined =>
   collectTokens(cst).at(0);
-
-/**
- * Strip `"""..."""` wrapping from a triple-quoted text block token.
- * The reference DSL preserves the inner contents verbatim — no escape
- * processing — so we mirror that.
- */
-const unwrapTextBlock = (image: string): string => image.slice(3, -3);
 
 /**
  * Build a string AST node from any token that could carry a textual

@@ -1036,17 +1036,23 @@ describe("check --fix — systems and containers with nested elements", () => {
   it("applies a fix that changes a relations-not-detailed hint", async () => {
     const { text } = await fixed(
       "a.puml",
-      `Container_Boundary(api, "API") {
-  Component(ctrl, "Controller")
+      `System_Boundary(shop, "Shop") {
+  Container_Boundary(api, "API") {
+    Component(ctrl, "Controller")
+  }
+  Container(repo, "Repo", $tags="repo")
+  Boundary(store, "Store") {
+    ContainerDb(shop_db, "Shop DB")
+  }
 }
-ContainerDb(shop_db, "Shop DB")
-Rel(api, shop_db, "reads", "SQL")
+Rel(repo, shop_db, "reads", "SQL")
+Rel(api, store, "reads", "SQL")
 Rel(ctrl, shop_db, "reads", "SQL")
 `,
       { crud: true },
     );
-    expect(text).toContain("Rel(ctrl, shop_repo,");
-    expect(text).toContain('Rel(api, shop_db, "reads", "SQL")');
+    expect(text).toContain("Rel(ctrl, repo,");
+    expect(text).toContain('Rel(api, store, "reads", "SQL")');
   });
 
   it("points at an ACL drawn with its components instead of adding one", async () => {

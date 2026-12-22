@@ -1131,6 +1131,13 @@ const isNameSlot = (tokens: readonly IToken[], i: number): boolean => {
 
 export const normalizeKeywordCase = (tokens: readonly IToken[]): IToken[] => {
   return tokens.map((t, i) => {
+    // `web -> "db"` is `web -> db`.
+    if (
+      t.tokenType === StringLiteral &&
+      tokens[i - 1]?.tokenType === Relationship &&
+      /^"[\w.-]+"$/u.test(t.image)
+    )
+      return { ...retag(t, Identifier), image: t.image.slice(1, -1) };
     if (isNameSlot(tokens, i))
       return t.tokenType === Identifier ? t : retag(t, Identifier);
     if (t.tokenType.name !== "Identifier") return t;

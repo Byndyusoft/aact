@@ -168,6 +168,15 @@ export interface Element {
  * test fixtures.
  */
 export interface Boundary {
+  /**
+   * What a container with nested elements is, when it is a store: a
+   * database drawn with its tables, a queue with its topics. Its kind is
+   * `Container` all the same. Loaders tell it the way they tell
+   * `ContainerDb` and `ContainerQueue`.
+   */
+  readonly role?: "database" | "queue";
+  /** Technology of a container that has nested elements. */
+  readonly technology?: string;
   readonly name: string;
   readonly label: string;
   readonly kind: BoundaryKind;

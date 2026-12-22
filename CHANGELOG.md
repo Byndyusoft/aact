@@ -99,10 +99,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the new `allRelations(model)` and `endOf(model, relation)`;
   `nestingOf(model).isDetailed` tells a relation that is repeated on a
   lower level. The custom rules guide shows how.
+- **For library users**: `ModelIssue` has two new kinds,
+  `relation-to-own-part` and `relations-not-detailed`, so an exhaustive
+  `switch` needs them. A format's loader may return `sources`, the order
+  its files are read in; `fix()` gets it as `FixContext.readingOrder`.
 - **A component has the role of its container.** Inside a container that
   is a repo or an ACL, components are no longer told to add one, and
   `apiGateway` and `crud` check them as part of it. `dbPerService` counts
   the components of one container as one owner.
+- **A database drawn with its tables is still a database.** `crud`,
+  `dbPerService` and `analyze` stopped seeing it as one once it had a
+  component inside. Such a container has the new optional
+  `Boundary.role` (`database` or `queue`) and `Boundary.technology`;
+  `generate` and `diff` keep them.
+- **`crud` lets a repo call a store known only by its name**, such as
+  `ordersDb` or `Orders storage` without a technology.
+- **`acl --fix` turns a PlantUML `BiRel` with an external system into one
+  between the ACL and that system.** The caller gets a plain relation to
+  the ACL; a two-way one was a dependency cycle.
 - **`acyclic` and `analyze` find cycles across levels**: `shop -> crm`
   written on the systems and `crm -> shop.api` on a container.
 - **A relation between a parent and its own nested element is dropped**
@@ -120,6 +134,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 *.puml` used to check the first file and report on it alone.
 - **Structurizr `!identifiers` and `!var` apply from where they are
   written**, as in Structurizr. They used to apply to the whole file.
+  A `"""` text block loses its indentation and the lines of its quotes.
 - `diff` against a git ref starts one git process less.
 
 ### Fixed
@@ -157,7 +172,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Structurizr forms the reference parser accepts were syntax errors: an
   unquoted workspace name, `!docs .`, a string left unclosed at the end
   of a line, and an archetype used without an identifier
-  (`datastore "Orders"`).
+  (`datastore "Orders"`), `r1 = -> db` and `web -> "db"`.
 - `acl --fix` could close a dependency cycle, declare a second element
   under the name of an existing boundary, or put a new ACL on a C4 level
   Structurizr rejects, which rolled the whole fix back.
@@ -167,6 +182,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   view or an identifier (`r1 = a -> b`) still refers to. The first and
   the last are reported instead. A relation is never written above the
   declaration of what it names.
+- `--fix` leaves alone, and says why, a line that gives a relation to
+  several elements (`!elements`, a fragment included twice), a relation
+  that `-/>` or `!relationships` refers to, and one that the parent
+  element repeats. New names no longer clash with existing ones that
+  differ only in case, and `--https->`, `${DB}` and a line continued with
+  `\` are rewritten in place.
 - `--fix` lost the link, properties and tags of a relation it moved or
   merged, and could pick an ACL as the API to reach a database through.
 - `crud --fix` could call a repo whose declaration was skipped because of

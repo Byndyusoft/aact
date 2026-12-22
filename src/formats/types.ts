@@ -84,13 +84,20 @@ export interface FormatSyntax {
     source: string,
   ): boolean;
   /**
-   * Relations that views in `source` spell out and that have to exist in
-   * the model (steps of a Structurizr `dynamic` view). A fix that rewires
+   * Relations that `source` refers to by their ends and that have to exist
+   * in the model: steps of a Structurizr `dynamic` view, `a -/> b`,
+   * `!relationships "a -> b"` (an end may be `*`). A fix that rewires
    * one of them would break the view, so it is withheld.
    */
   relationsInViews?(
     source: string,
   ): readonly { readonly from: string; readonly to: string }[];
+  /**
+   * A relation between nested elements also stands for one between their
+   * parents, and the format rejects another there with the same
+   * description (Structurizr's implied relationships).
+   */
+  readonly impliesParentRelations?: boolean;
   /** The name a relation declaration gives itself (`r1 = a -> b`). */
   relationIdentifier?(original: string): string | undefined;
   /**

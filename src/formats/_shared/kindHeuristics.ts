@@ -1,4 +1,4 @@
-import type { ElementKind } from "../../model";
+import type { Boundary, ElementKind } from "../../model";
 
 /**
  * Эвристика kind по `technology` / `name` для форматов без явного C4 macro
@@ -127,6 +127,27 @@ export const inferKindFromTechnology = (
   }
 
   return "Container";
+};
+
+/** The same for a container with nested elements, which is a `Boundary`. */
+export const inferBoundaryRole = (
+  technology?: string,
+  name?: string,
+  tags?: readonly string[],
+): Boundary["role"] => {
+  const kind = inferKindFromTechnology(technology, name, tags);
+  if (kind === "ContainerDb") return "database";
+  return kind === "ContainerQueue" ? "queue" : undefined;
+};
+
+/** What a boundary keeps of the container it is: see `Boundary.role`. */
+export const storeFields = (
+  technology: string | undefined,
+  label: string,
+  tags: readonly string[],
+): Pick<Boundary, "role" | "technology"> => {
+  const role = inferBoundaryRole(technology, label, tags);
+  return { ...(role ? { role } : {}), ...(technology ? { technology } : {}) };
 };
 
 /**

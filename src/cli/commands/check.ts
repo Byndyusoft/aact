@@ -493,6 +493,14 @@ const withoutLocation = <T extends { sourceLocation?: SourceLocation }>(
   node: T,
 ): T => (isGenerated(node) ? { ...node, sourceLocation: undefined } : node);
 
+/** Without a prototype, as in `buildModel`: an element may be called
+ *  `constructor`. */
+const byName = <T>(entries: [string, T][]): Record<string, T> =>
+  Object.assign(
+    Object.create(null) as Record<string, T>,
+    Object.fromEntries(entries),
+  );
+
 /**
  * The model as `fix()` sees it: what a macro or a loop produced has no
  * location, so rules treat it like any node they cannot edit. Its range
@@ -522,13 +530,13 @@ const withoutLockedLocations = (
     isLocked(r) ? { ...r, sourceLocation: undefined } : r;
   return {
     ...model,
-    elements: Object.fromEntries(
+    elements: byName(
       elements.map((e) => [
         e.name,
         { ...withoutLocation(e), relations: e.relations.map(relation) },
       ]),
     ),
-    boundaries: Object.fromEntries(
+    boundaries: byName(
       boundaries.map((b) => [
         b.name,
         {
@@ -583,6 +591,7 @@ const generateFixes = (
     syntax,
     [...new Set(files)],
     readSource,
+    sources,
   );
   const editable = withoutLockedLocations(model, pinned);
   const readingOrder = sources && createReadingOrder(sources);

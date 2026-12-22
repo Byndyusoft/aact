@@ -1,5 +1,5 @@
 import type { JsonMap } from "./json";
-import { asList, asMap, isMap } from "./json";
+import { asList, asMap, cloneJson, isMap } from "./json";
 
 export class PatchError extends Error {}
 
@@ -55,7 +55,7 @@ const remove = (slot: Slot, pointer: unknown): unknown => {
 
 const applyOne = (root: JsonMap, operation: JsonMap): void => {
   const { op, path, from } = operation;
-  const value = structuredClone(operation.value);
+  const value = cloneJson(operation.value);
   switch (op) {
     case "add": {
       add(slotAt(root, path), value);
@@ -77,7 +77,7 @@ const applyOne = (root: JsonMap, operation: JsonMap): void => {
       break;
     }
     case "copy": {
-      add(slotAt(root, path), structuredClone(read(slotAt(root, from))));
+      add(slotAt(root, path), cloneJson(read(slotAt(root, from))));
       break;
     }
     case "test": {
@@ -98,7 +98,7 @@ const applyOne = (root: JsonMap, operation: JsonMap): void => {
  * @throws {PatchError} when an operation does not fit the document.
  */
 export const applyJsonPatch = (target: JsonMap, patch: unknown): JsonMap => {
-  const result = structuredClone(target);
+  const result = cloneJson(target);
   for (const operation of asList(patch)) applyOne(result, asMap(operation));
   return result;
 };

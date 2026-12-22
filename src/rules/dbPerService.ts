@@ -1,7 +1,7 @@
 import consola from "consola";
 
 import type { Boundary, Element, Model, SourceLocation } from "../model";
-import { allElements, getElement, isDatabaseElement, targetOf } from "../model";
+import { allElements, getElement, isDatabaseElement } from "../model";
 import {
   buildBoundaryChains,
   buildElementContextMap,
@@ -14,10 +14,11 @@ import {
   hasTag,
   isOwnSoftware,
   ownCallers,
+  ownDatabaseBehind,
   SERVICE_KINDS,
 } from "./lib/elementRoles";
 import type { RewiredRelations } from "./lib/fixText";
-import { isNameable, redirectRelation } from "./lib/fixText";
+import { canRedirect, isNameable, redirectRelation } from "./lib/fixText";
 import {
   DEFAULT_RELAY_NAME_PATTERNS,
   DEFAULT_REPO_NAME_PATTERNS,
@@ -221,7 +222,7 @@ Rel(orders_repo, orders_db, "SQL")`,
   check(model, options) {
     const violations: Violation[] = [];
     const primaryAnchor = (
-      db: Element | undefined,
+      db: Element | Boundary | undefined,
       edges: readonly { edgeLocation: SourceLocation | undefined }[],
     ): { sourceLocation?: SourceLocation } => {
       if (db?.sourceLocation) return { sourceLocation: db.sourceLocation };
@@ -246,8 +247,9 @@ Rel(orders_repo, orders_db, "SQL")`,
       if (isRelay(element, options)) continue;
       if (container && isRelay(container, options)) continue;
       for (const rel of element.relations) {
-        if (isOwnDatabase(targetOf(model, rel))) {
-          const existing = dbAccessMap.get(rel.to);
+        const db = ownDatabaseBehind(model, rel.to);
+        if (db && db.name !== container?.name) {
+          const existing = dbAccessMap.get(db.name);
           const edge = {
             name: element.name,
             // Components of one container are one owner.
@@ -255,7 +257,7 @@ Rel(orders_repo, orders_db, "SQL")`,
             edgeLocation: rel.sourceLocation,
           };
           if (existing) existing.push(edge);
-          else dbAccessMap.set(rel.to, [edge]);
+          else dbAccessMap.set(db.name, [edge]);
         }
       }
     }
@@ -267,6 +269,7 @@ Rel(orders_repo, orders_db, "SQL")`,
       if (new Set(accessorEdges.map((a) => a.owner)).size <= 1) continue;
 
       const dbElement = getElement(model, dbName);
+      const db = dbElement ?? model.boundaries[dbName];
       const related: RelatedLocation[] = [];
       for (const a of accessorEdges) {
         if (a.edgeLocation) {
@@ -279,13 +282,13 @@ Rel(orders_repo, orders_db, "SQL")`,
 
       violations.push({
         target: dbName,
-        targetKind: "element" as const,
+        targetKind: dbElement ? "element" : "boundary",
         message: `shared between ${accessorNames.join(", ")} — each database should have a single owner`,
         // Primary anchor: the DB declaration itself — that's where the
         // "too many owners" property lives. Falls back to first
         // accessor edge if the loader didn't populate the element's
         // location (regex-based loaders may leave it undefined).
-        ...primaryAnchor(dbElement, accessorEdges),
+        ...primaryAnchor(db, accessorEdges),
         ...(related.length > 0 ? { relatedLocations: related } : {}),
       });
     }
@@ -308,7 +311,12 @@ Rel(orders_repo, orders_db, "SQL")`,
 
     for (const violation of violations) {
       const db = getElement(model, violation.target);
-      if (!isOwnDatabase(db)) continue;
+      if (!isOwnDatabase(db)) {
+        consola.warn(
+          `fix dbPerService: ${violation.target} is described with what is inside it — give it a single owner manually`,
+        );
+        continue;
+      }
 
       const accessors = accessorsByDb.get(db.name) ?? [];
       const container = containerAccessors.find((c) =>
@@ -372,14 +380,16 @@ Rel(orders_repo, orders_db, "SQL")`,
 
           // Every edge to the DB moves, not just the first — otherwise the
           // accessor still reaches the DB and the violation stays.
-          return rels.flatMap(({ rel, range }) =>
-            redirectRelation(
-              { ...rel, sourceLocation: range },
-              accessor,
-              redirectTarget,
-              rewired,
-              ctx,
-            ),
+          const located = rels.map(({ rel, range }) => ({
+            ...rel,
+            sourceLocation: range,
+          }));
+          const isWritable = located.every((rel) =>
+            canRedirect("dbPerService", rel, accessor, redirectTarget, ctx),
+          );
+          if (!isWritable) return [];
+          return located.flatMap((rel) =>
+            redirectRelation(rel, accessor, redirectTarget, rewired, ctx),
           );
         });
 

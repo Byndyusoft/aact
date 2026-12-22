@@ -525,7 +525,7 @@ class StructurizrParser extends CstParser {
   //
   // Three forms accepted:
   //   1. Explicit:        [id =] source -> destination [desc] [tech] [tags]
-  //   2. Implicit-source:           -> destination [desc] [tech] [tags]
+  //   2. Implicit-source: [id =]    -> destination [desc] [tech] [tags]
   //   3. No-relationship: source -/> destination (deployment-only marker)
   //
   // Form #2 only makes sense inside an element body where the enclosing
@@ -576,6 +576,10 @@ class StructurizrParser extends CstParser {
       },
       {
         ALT: () => {
+          this.OPTION(() => {
+            this.SUBRULE4(this.identifierName, { LABEL: "assignedIdentifier" });
+            this.CONSUME1(Equals);
+          });
           this.OR3([
             { ALT: () => this.CONSUME1(Relationship, { LABEL: "arrow" }) },
             { ALT: () => this.CONSUME1(NoRelationship, { LABEL: "arrow" }) },

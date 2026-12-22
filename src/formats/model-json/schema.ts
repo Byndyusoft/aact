@@ -87,6 +87,8 @@ const BoundarySchema = v.object({
   name: v.optional(v.string()),
   label: v.optional(v.string()),
   kind: v.picklist(BOUNDARY_KINDS),
+  role: v.optional(v.picklist(["database", "queue"])),
+  technology: v.optional(v.string()),
   description: v.optional(v.string()),
   tags: StringList,
   elementNames: StringList,

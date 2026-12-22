@@ -34,6 +34,7 @@ import {
 } from "./preParse";
 import type { Replacement, RewrittenSource } from "./rewriteMap";
 import { remapLexError, remapRange, remapTokens, rewrite } from "./rewriteMap";
+import { escapeForQuotes, unwrapTextBlock } from "./strings";
 import {
   Identifier,
   LBrace,
@@ -384,6 +385,21 @@ const CONST_OR_VAR_BARE = /!(?:const|var)[ \t]+"?([\w.-]+)"?[ \t]+([^\s"{}]+)/g;
 /** A `//` or `#` comment line — the reference never continues one. */
 const COMMENT_LINE = /^[ \t]*(?:\/\/|#)/;
 
+interface Declaration {
+  readonly at: number;
+  readonly name: string;
+  readonly value: string;
+  /** `value` as it is written inside `"…"`. */
+  readonly quoted: string;
+}
+
+/** Whether `offset` is inside a `"…"`, which ends with its line. */
+const isInQuotes = (text: string, offset: number): boolean => {
+  const line = text.slice(text.lastIndexOf("\n", offset - 1) + 1, offset);
+  const quotes = line.replaceAll(/\\.|"""/g, "").match(/"/g);
+  return (quotes?.length ?? 0) % 2 === 1;
+};
+
 /** `\`-newline continuations outside comment lines. */
 const continuations = (text: string): RegExpExecArray[] =>
   [...text.matchAll(CONTINUATION)].filter((m) => {
@@ -418,38 +434,49 @@ const preLexRewrite = (text: string): RewrittenSource => {
       text: " ",
     })),
   ).text;
-  const table = new Map<string, { at: number; value: string }[]>();
+  const table = new Map<string, Declaration[]>();
   const declarations = [
-    ...[...joined.matchAll(CONST_OR_VAR)].map((m) => ({
-      at: m.index,
-      name: m[1],
-      value: m[2] ?? m[3],
-    })),
-    ...[...joined.matchAll(CONST_OR_VAR_BARE)].map((m) => ({
+    ...[...joined.matchAll(CONST_OR_VAR)].map((m): Declaration => {
+      const block = m.at(2);
+      const value =
+        block === undefined ? m[3] : unwrapTextBlock(`"""${block}"""`);
+      return {
+        at: m.index,
+        name: m[1],
+        value,
+        quoted: block === undefined ? value : escapeForQuotes(value),
+      };
+    }),
+    ...[...joined.matchAll(CONST_OR_VAR_BARE)].map((m): Declaration => ({
       at: m.index,
       name: m[1],
       value: m[2],
+      quoted: m[2],
     })),
   ].sort((x, y) => x.at - y.at);
-  for (const { name, at, value } of declarations) {
-    const values = table.get(name);
-    if (values) values.push({ at, value });
-    else table.set(name, [{ at, value }]);
+  for (const declaration of declarations) {
+    const values = table.get(declaration.name);
+    if (values) values.push(declaration);
+    else table.set(declaration.name, [declaration]);
   }
-  const valueAt = (name: string, at: number): string | undefined => {
+  const valueAt = (name: string, at: number): Declaration | undefined => {
     const values = table.get(name);
-    return (values?.findLast((v) => v.at < at) ?? values?.[0])?.value;
+    return values?.findLast((v) => v.at < at) ?? values?.[0];
   };
+  // What a value refers to is what it meant where the value was given.
   const resolve = (
-    value: string,
-    at: number,
-    seen: ReadonlySet<string>,
+    declaration: Declaration,
+    isQuoted: boolean,
+    seen: ReadonlySet<Declaration>,
   ): string =>
-    value.replaceAll(SUBSTITUTION, (raw, name: string) => {
-      const next = seen.has(name) ? undefined : valueAt(name, at);
-      if (next === undefined) return raw;
-      return resolve(next, at, new Set([...seen, name]));
-    });
+    (isQuoted ? declaration.quoted : declaration.value).replaceAll(
+      SUBSTITUTION,
+      (raw, name: string) => {
+        const next = valueAt(name, declaration.at);
+        if (next === undefined || seen.has(next)) return raw;
+        return resolve(next, isQuoted, new Set([...seen, next]));
+      },
+    );
   // Joining shortened the text by this much before each offset.
   let shift = 0;
   let joins = 0;
@@ -471,12 +498,16 @@ const preLexRewrite = (text: string): RewrittenSource => {
   }
   for (const m of text.matchAll(SUBSTITUTION)) {
     const at = joinedOffset(m.index);
-    const value = valueAt(m[1], at);
-    if (value === undefined) continue;
+    const declaration = valueAt(m[1], at);
+    if (declaration === undefined) continue;
     replacements.push({
       start: m.index,
       end: m.index + m[0].length,
-      text: resolve(value, at, new Set([m[1]])),
+      text: resolve(
+        declaration,
+        isInQuotes(text, m.index),
+        new Set([declaration]),
+      ),
     });
   }
   replacements.sort((x, y) => x.start - y.start);

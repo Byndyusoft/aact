@@ -21,6 +21,16 @@ export const stringMap = (value: unknown): Record<string, string> =>
       .map(([k, v]) => [k, String(v)]),
   );
 
+/** A copy that shares nothing, unlike `structuredClone`: YAML aliases are
+ *  one object, and an edit of one place would show in the other. */
+export const cloneJson = <T>(value: T): T => {
+  if (Array.isArray(value)) return value.map((v: unknown) => cloneJson(v)) as T;
+  if (!isMap(value) || value instanceof Date) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [k, cloneJson(v)]),
+  ) as T;
+};
+
 /** The map at `keys` below `root`; missing ones are created on demand. */
 export const mapAt = (
   root: JsonMap,

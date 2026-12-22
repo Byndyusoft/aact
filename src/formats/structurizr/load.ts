@@ -106,12 +106,11 @@ const expandDslIncludePath = async (
       .sort((a, b) => a.name.localeCompare(b.name))
       .entries()) {
       if (i > 0) parts.push({ text: "\n" });
-      parts.push(
-        ...(await expandDslIncludes(
-          path.join(includePath, entry.name),
-          expansion,
-        )),
-      );
+      const file = path.join(includePath, entry.name);
+      // Not a spread: a file may have more lines than a call takes arguments.
+      for (const piece of await expandDslIncludes(file, expansion)) {
+        parts.push(piece);
+      }
     }
     return parts;
   }
@@ -178,7 +177,14 @@ const expandParent = async (
       );
     }
     if (target.toLowerCase().endsWith(".json")) {
-      expansion.extended.base = await loadJson(parent);
+      expansion.extended.base = await loadJson(parent).catch(
+        (error: unknown) => {
+          if (!(error instanceof SyntaxError)) throw error;
+          throw new Error(
+            `${file}:${clause.line}:${clause.column} extends ${parent}, which is not valid JSON: ${error.message}`,
+          );
+        },
+      );
       return [];
     }
     const pieces = await expandDslIncludes(parent, expansion);

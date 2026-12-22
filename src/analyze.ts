@@ -11,11 +11,10 @@ import {
   allRelations,
   boundaryEnd,
   getBoundary,
-  isDatabaseElement,
   nestingOf,
 } from "./model";
 import { dependencyCycles } from "./rules/lib/cycles";
-import { hasTag, isAsyncRelation } from "./rules/lib/elementRoles";
+import { hasTag, isAsyncRelation, storeBehind } from "./rules/lib/elementRoles";
 import { matchesAnyName } from "./rules/lib/namingPatterns";
 
 export interface CouplingRelation {
@@ -285,13 +284,21 @@ const analyzeDatabases = (
   model: Model,
   relations: readonly SourcedRelation[],
 ): DatabasesInfo => {
-  const dbNames = new Set(
-    allElements(model)
-      .filter((it) => isDatabaseElement(it))
-      .map((it) => it.name),
+  // A database drawn with its tables is one database, not its tables.
+  const databases = new Set(
+    [...allElements(model), ...Object.values(model.boundaries)].flatMap(
+      ({ name }) => storeBehind(model, name, "database") ?? [],
+    ),
   );
-  const consumes = relations.filter((r) => dbNames.has(r.relation.to)).length;
-  return { count: dbNames.size, consumes };
+  const consumes = relations.filter(({ from, relation }) => {
+    const db = storeBehind(model, relation.to, "database");
+    return (
+      db &&
+      (db.name === relation.to ||
+        db !== storeBehind(model, from.name, "database"))
+    );
+  }).length;
+  return { count: databases.size, consumes };
 };
 
 const countByKind = (model: Model): Partial<Record<ElementKind, number>> => {
@@ -382,13 +389,16 @@ const findCycles = (model: Model): CyclesInfo => {
       (e.relations ?? []).filter((r) => names.has(r.to)),
     ]),
   );
-  const { graph, components, nested } = dependencyCycles(model, edges);
+  const { graph, components, nested, alsoNested } = dependencyCycles(
+    model,
+    edges,
+  );
   const cycles = components.filter((c) => c.length > 1);
   let smallest: readonly string[] | null = null;
   for (const members of cycles) {
     smallest = shortestCycleIn(members, graph, smallest);
   }
-  for (const { start, steps } of nested) {
+  for (const { start, steps } of [...nested, ...alsoNested]) {
     if (smallest && smallest.length <= steps.length) continue;
     smallest = [start, ...steps.slice(0, -1).map((s) => s.to)];
   }

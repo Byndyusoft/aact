@@ -532,6 +532,13 @@ const diffBoundaryFields = (
   if (before.label !== after.label) {
     fields.push({ field: "label", before: before.label, after: after.label });
   }
+  if (!sameOptionalText(before.technology, after.technology)) {
+    fields.push({
+      field: "technology",
+      before: before.technology,
+      after: after.technology,
+    });
+  }
   if (!sameOptionalText(before.description, after.description)) {
     fields.push({
       field: "description",

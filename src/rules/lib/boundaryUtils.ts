@@ -8,7 +8,7 @@ import {
   isDatabaseElement,
   nestingOf,
 } from "../../model";
-import { isAsyncRelation, isOwnSoftware } from "./elementRoles";
+import { containerOf, isAsyncRelation, isOwnSoftware } from "./elementRoles";
 import { hasTag } from "./elementRoles";
 import { namelessWarning } from "./fixText";
 import { DEFAULT_ACL_NAME_PATTERNS, matchesAnyName } from "./namingPatterns";
@@ -110,6 +110,7 @@ export const findPublicApiCandidate = (
       (c) =>
         !isDatabaseElement(c) &&
         !isQueueElement(c) &&
+        !containerOf(model, c)?.role &&
         !isOwner(c) &&
         !looksLikeAcl(c) &&
         isEligible(c),
@@ -268,10 +269,10 @@ export const resolveRedirectTarget = (
       return target;
     }
     const why = reaches(model, target.name, accessor.name, new Map(), removed)
-      ? `"${target.name}" already reaches "${accessor.name}"`
-      : `another fix in this run already routes "${target.name}" towards "${accessor.name}"`;
+      ? `"${target.name}" already reaches "${accessor.name}") — fix manually`
+      : `another fix in this run already routes "${target.name}" towards "${accessor.name}") — re-run, or fix manually if it stays`;
     consola.warn(
-      `fix ${ruleName}: routing "${accessor.name}" through "${target.name}" would create a dependency cycle (${why}) — fix manually`,
+      `fix ${ruleName}: routing "${accessor.name}" through "${target.name}" would create a dependency cycle (${why}`,
     );
     return undefined;
   };

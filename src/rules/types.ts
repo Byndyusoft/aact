@@ -213,8 +213,9 @@ export interface RuleDefinition<O = unknown> {
   /**
    * Schema of a custom rule's options. With it, aact rejects a wrong
    * `rules.<name>` entry when the config loads (exit code 2) and hands
-   * `check` / `fix` the schema's output, defaults applied. Without it
-   * the options reach the rule unchecked. Built-in rules don't need one:
+   * `check` / `fix` the schema's output, defaults applied. `<name>: true`
+   * passes no options, so the rule needs its own defaults too. Without a
+   * schema the options reach the rule unchecked. Built-in rules don't need one:
    * the config schema covers them.
    */
   readonly optionsSchema?: RuleOptionsSchema;

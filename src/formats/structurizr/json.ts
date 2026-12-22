@@ -11,6 +11,7 @@ import { buildModel } from "../../model";
 import {
   inferComponentKind,
   inferKindFromTechnology,
+  storeFields,
 } from "../_shared/kindHeuristics";
 import { parseCsvTags } from "../_shared/tags";
 import type {
@@ -308,7 +309,10 @@ const loadContainer = (
     );
     return { name, boundary: false };
   }
-  const boundary = buildBoundary(c, id, "Container");
+  const boundary = {
+    ...buildBoundary(c, id, "Container"),
+    ...storeFields(c.technology, labelOf(c, id), parseCsvTags(c.tags)),
+  };
   const elementNames: string[] = [];
   for (const component of c.components ?? []) {
     const name = loadComponent(state, component, external);

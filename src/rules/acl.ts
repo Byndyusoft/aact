@@ -30,8 +30,11 @@ import {
   distinctDescription,
   insertLinesAfter,
   isNameable,
+  isNameTaken,
+  isRepeatedByParent,
   movedRelation,
   namelessWarning,
+  parentsSay,
   replaceRelation,
   saysMoreThan,
 } from "./lib/fixText";
@@ -323,7 +326,18 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
     const byExternal = new Map<string, Call[]>();
     for (const violation of violations) {
       const element = model.elements[violation.target];
-      if (!element || !hasLocation(element) || !needsAcl(element)) continue;
+      if (!element && model.boundaries[violation.target]) {
+        consola.warn(
+          `fix acl: "${violation.target}" calls an external system without naming the component that does — name it, or fix manually`,
+        );
+      }
+      if (!element || !needsAcl(element)) continue;
+      if (!hasLocation(element)) {
+        consola.warn(
+          `fix acl: skipping ${element.name} — a macro or a loop makes it, so there is no declaration to edit; fix manually`,
+        );
+        continue;
+      }
       for (const rel of element.relations) {
         if (!boundaryEnd(model, rel.to) || !foreignTarget(model, rel)) continue;
         consola.warn(
@@ -377,7 +391,11 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
       existing: Located<Element>,
     ): void => {
       const acl = existing.name;
-      const safe = calls.filter(({ consumer }) => !closesCycle(consumer, acl));
+      const safe = calls.filter(
+        ({ consumer, rel }) =>
+          !isRepeatedByParent("acl", rel, consumer, acl, model) &&
+          !closesCycle(consumer, acl),
+      );
       if (safe.length === 0) return;
       const anchor = safe[0].consumer;
       plans.push({ external, calls: safe, anchor, acl, existing });
@@ -407,9 +425,9 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
       const { local } = splitScopedName(externalName);
       const acl = scope + joinName(local, "acl", convention);
       const clash = model.elements[acl];
-      const isTaken =
-        acl in model.boundaries ||
-        (clash && !(isAcl(clash, options) && hasLocation(clash)));
+      const isTaken = clash
+        ? !(isAcl(clash, options) && hasLocation(clash))
+        : isNameTaken(model, acl);
       if (isTaken) {
         consola.warn(
           `fix acl: skipping ${externalName} — ${acl} already exists and is not an ACL`,
@@ -426,7 +444,11 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
       if (clash && hasLocation(clash)) {
         reuse(external, calls, clash);
       } else {
-        plans.push({ external, calls, anchor, acl });
+        const own = calls.filter(
+          ({ consumer, rel }) =>
+            !isRepeatedByParent("acl", rel, consumer, anchor.name, model),
+        );
+        if (own.length > 0) plans.push({ external, calls: own, anchor, acl });
       }
     }
 
@@ -471,6 +493,8 @@ const buildFixes = (
     return created;
   };
   const otherEdits = plans.map((): SourceEdit[] => []);
+  // One ACL may front several systems; a caller asks it once per purpose.
+  const hops = new Set<string>();
 
   plans.forEach((plan, index) => {
     const first = plan.anchor.sourceLocation;
@@ -498,16 +522,14 @@ const buildFixes = (
       const rels = plan.calls
         .filter((c) => c.consumer === consumer)
         .map((c) => c.rel);
-      // A relation the external system has back to the consumer from the
-      // same declaration (C4-PUML `BiRel`) is a two-way integration: the
-      // ACL takes both directions.
-      const twoWay = rels.some((rel) => isBidirectional(model, consumer, rel));
       // A caller nested in the container the ACL follows comes before it.
       const after = isWithin(consumer.sourceLocation, aclAt, order)
         ? aclAt
         : later(consumer.sourceLocation, aclAt, order);
       const at = block(after, index);
       const alreadyHops = consumer.relations.some((r) => r.to === plan.acl);
+      const isHopTaken = (label: string): boolean =>
+        parentsSay(consumer.name, plan.acl, label, ctx);
       if (!alreadyHops) {
         const labels = [
           ...new Set(
@@ -516,13 +538,23 @@ const buildFixes = (
               .filter((d) => d !== undefined && d !== ""),
           ),
         ];
-        at.rels.push(
-          syntax.relationDecl(consumer.name, plan.acl, {
-            ...(labels.length > 0 ? { description: labels.join("; ") } : {}),
-            ...(twoWay ? { bidirectional: true } : {}),
-          }),
-        );
+        const label = labels.join("; ");
+        const description = isHopTaken(label)
+          ? distinctDescription(label, plan.external.label, isHopTaken)
+          : label;
+        const hop = JSON.stringify([consumer.name, plan.acl, description]);
+        if (!hops.has(hop)) {
+          at.rels.push(
+            syntax.relationDecl(consumer.name, plan.acl, {
+              ...(description ? { description } : {}),
+            }),
+          );
+        }
+        hops.add(hop);
       }
+      // A two-way integration (C4-PUML `BiRel`) stays two-way between the
+      // ACL and the external system. The caller depends on the ACL, not the
+      // other way round: that would be a cycle of our own.
       for (const rel of rels) {
         // Several callers may use the external system for the same thing:
         // from the ACL that is one relation, and Structurizr rejects a
