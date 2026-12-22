@@ -1,7 +1,11 @@
 import { analyzeArchitecture } from "../../src/analyze";
+import { computeDiff } from "../../src/diff/computeDiff";
+import { generate as generateKubernetes } from "../../src/formats/kubernetes/generate";
+import { generate as generatePlantuml } from "../../src/formats/plantuml/generate";
 import { generate } from "../../src/formats/structurizr/generate";
 import { parseSource } from "../../src/formats/structurizr/parser";
 import type { Model } from "../../src/model";
+import { nestingOf } from "../../src/model";
 import { ruleRegistry } from "../../src/rules/registry";
 import { loadPumlString } from "../helpers/loadPumlString";
 import { makeModel } from "../helpers/makeModel";
@@ -261,4 +265,147 @@ a -> b "x" "y" "Async"`);
   expect(JSON.stringify(analyzeArchitecture(model).report)).toContain(
     '"async":1',
   );
+});
+
+describe("one dependency told by two relations", () => {
+  const MODEL = (db: string, api: string, rels: string) => `
+shop = softwareSystem "Shop" {
+  db = container "Orders DB" ${db}
+  web = container "Web"
+}
+crm = softwareSystem "CRM" {
+  api = container "API" ${api}
+}
+${rels}`;
+  const TABLE = '{ t = component "Table" }';
+  const HANDLER = '{ h = component "Handler" }';
+
+  it.each([
+    ["each is precise at one end", TABLE, "", "api -> db\ncrm -> t"],
+    ["within one container", TABLE, HANDLER, "h -> db\napi -> t"],
+    [
+      "the system next to one of its containers",
+      TABLE,
+      HANDLER,
+      "h -> shop\napi -> db",
+    ],
+  ])("counts once: %s", (_, db, api, rels) => {
+    const dsl = MODEL(db, api, rels);
+    expect(targets("crud", dsl)).toHaveLength(1);
+    expect(targets("dbPerService", dsl)).toEqual([]);
+  });
+
+  it("keeps relations to different parts apart", () => {
+    const parts = '{ a = component "A"\nb = component "B" }';
+    const model = load(MODEL(parts, HANDLER, "h -> a\napi -> b"));
+    expect(
+      nestingOf(model).isDetailed("api", model.boundaries.api.relations![0]),
+    ).toBe(false);
+  });
+
+  it("counts twice when the containers differ", () => {
+    const dsl = MODEL(TABLE, HANDLER, "h -> t\nweb -> t");
+    expect(targets("crud", dsl)).toHaveLength(2);
+    expect(targets("dbPerService", dsl)).toEqual(["db"]);
+  });
+});
+
+describe("the role of a boundary", () => {
+  it("goes when a later technology says otherwise", () => {
+    const { boundaries } = load(`s = softwareSystem "S" {
+  api = container "Reports" "" "PostgreSQL" { h = component "H" }
+}
+!element api {
+  technology "Go"
+}`);
+    expect(boundaries.api.role).toBeUndefined();
+  });
+
+  it("is not given to a grouping of containers", async () => {
+    const { model } = await loadPumlString(`@startuml
+Container_Boundary(data, "Database") {
+  Boundary(inner, "Inner") {
+    Container(etl, "ETL")
+  }
+}
+@enduml`);
+    expect(model.boundaries.data.role).toBeUndefined();
+  });
+
+  it("is seen through a nested boundary", async () => {
+    const { model } = await loadPumlString(`@startuml
+Container(web, "Web")
+Container_Boundary(orders_db, "Orders DB") {
+  Container_Boundary(schema, "Schema") {
+    Component(t, "Orders")
+  }
+}
+Rel(web, t, "SQL")
+@enduml`);
+    expect(
+      ruleRegistry.find((r) => r.name === "crud")!.check(model),
+    ).toHaveLength(1);
+  });
+
+  it.each(["database", "queue"] as const)(
+    "survives generate for PlantUML and Kubernetes: %s",
+    async (role) => {
+      const technology = role === "database" ? "PostgreSQL" : "Kafka";
+      const model = load(`s = softwareSystem "S" {
+  data = container "Orders" "" "${technology}" { t = component "Table" }
+}`);
+      const [puml] = generatePlantuml(model).files;
+      const { model: again } = await loadPumlString(puml.content);
+      expect(again.boundaries.data.role).toBe(role);
+      const manifests = generateKubernetes(model)
+        .files.map((f) => f.content)
+        .join("\n");
+      expect(manifests).toContain(
+        role === "database" ? "ContainerDb" : "ContainerQueue",
+      );
+      expect(manifests).toContain(technology);
+    },
+  );
+
+  it("shows in diff", () => {
+    const SIDE = { source: "x", format: "structurizr" } as const;
+    const of = (role?: "database") =>
+      makeModel({
+        boundaries: [
+          {
+            name: "db",
+            label: "Orders",
+            kind: "Container",
+            ...(role && { role }),
+          },
+        ],
+      });
+    expect(
+      JSON.stringify(computeDiff(of(), of("database"), SIDE, SIDE)),
+    ).toContain('"field":"role"');
+  });
+});
+
+describe("crud — a store known by its name", () => {
+  const repo = (store: string, to: string) =>
+    targets(
+      "crud",
+      `s = softwareSystem "S" {
+  repo = container "Repo" "" "" "repo"
+  ${store}
+}
+repo -> ${to}`,
+    );
+
+  it("is one for its components too", () => {
+    expect(
+      repo('st = container "Orders storage" { t = component "T" }', "t"),
+    ).toEqual([]);
+  });
+
+  it("is not guessed when a technology is given", () => {
+    expect(repo('web = container "Online store" "" "React"', "web")).toEqual([
+      "repo",
+    ]);
+  });
 });

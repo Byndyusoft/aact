@@ -141,19 +141,29 @@ export const distinctDescription = (
  * Whether a parent of `from` has a relation to `to`, or to a parent of
  * `to`, with this description. A new `from → to` would imply it, and the
  * format takes the written one for a second (`impliesParentRelations`).
+ * One that stands before `at`, the place of the new relation, is no trouble:
+ * the format implies nothing where a relation is already there.
  */
 export const parentsSay = (
   from: string,
   to: string,
   label: string,
-  { model, syntax }: Pick<FixContext, "model" | "syntax">,
+  at: SourceLocation,
+  {
+    model,
+    syntax,
+    readingOrder,
+  }: Pick<FixContext, "model" | "syntax" | "readingOrder">,
 ): boolean => {
   if (!syntax.impliesParentRelations) return false;
   const { ancestorsOf } = nestingOf(model);
   const targets = new Set([to, ...ancestorsOf(to)]);
   return [from, ...ancestorsOf(from)].some((name) =>
     model.boundaries[name]?.relations?.some(
-      (r) => targets.has(r.to) && (r.description ?? "") === label,
+      (r) =>
+        targets.has(r.to) &&
+        (r.description ?? "") === label &&
+        !(r.sourceLocation && isBefore(r.sourceLocation, at, readingOrder)),
     ),
   );
 };
@@ -246,9 +256,10 @@ export const redirectRelation = (
   const same = existing(rel.description ?? "");
   if (same && !saysMoreThan(rel, same))
     return [{ kind: "remove", range: rel.sourceLocation }];
+  const at = hasToMove(rel, to, ctx) ? to.sourceLocation : rel.sourceLocation;
   const isTaken = (label: string): boolean =>
     existing(label) !== undefined ||
-    parentsSay(caller.name, target, label, ctx);
+    parentsSay(caller.name, target, label, at, ctx);
   const description = isTaken(rel.description ?? "")
     ? distinctDescription(
         rel.description,

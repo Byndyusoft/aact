@@ -36,6 +36,7 @@ export type ChangeSeverity = "structural" | "semantic" | "cosmetic";
 /** Which Model sub-structure changed. Used inside `Change.fields[]`. */
 export type FieldKind =
   | "kind"
+  | "role"
   | "external"
   | "technology"
   | "description"

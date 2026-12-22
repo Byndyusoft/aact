@@ -111,7 +111,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `dbPerService` and `analyze` stopped seeing it as one once it had a
   component inside. Such a container has the new optional
   `Boundary.role` (`database` or `queue`) and `Boundary.technology`;
-  `generate` and `diff` keep them.
+  `diff` and `generate` for Structurizr, PlantUML and Kubernetes keep
+  it. PlantUML has no database with contents, so a `Container_Boundary`
+  is one when its name or `$tags="Database"` says so.
 - **`crud` lets a repo call a store known only by its name**, such as
   `ordersDb` or `Orders storage` without a technology.
 - **`acl --fix` turns a PlantUML `BiRel` with an external system into one
@@ -168,11 +170,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   quoted.
 - Kubernetes: a Service is looked up in the caller's namespace, or the one
   in its address. With two Services of the same name the last one won.
+- Kubernetes: a chain of `ExternalName` Services is followed whatever
+  their order.
 - PlantUML: `!include $file` was skipped without a word.
 - Structurizr forms the reference parser accepts were syntax errors: an
   unquoted workspace name, `!docs .`, a string left unclosed at the end
   of a line, and an archetype used without an identifier
-  (`datastore "Orders"`), `r1 = -> db` and `web -> "db"`.
+  (`datastore "Orders"`), `r1 = -> db`, `web -> "db"` and `"web" -> db`.
 - `acl --fix` could close a dependency cycle, declare a second element
   under the name of an existing boundary, or put a new ACL on a C4 level
   Structurizr rejects, which rolled the whole fix back.
@@ -188,6 +192,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   element repeats. New names no longer clash with existing ones that
   differ only in case, and `--https->`, `${DB}` and a line continued with
   `\` are rewritten in place.
+- `--fix` rewired the wrong end of a PlantUML `BiRel` that starts at the
+  database or the external system, and dropped the link, sprite and
+  index of a relation written with named arguments.
+- `acl --fix` could make two systems depend on each other by putting the
+  new ACL into one of them.
 - `--fix` lost the link, properties and tags of a relation it moved or
   merged, and could pick an ACL as the API to reach a database through.
 - `crud --fix` could call a repo whose declaration was skipped because of

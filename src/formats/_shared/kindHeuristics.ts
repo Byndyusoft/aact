@@ -140,6 +140,15 @@ export const inferBoundaryRole = (
   return kind === "ContainerQueue" ? "queue" : undefined;
 };
 
+/** The role of a `Container_Boundary`, which has no technology to tell it. */
+export const boundaryRoleByName = (
+  label: string,
+  name: string,
+  tags: readonly string[],
+): Boundary["role"] =>
+  inferBoundaryRole(undefined, label, tags) ??
+  inferBoundaryRole(undefined, name, tags);
+
 /** What a boundary keeps of the container it is: see `Boundary.role`. */
 export const storeFields = (
   technology: string | undefined,

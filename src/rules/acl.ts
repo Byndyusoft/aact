@@ -16,6 +16,7 @@ import {
 } from "../model";
 import {
   createPlannedRelations,
+  parentReaching,
   planRelation,
   reaches,
 } from "./lib/boundaryUtils";
@@ -383,6 +384,26 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
       return true;
     };
 
+    // A new ACL calls nothing of ours, but what is around it may.
+    const closesParentCycle = (
+      consumer: Element,
+      anchor: Anchor,
+      acl: string,
+    ): boolean => {
+      const parent = parentReaching(
+        model,
+        anchor.name,
+        consumer.name,
+        plannedRelations,
+        plannedRemovals,
+      );
+      if (parent === undefined) return false;
+      consola.warn(
+        `fix acl: ${acl} would be inside ${parent}, and routing ${consumer.name} through it would create a dependency cycle (${parent} already reaches ${consumer.name}) — fix manually`,
+      );
+      return true;
+    };
+
     const plans: Plan[] = [];
     const planned = new Set<string>();
     const reuse = (
@@ -423,8 +444,16 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
       const anchor = anchorOf(model, calls, ctx.readingOrder);
       const { scope } = splitScopedName(anchor.name);
       const { local } = splitScopedName(externalName);
-      const acl = scope + joinName(local, "acl", convention);
-      const clash = model.elements[acl];
+      const wanted = scope + joinName(local, "acl", convention);
+      // Structurizr takes `Ext_ACL` and `ext_acl` for one name.
+      const clash =
+        model.elements[wanted] ??
+        Object.values(model.elements).find(
+          (e) =>
+            ctx.syntax.impliesParentRelations &&
+            e.name.toLowerCase() === wanted.toLowerCase(),
+        );
+      const acl = clash?.name ?? wanted;
       const isTaken = clash
         ? !(isAcl(clash, options) && hasLocation(clash))
         : isNameTaken(model, acl);
@@ -446,7 +475,8 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
       } else {
         const own = calls.filter(
           ({ consumer, rel }) =>
-            !isRepeatedByParent("acl", rel, consumer, anchor.name, model),
+            !isRepeatedByParent("acl", rel, consumer, anchor.name, model) &&
+            !closesParentCycle(consumer, anchor, acl),
         );
         if (own.length > 0) plans.push({ external, calls: own, anchor, acl });
       }
@@ -529,7 +559,7 @@ const buildFixes = (
       const at = block(after, index);
       const alreadyHops = consumer.relations.some((r) => r.to === plan.acl);
       const isHopTaken = (label: string): boolean =>
-        parentsSay(consumer.name, plan.acl, label, ctx);
+        parentsSay(consumer.name, plan.acl, label, after, ctx);
       if (!alreadyHops) {
         const labels = [
           ...new Set(

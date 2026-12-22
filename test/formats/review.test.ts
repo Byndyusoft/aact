@@ -559,3 +559,142 @@ describe("Structurizr relationships", () => {
     },
   );
 });
+
+describe("a third review of the loaders", () => {
+  const deployment = (name: string, ns: string, env = ""): string => `---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: ${name}, namespace: ${ns} }
+spec:
+  template:
+    metadata: { labels: { app: ${name} } }
+    spec:
+      containers: [{ name: main, image: x${env} }]
+`;
+  const targets = async (yaml: string): Promise<string[]> => {
+    const { model } = await loadKubernetes(
+      path.dirname(await write({ "k/all.yaml": yaml })),
+    );
+    return model.elements.web.relations.map((r) => r.to);
+  };
+
+  it("finds a Service named like a pod by its full address", async () => {
+    expect(
+      await targets(
+        deployment(
+          "web",
+          "shop",
+          ', env: [{ name: REDIS_URL, value: "redis://redis-1.shop.svc:6379" }]',
+        ) +
+          deployment("redis-1", "shop") +
+          "---\napiVersion: v1\nkind: Service\nmetadata: { name: redis-1, namespace: shop }\nspec: { selector: { app: redis-1 } }\n",
+      ),
+    ).toEqual(["redis-1"]);
+  });
+
+  it("follows ExternalName Services in any order, and out of a circle", async () => {
+    const alias = (name: string, to: string): string =>
+      `---\napiVersion: v1\nkind: Service\nmetadata: { name: ${name}, namespace: shop }\nspec: { type: ExternalName, externalName: ${to}.shop.svc.cluster.local }\n`;
+    expect(
+      await targets(
+        deployment(
+          "web",
+          "shop",
+          ', env: [{ name: DB_HOST, value: "a" }, { name: X_HOST, value: "x" }]',
+        ) +
+          alias("a", "b") +
+          alias("b", "c") +
+          alias("x", "y") +
+          alias("y", "x") +
+          deployment("c", "shop") +
+          "---\napiVersion: v1\nkind: Service\nmetadata: { name: c, namespace: shop }\nspec: { selector: { app: c } }\n",
+      ),
+    ).toEqual(["c"]);
+  });
+
+  it("does not let a patch reach the prototype of every object", async () => {
+    const entry = await write({
+      "k/kustomization.yaml": `resources: [all.yaml]
+patches:
+  - target: { kind: Deployment }
+    patch: |-
+      - { op: add, path: /metadata/__proto__/polluted, value: "yes" }
+`,
+      "k/all.yaml": deployment("web", "shop"),
+    });
+    const { issues } = await loadKubernetes(path.dirname(entry));
+    expect(issues.map((i) => "code" in i && i.code)).toContain(
+      "kustomize-patch-not-applied",
+    );
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it("names a YAML alias that contains itself", async () => {
+    const entry = await write({
+      "k/kustomization.yaml": "resources: [all.yaml]\n",
+      "k/all.yaml":
+        "apiVersion: apps/v1\nkind: Deployment\nmetadata: &m\n  name: web\n  annotations: *m\n",
+    });
+    await expect(loadKubernetes(path.dirname(entry))).rejects.toThrow(
+      /alias refers to the block it is in/,
+    );
+  });
+
+  it("forgets the base of includes after !undef", async () => {
+    const { model } = await loadPuml(
+      await write({
+        "w.puml":
+          '@startuml\n!define lib https://example.com\n!undef lib\n!include lib/a.puml\nContainer(b, "B")\n@enduml\n',
+        "lib/a.puml": 'Container(a, "A")\n',
+      }),
+    );
+    expect(Object.keys(model.elements).toSorted()).toEqual(["a", "b"]);
+  });
+
+  const dsl = async (text: string) => loadDsl(await write({ "w.dsl": text }));
+
+  it("takes quoted ends of a relationship", async () => {
+    const { model } = await dsl(`workspace {
+  model {
+    archetypes {
+      https = -> {
+        technology "HTTPS"
+      }
+    }
+    a = softwareSystem "A"
+    b = softwareSystem "B"
+    a --https-> "b" "one"
+    "b" -> a "two"
+  }
+}`);
+    expect(model.elements.a.relations[0]).toMatchObject({
+      to: "b",
+      technology: "HTTPS",
+    });
+    expect(model.elements.b.relations[0]).toMatchObject({ to: "a" });
+  });
+
+  it("puts a value into a text block as Structurizr does", async () => {
+    const { model } = await dsl(`workspace {
+  !const X """
+    l1 "q"
+      l2
+    """
+  model {
+    b = softwareSystem "B" """
+        \${X}
+          tail \\"z\\"
+        """
+  }
+}`);
+    expect(model.elements.b.description).toBe('l1 "q"\n  l2\n  tail "z"');
+  });
+
+  it("stops a variable that doubles itself", async () => {
+    const doubled = '!var A "${A}${A}"\n'.repeat(40);
+    const { model } = await dsl(
+      `workspace {\n!var A "xx"\n${doubled}model {\n a = softwareSystem "A"\n}\n}`,
+    );
+    expect(Object.keys(model.elements)).toEqual(["a"]);
+  });
+});

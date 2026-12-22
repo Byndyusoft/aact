@@ -50,9 +50,9 @@ const serviceCandidates = (host: string): readonly ServiceAddress[] => {
       ...(isPod ? [{ name: parts[1] }] : []),
     ];
   }
+  if (parts[2] === "svc") return [{ name: parts[0], namespace: parts[1] }];
   if (parts.length === 3 && isPod)
     return [{ name: parts[1], namespace: parts[2] }];
-  if (parts[2] === "svc") return [{ name: parts[0], namespace: parts[1] }];
   if (parts[3] === "svc") return [{ name: parts[1], namespace: parts[2] }];
   return [];
 };

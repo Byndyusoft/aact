@@ -2,7 +2,7 @@ import path from "node:path";
 
 import consola from "consola";
 
-import type { FormatSyntax, SourceSpan } from "../formats/types";
+import type { FormatSyntax, RelationEnds, SourceSpan } from "../formats/types";
 import type { Model, Relation, SourceLocation } from "../model";
 import { allRelations, nestingOf } from "../model";
 import { editLocation } from "../rules/lib/applyEdits";
@@ -57,6 +57,7 @@ export const findPinnedRelations = (
   files: readonly string[],
   readSource: ReadSource,
   sources?: readonly SourceSpan[],
+  selected: readonly RelationEnds[] = [],
 ): PinnedRelations => {
   const pinned = new Map<string, string>();
   // As read, with `!include`s in place: a view may keep its steps in a
@@ -67,16 +68,29 @@ export const findPinnedRelations = (
   const texts = [whole, ...files.flatMap((file) => readSource(file) ?? [])];
   // A step back is the response to the same relation.
   const shown = new Set(
-    texts
-      .flatMap((text) => syntax.relationsInViews?.(text) ?? [])
-      .flatMap((s) => [pairKey(s.from, s.to), pairKey(s.to, s.from)]),
+    [
+      ...selected,
+      ...texts.flatMap((t) => syntax.relationsInViews?.(t) ?? []),
+    ].flatMap((s) => [pairKey(s.from, s.to), pairKey(s.to, s.from)]),
   );
   let used: readonly ReadonlySet<string>[] | undefined;
   const { ancestorsOf } = nestingOf(model);
   const isSystem = (name: string): boolean =>
     model.boundaries[name]?.kind === "System";
-  // A view may show what a relation of nested elements implies. Between two
-  // systems the implied one stays: a rewired relation connects the same two.
+  const callersOf = new Map<string, string[]>();
+  for (const { from, relation } of allRelations(model)) {
+    const callers = callersOf.get(relation.to);
+    if (callers) callers.push(from.name);
+    else callersOf.set(relation.to, [from.name]);
+  }
+  // A view may show what a relation of nested elements implies. The implied
+  // one stays when what the fix puts in between is inside `parent` as well,
+  // and that is so when every caller is.
+  const staysImplied = (parent: string, to: string): boolean =>
+    ancestorsOf(to).length === 0 &&
+    (callersOf.get(to) ?? []).every(
+      (name) => name === parent || ancestorsOf(name).includes(parent),
+    );
   const isShown = (from: string, to: string): boolean =>
     shown.has(pairKey(from, "*")) ||
     shown.has(pairKey("*", to)) ||
@@ -85,7 +99,7 @@ export const findPinnedRelations = (
         if (!shown.has(pairKey(f, t))) return false;
         if (f === from && t === to) return true;
         if (isSystem(t) && t !== to) return false;
-        return !isSystem(f) || f === from || ancestorsOf(to).length > 0;
+        return f === from || !staysImplied(f, to);
       }),
     );
   const shared = sharedStatements(model);
@@ -103,7 +117,7 @@ export const findPinnedRelations = (
     if (shown.size > 0 && isShown(from.name, relation.to)) {
       pinned.set(
         locationKey(loc),
-        `a dynamic view shows "${from.name} -> ${relation.to}", or a deployment or a selector refers to it — rewiring the relation would break that, change both by hand`,
+        `a dynamic view shows "${from.name} -> ${relation.to}", or a deployment or a selector refers to it — rewiring the relation would break or change that, change both by hand`,
       );
       continue;
     }

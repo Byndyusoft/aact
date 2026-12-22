@@ -23,7 +23,7 @@ import {
   inferKindFromTechnology,
   storeFields,
 } from "../../_shared/kindHeuristics";
-import type { LoadResult } from "../../types";
+import type { LoadResult, RelationEnds } from "../../types";
 import { hasExternalTag } from "../types";
 import type {
   ElementBodyNode,
@@ -64,6 +64,8 @@ interface IdentifierContext {
   readonly relations: Map<string, RelationKey>;
   /** Names of custom elements, which the Model keeps as containers. */
   readonly custom: Set<string>;
+  /** Relations `!relationships` picked by their ends. */
+  readonly selected: RelationEnds[];
 }
 
 /** A relation keeps its source location object through every edit. */
@@ -97,6 +99,7 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
     groups: new Map(),
     relations: new Map(),
     custom: new Set(),
+    selected: [],
   };
 
   // Parser-emitted issues. Collisions on identifier registration land
@@ -138,6 +141,9 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
   return {
     model: built.model,
     issues: [...parserIssues, ...built.issues],
+    ...(identifiers.selected.length > 0
+      ? { selectedRelations: identifiers.selected }
+      : {}),
   };
 };
 
@@ -1470,6 +1476,10 @@ const SELECTOR_KEYWORD: Readonly<Record<SelectorNode["selector"], string>> = {
   relationships: "!relationships",
 };
 
+/** An expression that picks relations by what they connect. */
+const NAMES_ENDS_RE =
+  /relationship\.(?:source|destination)==|[^\s*]\s*->|->\s*[^\s*]/iu;
+
 const handleSelector = (
   node: SelectorNode,
   state: ModelState,
@@ -1541,6 +1551,11 @@ const handleSelector = (
       relation: byId,
     });
     if (node.selector === "relationships") {
+      if (NAMES_ENDS_RE.test(expression)) {
+        for (const { from, relation } of selection.relations) {
+          identifiers.selected.push({ from, to: relation.to });
+        }
+      }
       if (selection.relations.size === 0) reject("it selects no relationships");
       mergeIntoRelations(selection.relations, node.body, state);
       return;
@@ -1651,7 +1666,10 @@ const mergeBoundaryBody = (
   return {
     ...b,
     ...(b.kind === "Container"
-      ? storeFields(delta.technology ?? b.technology, b.label, tags)
+      ? {
+          role: undefined,
+          ...storeFields(delta.technology ?? b.technology, b.label, tags),
+        }
       : {}),
     description: delta.description ?? b.description,
     tags,

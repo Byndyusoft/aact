@@ -54,6 +54,8 @@ export interface BoundarySpec {
   /** Relations written on the boundary itself. */
   readonly relations?: readonly RelationSpec[];
   readonly link?: string;
+  readonly role?: Boundary["role"];
+  readonly technology?: string;
 }
 
 // Synthetic SourceLocation factory — every node gets one so range-based
@@ -110,6 +112,8 @@ const makeBoundary = (spec: BoundarySpec): Boundary => ({
   boundaryNames: spec.boundaryNames ?? [],
   ...(spec.relations ? { relations: makeRelations(spec.relations) } : {}),
   link: spec.link,
+  ...(spec.role ? { role: spec.role } : {}),
+  ...(spec.technology ? { technology: spec.technology } : {}),
 });
 
 export interface ModelSpec {

@@ -340,13 +340,49 @@ describe("plantumlSyntax.rewriteRelation", () => {
     expect(rewrite("Rel_U", rel, rel)).toBeUndefined();
     // a missing endpoint
     expect(rewrite("Rel(a)", rel, rel)).toBeUndefined();
-    // no label slot to change or to put a technology after
+    // no label slot to change
     const noLabel = { ...rel, description: undefined, technology: undefined };
     expect(
       rewrite("Rel(a, b)", noLabel, { ...noLabel, description: "x" }),
     ).toBeUndefined();
+  });
+
+  it("puts a technology where the arguments allow", () => {
+    const bare = { ...rel, description: undefined, technology: undefined };
+    expect(rewrite("Rel(a, b)", bare, { ...bare, technology: "x" })).toBe(
+      'Rel(a, b, $techn="x")',
+    );
     expect(
-      rewrite("Rel(a, b)", noLabel, { ...noLabel, technology: "x" }),
-    ).toBeUndefined();
+      rewrite('Rel($techn="SQL", $from=a, $to=b)', rel, {
+        ...rel,
+        technology: undefined,
+      }),
+    ).toBe('Rel($techn="", $from=a, $to=b)');
+  });
+
+  it("rewrites named arguments in place", () => {
+    const before = { from: "a", to: "b", description: "x", tags: [] };
+    expect(
+      rewrite('Rel($from=a, $to = "b", $label="x", $link="l")', before, {
+        ...before,
+        to: "c",
+        description: "y",
+      }),
+    ).toBe('Rel($from=a, $to = c, $label="y", $link="l")');
+  });
+
+  it("knows which end of a BiRel it is asked about", () => {
+    const before = { from: "web", to: "db", description: "x", tags: [] };
+    const after = { ...before, to: "repo" };
+    expect(rewrite('BiRel_L(db, web, "x")', before, after)).toBe(
+      'Rel_R(web, repo, "x")',
+    );
+    expect(
+      rewrite('BiRel(db, web, "x")', before, {
+        ...before,
+        from: "acl",
+        keepBidirectional: true,
+      }),
+    ).toBe('BiRel(db, acl, "x")');
   });
 });

@@ -88,8 +88,11 @@ export const storeBehind = (
   role: NonNullable<Boundary["role"]>,
 ): Store | undefined => {
   const element = model.elements[name];
+  const around = element?.kind.startsWith("Component")
+    ? nestingOf(model).ancestorsOf(name)
+    : [];
   const boundary = element
-    ? containerOf(model, element)
+    ? around.map((n) => model.boundaries[n]).find((b) => b?.role === role)
     : boundaryEnd(model, name);
   if (boundary?.role === role) return boundary;
   if (!element) return undefined;

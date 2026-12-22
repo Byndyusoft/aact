@@ -128,7 +128,11 @@ const forbiddenRepoRelations = (
     // Components of one repo work together.
     if (own.some((e) => e.name === r.to)) return false;
     if (storeBehind(model, r.to, "database")) return false;
-    const end = getElement(model, r.to) ?? boundaryEnd(model, r.to);
+    const element = getElement(model, r.to);
+    const end =
+      (element && containerOf(model, element)) ??
+      element ??
+      boundaryEnd(model, r.to);
     if (end && isNamed(end, STORE_WORDS)) return false;
     return !(
       relay &&
@@ -149,7 +153,8 @@ const plays = (caller: Caller, hasRole: (e: Named) => boolean): boolean =>
 const STORE_WORDS = /(?:^|[^a-z])(?:db|database|storage|store|cache)$/i;
 const QUEUE_WORDS = /(?:^|[^a-z])(?:queue|topic)$/i;
 
-const isNamed = (node: Named & { label: string }, words: RegExp): boolean =>
+const isNamed = (node: Element | Boundary, words: RegExp): boolean =>
+  !node.technology &&
   [node.name, node.label, ...node.tags].some((text) =>
     // `ordersDb` ends with the word `Db`.
     words.test(text.trim().replaceAll(/([a-z\d])([A-Z])/g, "$1 $2")),

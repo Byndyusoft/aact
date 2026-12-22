@@ -145,7 +145,9 @@ const stringFromAnyToken = (token: IToken, file: string): AstStringLiteral => {
     case "TextBlock": {
       return {
         kind: "string",
-        value: unwrapTextBlock(token.image),
+        value: unwrapTextBlock(token.image)
+          .replaceAll(String.raw`\"`, '"')
+          .replaceAll(String.raw`\n`, "\n"),
         range: rangeFromToken(token, file),
       };
     }

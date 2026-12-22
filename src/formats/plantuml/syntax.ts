@@ -147,54 +147,77 @@ const splice = (text: string, edits: readonly Splice[]): string => {
   return out;
 };
 
-/**
- * The splice that sets a relation's technology: the named `$techn=`
- * argument if there is one, else positional slot `slotIndex`. `null` when
- * there is nowhere to put it.
- */
-const technologySplice = (
+/** Finds an argument given by name or by position; for a named one, the
+ *  range is that of its value. */
+const argFinder = (
   args: readonly MacroArg[],
-  positional: readonly MacroArg[],
-  slotIndex: number,
-  technology: string | undefined,
-): Splice | null => {
-  const previous = (arg: MacroArg): MacroArg => args[args.indexOf(arg) - 1];
-  const named = args.find((a) => isNamedArg(a) && /^\$techn\s*=/i.test(a.text));
-  if (named) {
-    return technology === undefined
-      ? { start: previous(named).end, end: named.end, content: "" }
-      : {
-          start: named.start,
-          end: named.end,
-          content: `$techn=${quotePlantumlText(technology)}`,
-        };
-  }
-  const slot = positional.at(slotIndex);
-  if (slot) {
-    if (technology !== undefined)
-      return {
-        start: slot.start,
-        end: slot.end,
-        content: quotePlantumlText(technology),
-      };
-    return slot === positional.at(-1)
-      ? { start: previous(slot).end, end: slot.end, content: "" }
-      : { start: slot.start, end: slot.end, content: '""' };
-  }
-  // No slot yet: technology goes right after the label.
-  const label = positional.at(slotIndex - 1);
-  if (!label || positional.length !== slotIndex) return null;
-  return {
-    start: label.end,
-    end: label.end,
-    content: `, ${quotePlantumlText(technology ?? "")}`,
+): ((name: string, index: number) => MacroArg | undefined) => {
+  const positional = args.filter((a) => !isNamedArg(a));
+  return (name, index) => {
+    const named = args.find(
+      (a) =>
+        isNamedArg(a) &&
+        a.text.slice(0, a.text.indexOf("=")).trim().toLowerCase() === name,
+    );
+    if (!named) return positional[index];
+    const raw = named.text.slice(named.text.indexOf("=") + 1);
+    const text = raw.trimStart();
+    return { start: named.end - text.length, end: named.end, text };
   };
 };
+
+/** The splice that sets a relation's technology, `slotIndex` being its
+ *  positional slot. */
+const technologySplice = (
+  args: readonly MacroArg[],
+  slotIndex: number,
+  technology: string | undefined,
+): Splice => {
+  const slot = argFinder(args)("$techn", slotIndex);
+  if (slot) {
+    const { start, end } = slot;
+    if (technology !== undefined)
+      return { start, end, content: quotePlantumlText(technology) };
+    const at = args.findIndex((a) => a.end === end);
+    const isLast = args.slice(at + 1).every((a) => isNamedArg(a));
+    // Later positional arguments keep their places.
+    return at > 0 && (isNamedArg(args[at]) || isLast)
+      ? { start: args[at - 1].end, end, content: "" }
+      : { start, end, content: '""' };
+  }
+  // No slot yet: technology goes right after the label.
+  const positional = args.filter((a) => !isNamedArg(a));
+  const isNext = positional.length === slotIndex;
+  const at = isNext ? positional[slotIndex - 1].end : args.at(-1)!.end;
+  const value = quotePlantumlText(technology ?? "");
+  return {
+    start: at,
+    end: at,
+    content: isNext ? `, ${value}` : `, $techn=${value}`,
+  };
+};
+
+const OPPOSITE: Readonly<Record<string, string>> = {
+  L: "R",
+  R: "L",
+  U: "D",
+  D: "U",
+  Left: "Right",
+  Right: "Left",
+  Up: "Down",
+  Down: "Up",
+};
+
+/** `BiRel_L(db, web)` drawn from the other end: `BiRel_R(web, db)`. */
+const turnedMacro = (macro: string): string =>
+  macro.replace(/_(\w+)$/, (all, side: string) =>
+    side in OPPOSITE ? `_${OPPOSITE[side]}` : all,
+  );
 
 /**
  * Edit only the arguments that change. The argument layout is the one the
  * loader reads: `[index,] from, to, label, techn, …` with `_Back` swapping
- * the two endpoints, `$techn=` overriding the positional slot.
+ * the two endpoints, a named argument (`$techn=`) overriding its slot.
  */
 const rewriteRelation = (
   original: string,
@@ -207,42 +230,56 @@ const rewriteRelation = (
   const macro = head[2];
   const args = macroArgs(original);
   if (!args) return undefined;
-  const positional = args.filter((a) => !isNamedArg(a));
+  const find = argFinder(args);
   const base = macro.startsWith("RelIndex") ? 1 : 0;
-  const back = macro.includes("_Back");
-  const fromArg = positional.at(base + (back ? 1 : 0));
-  const toArg = positional.at(base + (back ? 0 : 1));
-  if (!fromArg || !toArg) return undefined;
+  const first = find("$from", base);
+  const second = find("$to", base + 1);
+  if (!first || !second) return undefined;
+
+  // A `BiRel` is two relations, and `before` may be the one read backwards.
+  const isBoth = macro.startsWith("BiRel");
+  const names = (arg: MacroArg, name: string): boolean =>
+    arg.text.replaceAll('"', "") === name;
+  const isTurned =
+    isBoth &&
+    !names(first, before.from) &&
+    !names(second, before.to) &&
+    (names(first, before.to) || names(second, before.from));
+  const isOneWay = isBoth && !after.keepBidirectional;
+  const back = macro.includes("_Back") || isTurned;
 
   const edits: Splice[] = [];
-  if (macro.startsWith("BiRel") && !after.keepBidirectional) {
+  const put = (arg: MacroArg, content: string): void => {
+    edits.push({ start: arg.start, end: arg.end, content });
+  };
+  if (isOneWay) {
     const at = head[1].length;
+    const forward = forwardMacro(macro);
     edits.push({
       start: at,
       end: at + macro.length,
-      content: forwardMacro(macro),
+      content: isTurned ? turnedMacro(forward) : forward,
     });
   }
-  if (after.from !== before.from)
-    edits.push({ start: fromArg.start, end: fromArg.end, content: after.from });
-  if (after.to !== before.to)
-    edits.push({ start: toArg.start, end: toArg.end, content: after.to });
+  if (isTurned && isOneWay) {
+    // An arrow has to start at its source.
+    put(first, after.from);
+    put(second, after.to);
+  } else {
+    const [fromArg, toArg] = back ? [second, first] : [first, second];
+    if (after.from !== before.from) put(fromArg, after.from);
+    if (after.to !== before.to) put(toArg, after.to);
+  }
 
   if ((after.description ?? "") !== (before.description ?? "")) {
-    const label = positional.at(base + 2);
+    const label = find("$label", base + 2);
     if (!label) return undefined;
-    edits.push({
-      start: label.start,
-      end: label.end,
-      content: quotePlantumlText(after.description ?? ""),
-    });
+    put(label, quotePlantumlText(after.description ?? ""));
   }
 
   const technology = after.technology || undefined;
   if (technology !== (before.technology || undefined)) {
-    const edit = technologySplice(args, positional, base + 3, technology);
-    if (!edit) return undefined;
-    edits.push(edit);
+    edits.push(technologySplice(args, base + 3, technology));
   }
   return splice(original, edits);
 };

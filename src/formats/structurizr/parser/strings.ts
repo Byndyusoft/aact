@@ -1,15 +1,28 @@
+const linesOf = (image: string): string[] => {
+  const lines = image.slice(3, -3).split(/\r?\n/u);
+  if (lines.length === 1) return lines;
+  if (lines[0].trim() === "") lines.shift();
+  if (lines.at(-1)?.trim() === "") lines.pop();
+  return lines;
+};
+
+/** The indentation every line of a `"""` block has. */
+export const blockIndent = (image: string): string => {
+  let indent: string | undefined;
+  for (const line of linesOf(image)) {
+    if (line.trim() === "") continue;
+    const own = line.slice(0, line.length - line.trimStart().length);
+    if (indent === undefined || own.length < indent.length) indent = own;
+  }
+  return indent ?? "";
+};
+
 /** The text of a `"""` block: without the lines of the quotes and the
  *  indentation of the block, as in the reference. */
 export const unwrapTextBlock = (image: string): string => {
-  const lines = image.slice(3, -3).split(/\r?\n/u);
-  if (lines.length === 1) return lines[0];
-  if (lines[0].trim() === "") lines.shift();
-  if (lines.at(-1)?.trim() === "") lines.pop();
-  let indent = Infinity;
-  for (const line of lines) {
-    if (line.trim() === "") continue;
-    indent = Math.min(indent, line.length - line.trimStart().length);
-  }
+  const lines = linesOf(image);
+  if (lines.length === 1 && !image.includes("\n")) return lines[0];
+  const indent = blockIndent(image).length;
   return lines.map((l) => l.slice(indent)).join("\n");
 };
 

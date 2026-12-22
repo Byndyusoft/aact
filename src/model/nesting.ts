@@ -90,6 +90,20 @@ const build = (model: Model): Nesting => {
 
   // Every pair of ends that some relation strictly inside them connects.
   const detailed = new Set<string>();
+  // Two relations may each tell one end: `crm -> db.table` next to
+  // `job -> db`, where `job` is in `crm`. That is one dependency, and the
+  // one that names the caller stays.
+  const callerNamed = new Set<string>();
+  const targetNamed = new Set<string>();
+  const containerAround = (name: string): string => {
+    const kind = (model.elements[name] ?? model.boundaries[name])?.kind;
+    if (!kind?.startsWith("Component")) return name;
+    return (
+      ancestorsOf(name).find(
+        (n) => model.boundaries[n]?.kind === "Container",
+      ) ?? name
+    );
+  };
   const hasBoundaryEnds = Object.values(model.boundaries).some(
     (b) => (b.relations?.length ?? 0) > 0,
   );
@@ -104,6 +118,16 @@ const build = (model: Model): Nesting => {
       for (const [i, source] of sources.entries()) {
         for (const [j, target] of targets.entries()) {
           if (i + j > 0) detailed.add(pairKey(source, target));
+        }
+      }
+      if (boundaryEnd(model, relation.to)?.kind === "Container") {
+        for (const source of ancestorsOf(from.name)) {
+          callerNamed.add(pairKey(source, relation.to));
+        }
+      }
+      if (boundaryEnd(model, from.name)?.kind === "Container") {
+        for (const target of ancestorsOf(containerAround(relation.to))) {
+          targetNamed.add(pairKey(from.name, target));
         }
       }
     }
@@ -127,9 +151,16 @@ const build = (model: Model): Nesting => {
 
   return {
     ancestorsOf,
-    isDetailed: (from, relation) =>
-      (boundaryEnd(model, from) ?? boundaryEnd(model, relation.to)) !==
-        undefined && detailed.has(pairKey(from, relation.to)),
+    isDetailed: (from, { to }) => {
+      if (!boundaryEnd(model, from) && !boundaryEnd(model, to)) return false;
+      if (detailed.has(pairKey(from, to))) return true;
+      const source = containerAround(from);
+      const target = containerAround(to);
+      return (
+        (target !== to && callerNamed.has(pairKey(from, target))) ||
+        (source !== from && targetNamed.has(pairKey(source, to)))
+      );
+    },
     isExternal: (boundary) => {
       const inside = elementsIn(boundary);
       return inside.length > 0 && inside.every((e) => e.external);

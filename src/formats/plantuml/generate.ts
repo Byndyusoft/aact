@@ -1,6 +1,7 @@
 import type { Boundary, Element, Model } from "../../model";
 import { allRelations, getBoundary, getElement } from "../../model";
 import { boundaryMacroName, c4MacroName } from "../_shared/c4Mapping";
+import { boundaryRoleByName } from "../_shared/kindHeuristics";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { IDENTIFIER_PART_CHARS, IDENTIFIER_START_CHARS } from "./parser/tokens";
 import { quotePlantumlArg, quotePlantumlText } from "./strings";
@@ -163,6 +164,14 @@ const renderElement = (element: Element, aliasOf: AliasOf): string => {
   return `${macro}(${[...parts, ...named].join(", ")})`;
 };
 
+/** C4-PlantUML has no database with contents; a tag says what it is when
+ *  the name does not. */
+const roleTags = ({ role, kind, label, name, tags }: Boundary): string[] => {
+  if (!role || kind !== "Container") return [];
+  if (boundaryRoleByName(label, name, tags) === role) return [];
+  return [role === "database" ? "Database" : "Queue"];
+};
+
 const renderBoundary = (
   model: Model,
   boundary: Boundary,
@@ -193,8 +202,8 @@ const renderBoundary = (
   ];
   const named: string[] = [];
   if (generic) named.push(`$type="Component"`);
-  if (boundary.tags.length > 0)
-    named.push(`$tags=${quotePlantumlText(boundary.tags.join("+"))}`);
+  const tags = [...boundary.tags, ...roleTags(boundary)];
+  if (tags.length > 0) named.push(`$tags=${quotePlantumlText(tags.join("+"))}`);
   if (boundary.link) named.push(`$link=${quotePlantumlArg(boundary.link)}`);
   if (boundary.description)
     named.push(`$descr=${quotePlantumlText(boundary.description)}`);

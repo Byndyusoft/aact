@@ -465,7 +465,8 @@ describe("--fix writes what Structurizr reads", () => {
       },
       { crud: true, acl: true },
     );
-    expect(text).toContain('ui -> repo "Reads (db)"');
+    // The container's own relation comes first, so nothing is implied twice.
+    expect(text).toContain('ui -> repo "Reads"');
     expect(text).toContain('ui -> gate "Pays (Email)"');
   });
 
@@ -615,4 +616,198 @@ Rel(web, ext, "Pays")
     );
     expect(skipped).toEqual([expect.stringContaining("a macro or a loop")]);
   });
+});
+
+describe("--fix sees every spelling of a reference", () => {
+  const model = (after: string): string => `    shop = softwareSystem "Shop" {
+      db = container "DB" "" "PostgreSQL" "Database"
+      web = container "Web"
+    }
+    web -> email "Mails"
+    web -> db "Reads"
+${after}`;
+  const deployment = (nodes: string, removal: string): string =>
+    model(`    deploymentEnvironment "Live" {
+      deploymentNode "A" {
+${nodes}
+      }
+      ${removal} {
+      }
+    }`);
+
+  it.each([
+    [
+      "instanceOf",
+      deployment("w1 = instanceOf web\nd1 = instanceOf db", "w1 -/> d1"),
+    ],
+    [
+      "a continued line",
+      deployment(
+        "w1 = containerInstance web\nd1 = containerInstance db",
+        "w1 \\\n -/> d1",
+      ),
+    ],
+    [
+      "a constant and quotes",
+      `!const W web\n${deployment("w1 = containerInstance ${W}\nd1 = containerInstance db", '"w1" -/> "d1"')}`,
+    ],
+    [
+      "relationship==",
+      model('    !relationships "relationship==web->db" {\n tags "x"\n }'),
+    ],
+    [
+      "source and destination",
+      model(
+        '    !relationships "relationship.source==web && relationship.destination==db" {\n tags "x"\n }',
+      ),
+    ],
+    [
+      "an expression as an end",
+      model(
+        '    !relationships "web->element.technology==PostgreSQL" {\n tags "x"\n }',
+      ),
+    ],
+  ])("%s", async (_, text) => {
+    const result = await fix(
+      { "w.dsl": workspace(text) },
+      { acl: true, crud: true },
+    );
+    expect(result.text).toContain('web -> db "Reads"');
+    // Only that relation is held back.
+    expect(result.text).toContain("email_acl -> email");
+  });
+
+  it.each(['web \\\n -> db "x"', '"web" -> "db"', "${S} -> db"])(
+    "a step written as %s",
+    async (step) => {
+      const { text } = await fix(
+        {
+          "w.dsl": workspace(
+            `!const S web\n${model("")}`,
+            `views {\n  "dynamic" shop {\n    ${step}\n  }\n}`,
+          ),
+        },
+        { acl: true, crud: true },
+      );
+      expect(text).toContain('web -> db "Reads"');
+      expect(text).toContain("email_acl -> email");
+    },
+  );
+
+  it("follows an instance by its path", async () => {
+    const { text } = await fix(
+      {
+        "w.dsl": `workspace {
+  !identifiers hierarchical
+  model {
+    shop = softwareSystem "Shop" {
+      db = container "DB" "" "PostgreSQL" "Database"
+      web = container "Web"
+      api = container "API"
+    }
+    shop.web -> shop.db "Reads"
+    shop.api -> shop.db "Writes"
+    live = deploymentEnvironment "Live" {
+      a = deploymentNode "A" {
+        i = containerInstance shop.web
+      }
+      b = deploymentNode "B" {
+        i = containerInstance shop.db
+      }
+      c = deploymentNode "C" {
+        i = containerInstance shop.api
+      }
+      a.i -/> b.i {
+      }
+    }
+  }
+}
+`,
+      },
+      { crud: true },
+    );
+    expect(text).toContain('shop.web -> shop.db "Reads"');
+    expect(text).toContain('shop.api -> shop.db_repo "Writes"');
+  });
+
+  it("does not take a word in a description for a name", async () => {
+    const { text } = await fix(
+      {
+        "w.dsl": workspace(`    shop = softwareSystem "Shop" {
+      web = container "Web"
+      api = container "API"
+    }
+    pay = web -> email "Mails"
+    api -> web "Asks the pay desk"`),
+      },
+      { acl: true },
+    );
+    expect(text).toContain('pay = email_acl -> email "Mails"');
+  });
+});
+
+describe("acl --fix across systems", () => {
+  const systems = (after: string): string => `    s1 = softwareSystem "S1" {
+      a = container "A"
+    }
+    s2 = softwareSystem "S2" {
+      b = container "B"
+    }
+    a -> email "Pays"
+    b -> email "Refunds"
+${after}`;
+
+  it("keeps a relation of the system that a view shows", async () => {
+    const { text, skipped } = await fix(
+      {
+        "w.dsl": workspace(
+          systems(""),
+          'views {\n  dynamic * {\n    s2 -> email "x"\n  }\n}',
+        ),
+      },
+      { acl: true },
+    );
+    expect(text).toContain('b -> email "Refunds"');
+    expect(text).toContain('a -> email_acl "Pays"');
+    expect(skipped).toHaveLength(1);
+  });
+
+  it("does not close a cycle through the system the ACL is in", async () => {
+    const { text, skipped } = await fix(
+      { "w.dsl": workspace(systems('    s1 -> s2 "Asks"')) },
+      { acl: true },
+    );
+    expect(text).toContain('b -> email "Refunds"');
+    expect(skipped.join("\n")).toMatch(/inside s1.*dependency cycle/);
+  });
+
+  it("finds an ACL whose name differs in case", async () => {
+    const { text } = await fix(
+      {
+        "w.dsl": workspace(`    shop = softwareSystem "Shop" {
+      web = container "Web"
+      Email_ACL = container "R" "" "" "acl"
+    }
+    web -> email "Mails"`),
+      },
+      { acl: true },
+    );
+    expect(text).toContain('web -> Email_ACL "Mails"');
+  });
+});
+
+it("--fix turns a BiRel that starts at the external system", async () => {
+  const { text } = await fix(
+    {
+      "w.puml": `@startuml
+System_Ext(ext, "Ext")
+Container(web, "Web")
+BiRel(ext, web, "Hooks", "HTTPS")
+@enduml
+`,
+    },
+    { acl: true },
+  );
+  expect(text).toContain('BiRel(ext, ext_acl, "Hooks", "HTTPS")');
+  expect(text).toContain('Rel(web, ext_acl, "Hooks")');
 });

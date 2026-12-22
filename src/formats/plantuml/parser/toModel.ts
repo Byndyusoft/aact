@@ -49,7 +49,7 @@ import type {
 } from "../../../model";
 import { buildModel } from "../../../model";
 import { parseBoundaryMacro, parseC4MacroKind } from "../../_shared/c4Mapping";
-import { inferBoundaryRole } from "../../_shared/kindHeuristics";
+import { boundaryRoleByName } from "../../_shared/kindHeuristics";
 import { parseCsvTags } from "../../_shared/tags";
 import type { LoadResult } from "../../types";
 import type {
@@ -278,6 +278,7 @@ const buildBoundary = (
   macro: BoundaryMacro,
   childContainerNames: readonly string[],
   childBoundaryNames: readonly string[],
+  isGrouping: boolean,
   constants?: SimpleConstants,
 ): BoundaryBuildResult | undefined => {
   const alias = coalesceString(
@@ -347,11 +348,11 @@ const buildBoundary = (
   );
 
   const tags = parseCsvTags(tagsRaw);
-  // C4-PlantUML has no `ContainerDb` with contents: go by the name.
+  // C4-PlantUML has no `ContainerDb` with contents: go by the name. Around
+  // whole containers a `Container_Boundary` is a grouping, not one of them.
   const role =
-    kind === "Container"
-      ? (inferBoundaryRole(undefined, label, tags) ??
-        inferBoundaryRole(undefined, alias, tags))
+    kind === "Container" && !isGrouping
+      ? boundaryRoleByName(label, alias, tags)
       : undefined;
   const boundary: Boundary = {
     name: alias,
@@ -497,7 +498,13 @@ const walkStatements = (
   statements: readonly DiagramStatement[],
   acc: WalkAcc,
   parentBoundary?: BoundaryMacro,
-): { elementNames: string[]; boundaryNames: string[] } => {
+): {
+  elementNames: string[];
+  boundaryNames: string[];
+  hasWorkloads: boolean;
+} => {
+  // Anything but components, at any depth.
+  let hasWorkloads = false;
   const elementNames: string[] = [];
   const boundaryNames: string[] = [];
 
@@ -506,6 +513,7 @@ const walkStatements = (
       case "elementMacro": {
         const built = buildElement(stmt, acc.constants);
         if (built) {
+          hasWorkloads ||= !built.kind.startsWith("Component");
           // Collision detection happens in buildModel: keep the first
           // declaration here and pass re-declarations through so the
           // build layer reports duplicate-element-name.
@@ -522,10 +530,12 @@ const walkStatements = (
         // Recurse first to collect children, then build the boundary
         // with their names.
         const childResult = walkStatements(stmt.children, acc, stmt);
+        hasWorkloads ||= childResult.hasWorkloads;
         const built = buildBoundary(
           stmt,
           childResult.elementNames,
           childResult.boundaryNames,
+          childResult.hasWorkloads,
           acc.constants,
         );
         if (built) {
@@ -552,7 +562,7 @@ const walkStatements = (
     }
   }
 
-  return { elementNames, boundaryNames };
+  return { elementNames, boundaryNames, hasWorkloads };
 };
 
 // ── Public entry ────────────────────────────────────────────────────

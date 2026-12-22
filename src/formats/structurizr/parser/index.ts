@@ -34,7 +34,7 @@ import {
 } from "./preParse";
 import type { Replacement, RewrittenSource } from "./rewriteMap";
 import { remapLexError, remapRange, remapTokens, rewrite } from "./rewriteMap";
-import { escapeForQuotes, unwrapTextBlock } from "./strings";
+import { blockIndent, escapeForQuotes, unwrapTextBlock } from "./strings";
 import {
   Identifier,
   LBrace,
@@ -298,6 +298,9 @@ const parseChecked = (
   return {
     model: loadResult.model,
     issues: loadResult.issues,
+    ...(loadResult.selectedRelations
+      ? { selectedRelations: loadResult.selectedRelations }
+      : {}),
     parseErrors,
     opaqueBlocks,
     infoBlocks,
@@ -393,12 +396,36 @@ interface Declaration {
   readonly quoted: string;
 }
 
-/** Whether `offset` is inside a `"…"`, which ends with its line. */
-const isInQuotes = (text: string, offset: number): boolean => {
-  const line = text.slice(text.lastIndexOf("\n", offset - 1) + 1, offset);
-  const quotes = line.replaceAll(/\\.|"""/g, "").match(/"/g);
-  return (quotes?.length ?? 0) % 2 === 1;
+/** Comments, text blocks and `"…"`, which ends with its line. An unclosed
+ *  one runs to the end: giving up on each would read the rest every time. */
+const QUOTED_OR_COMMENT = new RegExp(
+  [
+    /^[ \t]*(?:\/\/|#)[^\n]*/,
+    /\/\*[\s\S]*?(?:\*\/|(?![\s\S]))/,
+    /"""[\s\S]*?(?:"""|(?![\s\S]))/,
+    /"(?:\\.|[^"\\\n])*/,
+  ]
+    .map(({ source }) => `(?:${source})`)
+    .join("|"),
+  "gm",
+);
+
+/** Tells, for offsets asked in rising order, the `"…"` or `"""` block
+ *  around each. One pass over the text, however many are asked. */
+const quoteFinder = (text: string): ((offset: number) => string) => {
+  const spans = text.matchAll(QUOTED_OR_COMMENT);
+  let span = spans.next();
+  return (offset) => {
+    while (!span.done && span.value.index + span.value[0].length <= offset) {
+      span = spans.next();
+    }
+    return !span.done && span.value.index < offset ? span.value[0] : "";
+  };
 };
+
+/** More text than any workspace has: `!var A "${A}${A}"` repeated doubles
+ *  it each time. A name past the limit stays as written. */
+const MAX_SUBSTITUTED = 5_000_000;
 
 /** `\`-newline continuations outside comment lines. */
 const continuations = (text: string): RegExpExecArray[] =>
@@ -424,6 +451,9 @@ const continuations = (text: string): RegExpExecArray[] =>
  * only further down counts too. Declarations are read from the
  * continuation-joined text, so one split across lines still counts.
  */
+/** The text with continued lines joined and `${NAME}` replaced. */
+export const expandedText = (text: string): string => preLexRewrite(text).text;
+
 const preLexRewrite = (text: string): RewrittenSource => {
   const continued = continuations(text);
   const joined = rewrite(
@@ -464,19 +494,32 @@ const preLexRewrite = (text: string): RewrittenSource => {
     return values?.findLast((v) => v.at < at) ?? values?.[0];
   };
   // What a value refers to is what it meant where the value was given.
+  const resolved = new Map<Declaration, Record<"value" | "quoted", string>>();
+  const resolving = new Set<Declaration>();
   const resolve = (
     declaration: Declaration,
-    isQuoted: boolean,
-    seen: ReadonlySet<Declaration>,
-  ): string =>
-    (isQuoted ? declaration.quoted : declaration.value).replaceAll(
-      SUBSTITUTION,
-      (raw, name: string) => {
+  ): Record<"value" | "quoted", string> | undefined => {
+    const known = resolved.get(declaration);
+    if (known) return known;
+    if (resolving.has(declaration)) return undefined;
+    resolving.add(declaration);
+    let size = 0;
+    const expand = (form: "value" | "quoted"): string =>
+      declaration[form].replaceAll(SUBSTITUTION, (raw, name: string) => {
         const next = valueAt(name, declaration.at);
-        if (next === undefined || seen.has(next)) return raw;
-        return resolve(next, isQuoted, new Set([...seen, next]));
-      },
-    );
+        const text = next && resolve(next)?.[form];
+        if (text === undefined || size + text.length > MAX_SUBSTITUTED)
+          return raw;
+        size += text.length;
+        return text;
+      });
+    const result = { value: expand("value"), quoted: expand("quoted") };
+    resolving.delete(declaration);
+    resolved.set(declaration, result);
+    return result;
+  };
+  // In order, so a long chain of redefinitions needs no deep recursion.
+  for (const declaration of declarations) resolve(declaration);
   // Joining shortened the text by this much before each offset.
   let shift = 0;
   let joins = 0;
@@ -496,18 +539,25 @@ const preLexRewrite = (text: string): RewrittenSource => {
       text: " ",
     });
   }
+  const quotesAround = quoteFinder(text);
+  let inserted = 0;
   for (const m of text.matchAll(SUBSTITUTION)) {
     const at = joinedOffset(m.index);
     const declaration = valueAt(m[1], at);
     if (declaration === undefined) continue;
+    const { value, quoted } = resolve(declaration)!;
+    const around = quotesAround(m.index);
+    let replacement = value;
+    if (around.startsWith('"""')) {
+      // The block loses this indentation again.
+      replacement = value.replaceAll("\n", `\n${blockIndent(around)}`);
+    } else if (around.startsWith('"')) replacement = quoted;
+    inserted += replacement.length;
+    if (inserted > MAX_SUBSTITUTED) break;
     replacements.push({
       start: m.index,
       end: m.index + m[0].length,
-      text: resolve(
-        declaration,
-        isInQuotes(text, m.index),
-        new Set([declaration]),
-      ),
+      text: replacement,
     });
   }
   replacements.sort((x, y) => x.start - y.start);

@@ -9,7 +9,7 @@ import { loadFormat } from "../../formats/registry";
 import type {
   FixCapability,
   FormatSyntax,
-  SourceSpan,
+  LoadResult,
 } from "../../formats/types";
 import { canFix } from "../../formats/types";
 import type { Model, ModelIssue, Relation, SourceLocation } from "../../model";
@@ -555,7 +555,7 @@ const generateFixes = (
   syntax: FormatSyntax,
   effective: readonly RuleDefinition[],
   sourcePath: string,
-  sources: readonly SourceSpan[] | undefined,
+  { sources, selectedRelations }: Omit<LoadResult, "model" | "issues">,
   snapshot?: ReadonlyMap<string, string>,
 ): GeneratedFixes => {
   const ruleByName = new Map(effective.map((r) => [r.name, r]));
@@ -592,6 +592,7 @@ const generateFixes = (
     [...new Set(files)],
     readSource,
     sources,
+    selectedRelations,
   );
   const editable = withoutLockedLocations(model, pinned);
   const readingOrder = sources && createReadingOrder(sources);
@@ -1220,7 +1221,8 @@ export const executeCheck = async (
   // entry file before loading too, so an edit landing in between is caught.
   const entryBefore =
     mode === "fix" ? await readEntry(config.source.path) : undefined;
-  const { model, issues, sources } = await loadModel(config);
+  const loaded = await loadModel(config);
+  const { model, issues } = loaded;
   for (const issue of issues) diagnostics.push(issueToDiagnostic(issue));
   assertNotEmpty(model, diagnostics, config.source);
   const snapshot =
@@ -1262,7 +1264,7 @@ export const executeCheck = async (
           syntax,
           effective,
           config.source.path,
-          sources,
+          loaded,
           snapshot,
         ),
       );

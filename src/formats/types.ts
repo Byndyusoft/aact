@@ -207,6 +207,14 @@ export interface LoadResult {
    *  stands where its `!include` is. Tells which declaration comes first
    *  when they are in different files, and which files there are. */
   readonly sources?: readonly SourceSpan[];
+  /** Relations a selector picks by their ends (Structurizr
+   *  `!relationships "web->db"`). A fix leaves them where they are. */
+  readonly selectedRelations?: readonly RelationEnds[];
+}
+
+export interface RelationEnds {
+  readonly from: string;
+  readonly to: string;
 }
 
 /** Characters `start` to `end` of a file. */

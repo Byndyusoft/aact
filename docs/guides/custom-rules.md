@@ -60,6 +60,10 @@ const described = Object.values(model.boundaries).filter(
 // нарушение на boundary: targetKind: "boundary"
 ```
 
+Так же с базами: `ContainerDb` с таблицами внутри становится boundary, и узнать
+её можно по `boundary.role` (`"database"` или `"queue"`). Технология лежит в
+`boundary.technology`.
+
 Связь тоже может быть написана на системе или контейнере со вложенными
 элементами. Она лежит в `boundary.relations`, а `relation.to` может назвать
 boundary, и тогда `model.elements[relation.to]` — это `undefined`. Поэтому связи

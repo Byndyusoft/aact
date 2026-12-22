@@ -209,6 +209,12 @@ const foldContainerBoundaries = (
   return { folded, ownerOf };
 };
 
+const ROLE_KINDS = {
+  database: "ContainerDb",
+  queue: "ContainerQueue",
+  service: "Container",
+} as const;
+
 const plan = (model: Model): Plan => {
   const parents = parentIndex(model);
   const { folded, ownerOf } = foldContainerBoundaries(model);
@@ -237,8 +243,9 @@ const plan = (model: Model): Plan => {
     return {
       name,
       label: b.label,
-      kind: "Container",
+      kind: ROLE_KINDS[b.role ?? "service"],
       external: false,
+      ...(b.technology ? { technology: b.technology } : {}),
       description: b.description ?? "",
       tags: b.tags,
       relations: retarget(name, liftedRelations.get(name) ?? []),

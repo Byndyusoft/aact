@@ -92,7 +92,7 @@ const asC4Arg = (value: string, wasBare: boolean): string => {
 };
 
 /** Whether a value is a declaration (`Rel(a, b)`) rather than part of one. */
-const holdsCall = (value: string): boolean => /[\p{L}_]\w*\(/u.test(value);
+const holdsCall = (value: string): boolean => /(?<=[\p{L}_]\w*)\(/u.test(value);
 
 export class Preprocessor implements ExpressionHost {
   private readonly globals = new Map<string, Value>();

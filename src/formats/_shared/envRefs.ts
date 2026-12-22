@@ -18,12 +18,16 @@ const REVERSE_VAR_RE =
 const IMAGE_VAR_RE = /(?:^|_)(?:IMAGE|TAG|VERSION)(?:_|$)/iu;
 
 /** What is left of `ORDERS_URL` after the name of the service. */
-const ADDRESS_RE =
-  /^_(?:HOSTS?|HOSTNAME|URLS?|URI|ENDPOINT|SERVICE|SVC|SERVERS?|ADDR|ADDRESS|BROKERS?|NODES|DSN)$/iu;
+const ADDRESS_WORDS =
+  "HOST HOSTS HOSTNAME URL URLS URI ENDPOINT SERVICE SVC SERVER SERVERS ADDR ADDRESS BROKER BROKERS NODES DSN GRPC";
+const ADDRESS_RE = new RegExp(
+  `^_(?:${ADDRESS_WORDS.replaceAll(" ", "|")})$`,
+  "iu",
+);
 
 /** A bare word counts as a host only when the name says so. */
 const HOST_VAR_RE =
-  /(?:^|_)(?:HOST|HOSTS|HOSTNAME|URL|URI|ENDPOINT|SERVICE|SVC|SERVER|SERVERS|ADDR|ADDRESS|BROKER|BROKERS|NODES)$/iu;
+  /(?:^|_)(?:HOST|HOSTS|HOSTNAME|URL|URI|ENDPOINT|SERVICE|SVC|SERVER|SERVERS|ADDR(?:ESS)?|BROKER|BROKERS|NODES)$/iu;
 
 const HOST = String.raw`[\w-]+(?:\.[\w-]+)*`;
 /** `scheme://user:pass@host:port/path`, `jdbc:` prefix allowed. */

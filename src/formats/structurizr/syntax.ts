@@ -4,7 +4,13 @@ import {
   offsetsOutsideQuotes,
   textEdit,
 } from "../_shared/textEdit";
-import type { FormatSyntax, RelationState, TextEdit } from "../types";
+import type {
+  FormatSyntax,
+  RelationEnds,
+  RelationState,
+  TextEdit,
+} from "../types";
+import { expandedText } from "./parser";
 
 const quote = (value: string): string => {
   const escaped = value
@@ -262,10 +268,10 @@ const withoutComments = (source: string): string =>
 /** Steps of `dynamic` views. Views are not part of the Model, so they are
  *  read from the text. */
 const relationsInViews: FormatSyntax["relationsInViews"] = (source) => {
-  const text = withoutComments(source);
+  const text = withoutComments(expandedText(source));
   const outside = new Set(offsetsOutsideQuotes(text, true));
-  const found: { from: string; to: string }[] = [];
-  for (const header of text.matchAll(/^[ \t]*dynamic[ \t]+(?!=|->)/gim)) {
+  const found: RelationEnds[] = [];
+  for (const header of text.matchAll(/^[ \t]*"?dynamic"?[ \t]+(?!=|->)/gim)) {
     let depth = 0;
     let end = header.index;
     let open = end;
@@ -276,7 +282,7 @@ const relationsInViews: FormatSyntax["relationsInViews"] = (source) => {
     }
     const body = text.slice(open, end);
     for (const step of body.matchAll(
-      /(?:^|[\s{])([\w.-]+)[ \t]+->[ \t]+([\w.-]+)/g,
+      /(?:^|[\s{])"?([\w.-]+)"?[ \t]+->[ \t]+"?([\w.-]+)/g,
     )) {
       if (outside.has(open + step.index + step[0].indexOf("->"))) {
         found.push({ from: step[1], to: step[2] });
@@ -286,26 +292,53 @@ const relationsInViews: FormatSyntax["relationsInViews"] = (source) => {
   return [...found, ...relationsRemoved(text), ...relationsSelected(text)];
 };
 
-/** `web -/> db` in a deployment: takes away a relation that has to exist.
- *  The ends are instances, `web = containerInstance shop.api`. */
-const relationsRemoved = (text: string): { from: string; to: string }[] => {
+/** `id = keyword of`, a string, a brace or a line end. */
+const DEPLOYMENT_TOKEN = new RegExp(
+  [
+    /(?<![\w.-])([\w.-]+)[ \t]*=[ \t]*([\w-]+)(?:[ \t]+"?([\w.-]+))?/,
+    /"(?:\\.|[^"\\\n])*"/,
+    /[{}\n]/,
+  ]
+    .map(({ source }) => source)
+    .join("|"),
+  "g",
+);
+
+/** Elements by the path of their instance in a deployment,
+ *  `live.node.web = containerInstance shop.api`. */
+const instancesIn = (text: string): { path: string; of: string }[] => {
+  const found: { path: string; of: string }[] = [];
+  const blocks: string[] = [];
+  let named = "";
+  for (const [token, id, keyword, of] of text.matchAll(DEPLOYMENT_TOKEN)) {
+    if (token === "{") blocks.push(named);
+    if (token === "}") blocks.pop();
+    if (token === "\n" || token === "{") named = "";
+    if (!id) continue;
+    named = id.toLowerCase();
+    if (
+      of &&
+      /^(?:(?:container|softwareSystem)Instance|instanceOf)$/i.test(keyword)
+    ) {
+      found.push({ path: [...blocks.filter(Boolean), named].join("."), of });
+    }
+  }
+  return found;
+};
+
+/** `web -/> db` in a deployment: takes away a relation that has to exist. */
+const relationsRemoved = (text: string): RelationEnds[] => {
   const removed = [
-    ...text.matchAll(/(?<![\w.-])([\w.-]+)[ \t]+-\/>[ \t]+([\w.-]+)/g),
+    ...text.matchAll(/(?<![\w.-])([\w.-]+)"?[ \t]+-\/>[ \t]+"?([\w.-]+)/g),
   ];
   if (removed.length === 0) return [];
-  const instances = new Map<string, string[]>();
-  for (const [, id, of] of text.matchAll(
-    /(?<![\w.-])([\w.-]+)[ \t]*=[ \t]*(?:container|softwareSystem)Instance[ \t]+"?([\w.-]+)/gi,
-  )) {
-    const key = id.toLowerCase();
-    instances.set(key, [...(instances.get(key) ?? []), of]);
-  }
+  const instances = instancesIn(text);
   const elementsOf = (end: string): readonly string[] => {
     const name = end.toLowerCase();
-    return (
-      instances.get(name) ??
-      instances.get(name.slice(name.lastIndexOf(".") + 1)) ?? [end]
+    const found = instances.filter(
+      ({ path }) => path === name || path.endsWith(`.${name}`),
     );
+    return found.length > 0 ? found.map(({ of }) => of) : [end];
   };
   return removed.flatMap(([, from, to]) =>
     elementsOf(from).flatMap((f) =>
@@ -314,20 +347,41 @@ const relationsRemoved = (text: string): { from: string; to: string }[] => {
   );
 };
 
-/** `!relationships "web -> db" { … }` selects what has to exist as well. */
-const relationsSelected = (text: string): { from: string; to: string }[] =>
-  [...text.matchAll(/!relationships?\b([^\n{]*)/gi)].flatMap(([, selector]) => {
-    const [from, to] = selector.replaceAll('"', " ").split("->");
-    return to ? [{ from: from.trim(), to: to.trim() }] : [];
-  });
+/** `!relationships "web -> db" { … }` selects what has to exist as well.
+ *  The loader reports the relations it picks; this is for one that only
+ *  nested elements imply. */
+const relationsSelected = (text: string): RelationEnds[] =>
+  [...text.matchAll(/!relationships?\b([^\n{]*)/gi)].flatMap(([, selector]) =>
+    selector.split(/\|\||&&/).flatMap((part) => {
+      const ends =
+        /^[\s"]*(?:relationship==)?([\w.*-]+?)\s*->\s*([\w.*-]+)[\s"]*$/i.exec(
+          part,
+        );
+      return ends ? [{ from: ends[1], to: ends[2] }] : [];
+    }),
+  );
 
 const relationIdentifier = (original: string): string | undefined =>
   /^\s*([\w.-]+)\s*=(?!=)/.exec(original)?.[1];
 
-/** Strings count: a view excludes by expression, `exclude "r1"`. */
+/** Only these read a string for names: `exclude "r1"`. */
+const TAKES_EXPRESSION_RE = /^\s*"?(?:include|exclude|!\w+)\b/i;
+
+/** A string that is one word may be a quoted name. */
+const withoutProse = (line: string): string =>
+  TAKES_EXPRESSION_RE.test(line)
+    ? line
+    : line.replaceAll(/"(?:\\.|[^"\\])*"/g, (text) =>
+        /^"[\w.-]+"$/.test(text) ? text : '""',
+      );
+
 const identifiersUsed = (source: string): ReadonlySet<string> => {
   const used = new Set<string>();
-  for (const [word] of withoutComments(source).matchAll(
+  const text = withoutComments(expandedText(source))
+    .split("\n")
+    .map(withoutProse)
+    .join("\n");
+  for (const [word] of text.matchAll(
     /(?<![\w.-])[\w.-]+(?![\w.-]|[ \t]*=(?!=))/g,
   )) {
     const name = word.toLowerCase();

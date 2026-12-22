@@ -194,14 +194,26 @@ export const buildServiceMap = (
   }
 
   // `ExternalName: db.data.svc.cluster.local` stands for another Service.
+  const aliases = new Map<string, string>();
   for (const { spec, metadata } of services) {
     const target = spec?.type === "ExternalName" ? spec.externalName : "";
     const parts = typeof target === "string" ? target.split(".") : [];
-    const behind =
-      parts[2] === "svc" ? byName.get(serviceKey(parts[0], parts[1])) : [];
-    if (behind?.length) {
-      byName.set(serviceKey(metadata.name, metadata.namespace), behind);
+    if (parts[2] !== "svc") continue;
+    aliases.set(
+      serviceKey(metadata.name, metadata.namespace),
+      serviceKey(parts[0], parts[1]),
+    );
+  }
+  for (const alias of aliases.keys()) {
+    // It may stand for another alias; `seen` stops a circle of them.
+    const seen = new Set<string>();
+    let at: string | undefined = alias;
+    while (at !== undefined && !byName.has(at) && !seen.has(at)) {
+      seen.add(at);
+      at = aliases.get(at);
     }
+    const behind = at === undefined ? undefined : byName.get(at);
+    if (behind) byName.set(alias, behind);
   }
 
   const declared = new Set(

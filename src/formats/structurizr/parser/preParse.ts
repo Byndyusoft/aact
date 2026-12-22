@@ -1129,14 +1129,22 @@ const isNameSlot = (tokens: readonly IToken[], i: number): boolean => {
   );
 };
 
+const isArrow = (token: IToken | undefined): boolean =>
+  token?.tokenType === Relationship ||
+  token?.tokenType === ArchetypeRelationship;
+
+/** `web -> "db"` is `web -> db`, and so is `"web" -> db` on its own line. */
+const isQuotedEnd = (tokens: readonly IToken[], i: number): boolean => {
+  const { tokenType, image, startLine } = tokens[i];
+  if (tokenType !== StringLiteral || !/^"[\w.-]+"$/u.test(image)) return false;
+  const before = tokens.at(i - 1);
+  if (i > 0 && isArrow(before)) return true;
+  return isArrow(tokens[i + 1]) && (i === 0 || before?.startLine !== startLine);
+};
+
 export const normalizeKeywordCase = (tokens: readonly IToken[]): IToken[] => {
   return tokens.map((t, i) => {
-    // `web -> "db"` is `web -> db`.
-    if (
-      t.tokenType === StringLiteral &&
-      tokens[i - 1]?.tokenType === Relationship &&
-      /^"[\w.-]+"$/u.test(t.image)
-    )
+    if (isQuotedEnd(tokens, i))
       return { ...retag(t, Identifier), image: t.image.slice(1, -1) };
     if (isNameSlot(tokens, i))
       return t.tokenType === Identifier ? t : retag(t, Identifier);

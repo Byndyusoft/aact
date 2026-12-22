@@ -227,6 +227,32 @@ export const reaches = (
   return false;
 };
 
+/** The parent of `inner`, not of `to` as well, that has a relation of its
+ *  own leading to `to`. An element placed next to `inner` is in it too. */
+export const parentReaching = (
+  model: Model,
+  inner: string,
+  to: string,
+  planned: PlannedRelations,
+  removed: PlannedRelations,
+): string | undefined => {
+  const nesting = nestingOf(model);
+  const around = new Set(nesting.ancestorsOf(to));
+  return nesting
+    .ancestorsOf(inner)
+    .find(
+      (parent) =>
+        !around.has(parent) &&
+        model.boundaries[parent]?.relations?.some(
+          (rel) =>
+            !nesting.isDetailed(parent, rel) &&
+            !isAsyncRelation(rel) &&
+            isOwnNode(model, rel.to) &&
+            reaches(model, rel.to, to, planned, removed),
+        ),
+    );
+};
+
 /**
  * Picks where to send `accessor` instead of `db`, or `undefined` when no
  * safe target exists (the caller then leaves the violation for a human).

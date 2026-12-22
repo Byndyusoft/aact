@@ -23,13 +23,23 @@ export const stringMap = (value: unknown): Record<string, string> =>
 
 /** A copy that shares nothing, unlike `structuredClone`: YAML aliases are
  *  one object, and an edit of one place would show in the other. */
-export const cloneJson = <T>(value: T): T => {
-  if (Array.isArray(value)) return value.map((v: unknown) => cloneJson(v)) as T;
-  if (!isMap(value) || value instanceof Date) return value;
+export const cloneJson = <T>(value: T, around: readonly unknown[] = []): T => {
+  if (value === null || typeof value !== "object" || value instanceof Date)
+    return value;
+  if (around.includes(value))
+    throw new Error("a YAML alias refers to the block it is in");
+  const inside = [...around, value];
+  if (Array.isArray(value))
+    return value.map((v: unknown) => cloneJson(v, inside)) as T;
   return Object.fromEntries(
-    Object.entries(value).map(([k, v]) => [k, cloneJson(v)]),
+    Object.entries(value).map(([k, v]) => [k, cloneJson(v, inside)]),
   ) as T;
 };
+
+/** What `map` itself holds under `key`: a path from a file may say
+ *  `__proto__`, and that object belongs to the whole process. */
+export const ownValue = (map: JsonMap, key: string): unknown =>
+  Object.hasOwn(map, key) ? map[key] : undefined;
 
 /** The map at `keys` below `root`; missing ones are created on demand. */
 export const mapAt = (
@@ -39,11 +49,15 @@ export const mapAt = (
 ): JsonMap | undefined => {
   let node = root;
   for (const key of keys) {
-    if (!isMap(node[key])) {
-      if (!create || node[key] != null) return undefined;
-      node[key] = {};
+    const next = ownValue(node, key);
+    if (isMap(next)) {
+      node = next;
+      continue;
     }
-    node = node[key] as JsonMap;
+    if (!create || next != null) return undefined;
+    const created: JsonMap = {};
+    node[key] = created;
+    node = created;
   }
   return node;
 };

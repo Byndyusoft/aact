@@ -60,14 +60,21 @@ const SUBSTITUTION = /\$\{([a-zA-Z0-9_.-]+)\}/gu;
  */
 type IncludeConstants = Map<string, string>;
 
+/** Longer than any path: `!var A "${A}${A}"` repeated doubles it. */
+const MAX_CONSTANT = 100_000;
+
 const substituteConstants = (
   text: string,
   constants: IncludeConstants,
-): string =>
-  text.replaceAll(
-    SUBSTITUTION,
-    (raw, name: string) => constants.get(name) ?? raw,
-  );
+): string => {
+  let size = 0;
+  return text.replaceAll(SUBSTITUTION, (raw, name: string) => {
+    const value = constants.get(name);
+    if (value === undefined || size + value.length > MAX_CONSTANT) return raw;
+    size += value.length;
+    return value;
+  });
+};
 
 const recordConstant = (line: string, constants: IncludeConstants): void => {
   const m = CONST_DECLARATION.exec(line);
@@ -370,5 +377,11 @@ const loadFromDsl = async (filepath: string): Promise<LoadResult> => {
     },
     expanded,
   );
-  return { ...loaded, sources: sourceSpans(expanded) };
+  return {
+    ...loaded,
+    sources: sourceSpans(expanded),
+    ...(result.selectedRelations
+      ? { selectedRelations: result.selectedRelations }
+      : {}),
+  };
 };

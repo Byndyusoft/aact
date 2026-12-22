@@ -86,6 +86,7 @@ export const DEFAULT_RENAME_THRESHOLD = 0.65;
 
 const FIELD_SEVERITY: Record<FieldKind, ChangeSeverity> = {
   kind: "structural",
+  role: "semantic",
   external: "semantic",
   technology: "semantic",
   description: "cosmetic",
@@ -528,6 +529,9 @@ const diffBoundaryFields = (
   const fields: FieldChange[] = [];
   if (before.kind !== after.kind) {
     fields.push({ field: "kind", before: before.kind, after: after.kind });
+  }
+  if (before.role !== after.role) {
+    fields.push({ field: "role", before: before.role, after: after.role });
   }
   if (before.label !== after.label) {
     fields.push({ field: "label", before: before.label, after: after.label });

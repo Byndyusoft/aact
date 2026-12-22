@@ -126,10 +126,9 @@ const REMOTE_LIBRARY_RE =
 const DEFINE_VALUE_RE = /^\s*!define\s+(\w+)\s+["']?([^\s"']+)["']?\s*$/u;
 const VARIABLE_VALUE_RE =
   /^\s*!(?:(?:global|local)\s+)?(\$\w+)\s*\??=\s*["']?([^\s"']+)["']?\s*$/u;
-/** Any other way to give a name a value, or to take it away. */
+/** Any other way to give a name a value. */
 const ASSIGNMENTS_RE = [
   /^\s*!define\s+(\w+)/u,
-  /^\s*!undef(?:ine)?\s+(\$?\w+)/u,
   /^\s*!(?:(?:global|local)\s+)?(\$\w+)\s*[?+]?=/u,
 ];
 const DEFINED_INCLUDE_RE = /^(\s*!include\w*\s+["']?)(\$?\w+)(?=\/|["']?\s*$)/u;
@@ -146,6 +145,12 @@ const recordBase = (
   isConditional: boolean,
   bases: PathBases,
 ): void => {
+  const forgotten = /^\s*!undef(?:ine)?\s+(\$?\w+)/u.exec(line)?.[1];
+  if (forgotten !== undefined && bases.has(forgotten)) {
+    if (isConditional) bases.set(forgotten, UNKNOWN);
+    else bases.delete(forgotten);
+    return;
+  }
   const name = ASSIGNMENTS_RE.map((re) => re.exec(line)?.[1]).find(Boolean);
   if (name === undefined) return;
   const known = bases.get(name);

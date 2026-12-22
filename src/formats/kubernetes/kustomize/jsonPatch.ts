@@ -1,5 +1,5 @@
 import type { JsonMap } from "./json";
-import { asList, asMap, cloneJson, isMap } from "./json";
+import { asList, asMap, cloneJson, isMap, ownValue } from "./json";
 
 export class PatchError extends Error {}
 
@@ -25,16 +25,16 @@ const slotAt = (root: JsonMap, pointer: unknown): Slot => {
   for (const part of parts) {
     node = Array.isArray(node)
       ? (node as unknown[])[Number(part)]
-      : asMap(node)[part];
+      : ownValue(asMap(node), part);
   }
-  if (!Array.isArray(node) && !isMap(node)) {
+  if ((!Array.isArray(node) && !isMap(node)) || key === "__proto__") {
     throw new PatchError(`path ${String(pointer)} does not exist`);
   }
   return { parent: node, key };
 };
 
 const read = ({ parent, key }: Slot): unknown =>
-  Array.isArray(parent) ? parent[Number(key)] : parent[key];
+  Array.isArray(parent) ? parent[Number(key)] : ownValue(parent, key);
 
 const add = ({ parent, key }: Slot, value: unknown): void => {
   if (!Array.isArray(parent)) parent[key] = value;
