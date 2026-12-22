@@ -24,6 +24,10 @@ import type {
   SourcedRelation,
 } from "../../model";
 import { allRelations, boundaryEnd, getElement, nestingOf } from "../../model";
+import {
+  inferComponentKind,
+  inferKindFromTechnology,
+} from "../_shared/kindHeuristics";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { STRUCTURIZR_LOCATION_EXTERNAL } from "./types";
 
@@ -72,7 +76,9 @@ const quote = (s: string): string => {
 /** `IdentifiersRegister.IDENTIFIER_PATTERN`, plus its no-leading-`-`
  *  check. */
 const IDENTIFIER = /^\w[a-zA-Z0-9_-]*$/u;
-const isIdentifier = (s: string): boolean => IDENTIFIER.test(s);
+/** `this` in a relationship means the enclosing element. */
+const isIdentifier = (s: string): boolean =>
+  IDENTIFIER.test(s) && s.toLowerCase() !== "this";
 
 /**
  * How each Model name is written in the DSL.
@@ -294,7 +300,8 @@ const emitBodyLines = (
     lines.push(`${pad}perspectives {`);
     for (const p of data.props.perspectives) {
       const valuePart = p.value === undefined ? "" : ` ${quote(p.value)}`;
-      lines.push(`${inner}${p.name} ${quote(p.description)}${valuePart}`);
+      const name = isIdentifier(p.name) ? p.name : quote(p.name);
+      lines.push(`${inner}${name} ${quote(p.description)}${valuePart}`);
     }
     lines.push(`${pad}}`);
   }
@@ -610,6 +617,20 @@ const place = (model: Model): Placement => {
 /*  Emission                                                           */
 /* ------------------------------------------------------------------ */
 
+/**
+ * The DSL has no database or queue keyword. When neither the technology nor
+ * the name tells, the tag Structurizr users style cylinders by does.
+ */
+const kindTagFor = (element: Element, label: string): string | undefined => {
+  const infer = COMPONENT_KINDS.has(element.kind)
+    ? inferComponentKind
+    : inferKindFromTechnology;
+  if (infer(element.technology, label, element.tags) === element.kind)
+    return undefined;
+  if (element.kind.endsWith("Db")) return "Database";
+  return element.kind.endsWith("Queue") ? "Queue" : undefined;
+};
+
 const emitElement = (
   element: Element,
   label: string,
@@ -619,7 +640,8 @@ const emitElement = (
   const pad = INDENT.repeat(depth);
   const id = ids.declare(element.name);
   const keyword = dslKindForElement(element.kind);
-  const tags = userTagsForElement(element);
+  const kindTag = kindTagFor(element, label);
+  const tags = [...userTagsForElement(element), ...(kindTag ? [kindTag] : [])];
   const props = extractProperties(element.properties);
   // Container / component (and their Db/Queue specialisations) carry
   // technology; person / softwareSystem ignore it on header per the

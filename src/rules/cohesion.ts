@@ -57,17 +57,28 @@ const collectMembers = (
 interface BoundaryMetrics {
   readonly cohesion: number;
   readonly coupling: number;
-  /** The part of `cohesion` whose both ends are elements. */
+  /** The part of `cohesion` whose both ends are elements, or containers
+   * whose parts no relation names. */
   readonly detailed: number;
 }
 
-const measure = (model: Model, boundary: Boundary): BoundaryMetrics => {
+const measure = (
+  model: Model,
+  boundary: Boundary,
+  isUndescribed: (b: Boundary) => boolean,
+): BoundaryMetrics => {
   const nesting = nestingOf(model);
   // Element and boundary names: a nested boundary can have relations too.
   const members = collectMembers(model, boundary, new Set(), new Set());
   let cohesion = 0;
   let coupling = 0;
   let detailed = 0;
+  // Nothing says how its parts take part: it is one thing, like an element.
+  const isPoint = (name: string): boolean => {
+    if (getElement(model, name)) return true;
+    const b = getBoundary(model, name);
+    return b !== undefined && isUndescribed(b);
+  };
   for (const name of members) {
     const element = getElement(model, name);
     if (!element && name === boundary.name) continue;
@@ -82,7 +93,7 @@ const measure = (model: Model, boundary: Boundary): BoundaryMetrics => {
       if (to === name) continue;
       if (members.has(to)) {
         cohesion++;
-        if (element && getElement(model, to)) detailed++;
+        if (isPoint(name) && isPoint(to)) detailed++;
         continue;
       }
       const target = getElement(model, to);
@@ -129,16 +140,6 @@ Rel(orders, billing, "settles via")`,
 
   check(model) {
     const violations: Violation[] = [];
-    const metrics = new Map<string, BoundaryMetrics>();
-    const metricsOf = (b: Boundary): BoundaryMetrics => {
-      let m = metrics.get(b.name);
-      if (!m) {
-        m = measure(model, b);
-        metrics.set(b.name, m);
-      }
-      return m;
-    };
-
     const connected = new Set(
       allRelations(model).flatMap((r) => [r.from.name, r.relation.to]),
     );
@@ -147,6 +148,16 @@ Rel(orders, billing, "settles via")`,
     const isUndescribed = (b: Boundary): boolean => {
       const parts = nestingOf(model).elementsIn(b);
       return parts.length > 0 && !parts.some((e) => connected.has(e.name));
+    };
+
+    const metrics = new Map<string, BoundaryMetrics>();
+    const metricsOf = (b: Boundary): BoundaryMetrics => {
+      let m = metrics.get(b.name);
+      if (!m) {
+        m = measure(model, b, isUndescribed);
+        metrics.set(b.name, m);
+      }
+      return m;
     };
 
     for (const boundary of Object.values(model.boundaries)) {

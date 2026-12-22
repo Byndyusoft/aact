@@ -79,7 +79,10 @@ export interface FormatSyntax {
    * its own block; a fix that would have to is withheld. `source` is the
    * full text of `element.sourceLocation.file`. Absent: always.
    */
-  canReference?(element: Element, source: string): boolean;
+  canReference?(
+    element: Pick<Element, "sourceLocation">,
+    source: string,
+  ): boolean;
   /**
    * Relations that views in `source` spell out and that have to exist in
    * the model (steps of a Structurizr `dynamic` view). A fix that rewires
@@ -88,6 +91,14 @@ export interface FormatSyntax {
   relationsInViews?(
     source: string,
   ): readonly { readonly from: string; readonly to: string }[];
+  /** The name a relation declaration gives itself (`r1 = a -> b`). */
+  relationIdentifier?(original: string): string | undefined;
+  /**
+   * Lower-cased words of `source` that may refer to a relation by that
+   * name, its own declaration not counted. Such a relation is not rewired:
+   * what refers to it would break or show something else.
+   */
+  identifiersUsed?(source: string): ReadonlySet<string>;
 }
 
 /** What `rewriteRelation` compares: a relation's endpoints and labels. */
@@ -185,6 +196,17 @@ export interface LoadResult {
    *  there. No reason for a warning, but `diff` fetches them when it
    *  loads a git ref. */
   readonly absentFiles?: readonly string[];
+  /** The text the model was read from, in reading order: an included file
+   *  stands where its `!include` is. Tells which declaration comes first
+   *  when they are in different files, and which files there are. */
+  readonly sources?: readonly SourceSpan[];
+}
+
+/** Characters `start` to `end` of a file. */
+export interface SourceSpan {
+  readonly file: string;
+  readonly start: number;
+  readonly end: number;
 }
 
 /**

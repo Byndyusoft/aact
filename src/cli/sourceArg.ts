@@ -24,6 +24,12 @@ export const sourceArg = {
   },
 } as const;
 
+const exists = async (raw: string): Promise<boolean> =>
+  fs.stat(raw).then(
+    () => true,
+    () => false,
+  );
+
 const inferType = async (raw: string): Promise<string | undefined> => {
   let isDirectory = false;
   try {
@@ -38,9 +44,16 @@ const inferType = async (raw: string): Promise<string | undefined> => {
 const detectType = async (raw: string): Promise<string> => {
   const type = await inferType(raw);
   if (type === undefined) {
+    if (!(await exists(raw))) {
+      throw new ToolError(
+        "model.sourceNotFound",
+        `Architecture source not found: ${raw}.`,
+        { path: raw },
+      );
+    }
     throw new ToolError(
       "config.invalidSchema",
-      `Cannot infer a format from "${raw}". Use a known extension (.puml / .dsl / .aact.json), a kubernetes directory, or set source.type in aact.config.ts.`,
+      `Cannot infer a format from "${raw}". Use a known name (*.puml, *.dsl, workspace.json, *.aact.json, compose.yaml), a directory of Kubernetes manifests, or set source.type in aact.config.ts.`,
       { path: raw },
     );
   }
@@ -72,6 +85,15 @@ export const applyPositionalSource = async (
 ): Promise<AactConfig | null> => {
   const raw = args.source;
   if (typeof raw !== "string" || raw.length === 0) return config;
+  // A shell expands `*.puml`; checking only the first file would look like
+  // a clean result for all of them.
+  const given = Array.isArray(args._) ? args._.map(String) : [];
+  if (given.length > 1) {
+    throw new ToolError(
+      "cli.usage",
+      `Expected one source, got ${given.length}: ${given.join(", ")}. Run aact once per source.`,
+    );
+  }
 
   const type = await detectType(raw);
   if (config !== null) {

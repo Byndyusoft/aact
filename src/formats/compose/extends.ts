@@ -294,22 +294,37 @@ class ExtendsResolver {
     return file;
   }
 
+  /** `!reset` / `!override` on the service as a whole. */
+  serviceTag({ file, name }: ServiceLayer): string | undefined {
+    return tagOf(this.#nodeAt(file)?.("services", name));
+  }
+
   /** `!reset` / `!override` tags on a service's attributes and their keys. */
   #tags({ file, name }: ServiceLayer): TagLookup | undefined {
+    const at = this.#nodeAt(file);
+    return (
+      at &&
+      ((attribute, key) =>
+        tagOf(
+          at("services", name, attribute, ...(key === undefined ? [] : [key])),
+        ))
+    );
+  }
+
+  /** YAML nodes by path, for a file that has such tags at all. */
+  #nodeAt(
+    file: IncludedFile,
+  ): ((...keys: readonly string[]) => unknown) | undefined {
     if (!/!(?:reset|override)\b/.test(file.source)) return undefined;
     const doc = this.#docs.get(file) ?? file.documentFactory();
     this.#docs.set(file, doc);
-    const at = (...keys: readonly string[]): unknown => {
+    return (...keys) => {
       let node: unknown = doc.contents;
       for (const key of keys) {
         node = findKeyPair(node as never, key, doc)?.value;
       }
       return node;
     };
-    return (attribute, key) =>
-      tagOf(
-        at("services", name, attribute, ...(key === undefined ? [] : [key])),
-      );
   }
 
   #warn(code: string, layer: ServiceLayer, problem: string): void {
@@ -325,28 +340,55 @@ class ExtendsResolver {
 
 /**
  * Resolve `extends:` and `!reset` / `!override` in every service, then
- * lay the services of override files over the earlier ones.
+ * lay the services of override files over the earlier ones. `files` come
+ * back without the services an override removed (`old: !reset null`).
  */
 export const resolveExtends = async (
   files: readonly IncludedFile[],
   labelKeys: ResolvedLabelKeys,
 ): Promise<{
+  readonly files: readonly IncludedFile[];
   readonly services: ResolvedServices;
   readonly issues: readonly ModelIssue[];
 }> => {
   const resolver = new ExtendsResolver(files, labelKeys);
-  const services = new Map<IncludedFile, Map<string, ResolvedService>>();
+  const resolved: { file: IncludedFile; own: Map<string, ResolvedService> }[] =
+    [];
   const latest = new Map<string, ResolvedService>();
   for (const file of files) {
     const byName = new Map<string, ResolvedService>();
     for (const name of Object.keys(file.parsed.services ?? {})) {
+      const tag = resolver.serviceTag({ file, name });
+      if (isReset(tag)) {
+        latest.delete(name);
+        for (const { own } of resolved) own.delete(name);
+        continue;
+      }
       const own = await resolver.resolve(file, name);
-      const base = file.isOverride ? latest.get(name) : undefined;
+      const base =
+        file.isOverride && tag !== "!override" ? latest.get(name) : undefined;
       const service = base ? resolver.override(base, own, { file, name }) : own;
       byName.set(name, service);
       latest.set(name, service);
     }
-    services.set(file, byName);
+    resolved.push({ file, own: byName });
   }
-  return { services, issues: resolver.issues };
+  const services = new Map<
+    IncludedFile,
+    ReadonlyMap<string, ResolvedService>
+  >();
+  for (const { file, own } of resolved) {
+    const declared = Object.entries(file.parsed.services ?? {});
+    const kept = declared.filter(([name]) => own.has(name));
+    services.set(
+      kept.length === declared.length
+        ? file
+        : {
+            ...file,
+            parsed: { ...file.parsed, services: Object.fromEntries(kept) },
+          },
+      own,
+    );
+  }
+  return { files: [...services.keys()], services, issues: resolver.issues };
 };

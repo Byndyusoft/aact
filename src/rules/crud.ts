@@ -32,7 +32,12 @@ import {
   SERVICE_KINDS,
 } from "./lib/elementRoles";
 import type { RewiredRelations } from "./lib/fixText";
-import { insertLinesAfter, redirectRelation } from "./lib/fixText";
+import {
+  insertLinesAfter,
+  isNameable,
+  namelessWarning,
+  redirectRelation,
+} from "./lib/fixText";
 import {
   DEFAULT_RELAY_NAME_PATTERNS,
   DEFAULT_REPO_NAME_PATTERNS,
@@ -105,15 +110,21 @@ const forbiddenRepoRelations = (
   options: CrudOptions | undefined,
 ): readonly Relation[] => {
   const relay = plays(repo, (e) => isRelay(e, options));
-  const own = repo.container ? nestingOf(model).elementsIn(repo.container) : [];
+  const own =
+    repo.container && isRepo(repo.container, options)
+      ? nestingOf(model).elementsIn(repo.container)
+      : [];
   return repo.relations.filter((r) => {
     // Components of one repo work together.
     if (own.some((e) => e.name === r.to)) return false;
     const target = targetOf(model, r);
     if (isDatabaseElement(target)) return false;
     const boundary = boundaryEnd(model, r.to);
-    if (boundary && looksLikeStore(boundary)) return false;
-    return !(relay && isQueueElement(target));
+    if (boundary && isNamed(boundary, STORE_WORDS)) return false;
+    return !(
+      relay &&
+      (isQueueElement(target) || (boundary && isNamed(boundary, QUEUE_WORDS)))
+    );
   });
 };
 
@@ -122,11 +133,18 @@ const plays = (caller: Caller, hasRole: (e: Named) => boolean): boolean =>
   hasRole(caller) ||
   (caller.container !== undefined && hasRole(caller.container));
 
-/** A store drawn with its schemas or tables inside is a boundary, and a
- * boundary has no `ContainerDb` kind — recognise it the way it is named. */
-const looksLikeStore = (boundary: Boundary): boolean =>
+/**
+ * A store or a queue drawn with what it holds is a boundary, and a
+ * boundary has no `ContainerDb` kind — recognise it by the last word of its
+ * name: `Orders database` is one, `Cache warmer` is a service.
+ */
+const STORE_WORDS = /(?:^|[^a-z])(?:db|database|storage|store|cache)$/i;
+const QUEUE_WORDS = /(?:^|[^a-z])(?:queue|topic)$/i;
+
+const isNamed = (boundary: Boundary, words: RegExp): boolean =>
   [boundary.name, boundary.label, ...boundary.tags].some((text) =>
-    /database|storage|cache|queue|(?:^|[^a-z])db|(?:db$)/i.test(text),
+    // `ordersDb` ends with the word `Db`.
+    words.test(text.trim().replaceAll(/([a-z\d])([A-Z])/g, "$1 $2")),
   );
 
 /** Explicit repo/relay tag (case-insensitive). */
@@ -233,6 +251,7 @@ const tagInPlace = (
 
 /** State one `crud` fix pass shares across its violations. */
 interface CrudFixRun {
+  readonly ctx: FixContext<CrudOptions>;
   readonly model: Model;
   readonly syntax: FormatSyntax;
   readonly options: CrudOptions | undefined;
@@ -345,6 +364,7 @@ const dbsGettingNewRepo = (
       const repoName = deriveRepoName(db.name, run.convention);
       if (repoName in run.model.elements || repoName in run.model.boundaries)
         continue;
+      if (!isNameable(db, run.ctx)) continue;
       out.add(db.name);
     }
   }
@@ -369,9 +389,8 @@ const fixNonRepoAccessesDb = (
 
   const reroute = (
     rel: Relation & { readonly sourceLocation: SourceLocation },
-    to: string,
-  ): SourceEdit =>
-    redirectRelation(rel, accessor, to, run.rewired, syntax, readSource);
+    to: Element | string,
+  ): SourceEdit[] => redirectRelation(rel, accessor, to, run.rewired, run.ctx);
 
   const edits: SourceEdit[] = dbRels.flatMap((rel): SourceEdit[] => {
     const db = targetOf(model, rel);
@@ -396,6 +415,7 @@ const fixNonRepoAccessesDb = (
         "crud",
         run.planned,
         run.removed,
+        (e) => isNameable(e, run.ctx),
       );
       if (!redirectTarget) return [];
       // If the existing repo was identified by name convention only
@@ -424,7 +444,7 @@ const fixNonRepoAccessesDb = (
         tagEdits = edits;
       }
       routes.push(`${db.name} via ${redirectTarget.name}`);
-      return [...tagEdits, reroute(located, redirectTarget.name)];
+      return [...tagEdits, ...reroute(located, redirectTarget)];
     }
 
     // A repo drawn with its components is a boundary: adding a second repo
@@ -451,10 +471,11 @@ const fixNonRepoAccessesDb = (
           "crud",
           run.planned,
           run.removed,
+          (e) => isNameable(e, run.ctx),
         );
         if (!redirectTarget) return [];
         routes.push(`${db.name} via ${redirectTarget.name}`);
-        return [reroute(located, redirectTarget.name)];
+        return reroute(located, redirectTarget);
       }
       consola.warn(
         `fix crud: "${accessor.name}" accesses "${db.name}" cross-boundary with no existing repo — fix manually`,
@@ -470,7 +491,7 @@ const fixNonRepoAccessesDb = (
       declared.add(db.name);
       return [
         ...(isDeclared ? [] : [created.declaration]),
-        reroute(located, created.name),
+        ...reroute(located, created.name),
       ];
     }
 
@@ -487,6 +508,10 @@ const fixNonRepoAccessesDb = (
     }
 
     if (!db.sourceLocation) return [];
+    if (!isNameable(db, run.ctx)) {
+      consola.warn(`fix crud: ${namelessWarning(db.label)}`);
+      return [];
+    }
 
     // New repo + its hop edge insert as one block right after the DB
     // container; the offending direct edge is replaced in place.
@@ -521,7 +546,7 @@ const fixNonRepoAccessesDb = (
       declaration,
       // accessor → repo is a service call whose protocol the model
       // doesn't know yet.
-      reroute(located, repoName),
+      ...reroute(located, repoName),
     ];
   });
 
@@ -648,7 +673,8 @@ Rel(orders_repo, orders_db, "SQL")`,
       elementBoundaryMap: buildElementContextMap(model),
       reposByDb: indexReposByDb(model, options),
       createdRepos: new Map(),
-      rewired: new Set<string>(),
+      rewired: new Map(),
+      ctx,
     };
     const run: CrudFixRun = {
       ...base,

@@ -22,7 +22,7 @@ import {
 } from "./inferKind";
 import { operatorOf } from "./operators";
 import { buildRelationsFor, collectConfigSources } from "./relations";
-import { buildServiceMap } from "./serviceMap";
+import { buildServiceMap, serviceKey } from "./serviceMap";
 import type {
   KubernetesLoadOptions,
   ParsedManifest,
@@ -267,7 +267,9 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
   const workloadMap = buildServiceMap(input.manifests, workloadElementNames);
   const byName = new Map(workloadMap.byName);
   for (const [manifest, name] of workloadElementNames) {
-    for (const service of ownServices(manifest)) byName.set(service, [name]);
+    for (const service of ownServices(manifest)) {
+      byName.set(serviceKey(service, manifest.metadata.namespace), [name]);
+    }
   }
   const serviceMap = { byName };
   const configSources = collectConfigSources(input.manifests);

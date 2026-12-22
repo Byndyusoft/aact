@@ -91,6 +91,7 @@ export const StringLiteral = createToken({
  * misread as empty string + content + empty string. */
 export const TextBlock = createToken({
   name: "TextBlock",
+  categories: [Value],
   pattern: /"""[\s\S]*?"""/,
 });
 

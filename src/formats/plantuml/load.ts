@@ -11,6 +11,7 @@ import {
   joinPieces,
   parseErrorPosition,
   remapIncludedLocations,
+  sourceSpans,
 } from "../_shared/includeMap";
 import { SourceParseError } from "../_shared/sourceParseError";
 import type { LoadResult } from "../types";
@@ -124,8 +125,9 @@ const REMOTE_LIBRARY_RE =
 
 const DEFINE_VALUE_RE = /^\s*!define\s+(\w+)\s+["']?([^\s"']+)["']?\s*$/u;
 const VARIABLE_VALUE_RE = /^\s*!(\$\w+)\s*\??=\s*["']?([^\s"']+)["']?\s*$/u;
-const DEFINED_INCLUDE_RE =
-  /^(\s*!include(?:url|_once|_many|sub)?\s+["']?)(\$?\w+)(?=\/)/u;
+const DEFINED_INCLUDE_RE = /^(\s*!include\w*\s+["']?)(\$?\w+)(?=\/|["']?\s*$)/u;
+/** A path only the preprocessor could work out: `$file`, `%string(…)`. */
+const COMPUTED_INCLUDE_RE = /^\s*!include\w*\s+["']?([$%].*)$/u;
 
 /**
  * `!define ICONS https://…` + `!include ICONS/user.puml` — the form the
@@ -428,6 +430,21 @@ const expandPlantumlIncludes = async (
         continue;
       }
 
+      const computed = COMPUTED_INCLUDE_RE.exec(includeLine)?.[1].trim();
+      if (computed !== undefined) {
+        const blanked = { ...piece, text: line.replaceAll(/[^\r\n]/gu, " ") };
+        out.push(blanked);
+        if (!REMOTE_LIBRARY_RE.test(computed)) {
+          ctx.pending.set(blanked, [
+            includeWarning(
+              `!include ${computed} at ${absPath}:${index + 1} was not loaded: aact does not compute include paths. Write the path out; elements declared there are missing from the model.`,
+              "include-not-expanded",
+            ),
+          ]);
+        }
+        continue;
+      }
+
       const directive = localIncludeDirective(includeLine);
       if (directive === undefined) {
         out.push(piece);
@@ -485,7 +502,7 @@ const expandPlantumlIncludes = async (
         skipLine(issues);
         continue;
       }
-      out.push(...expanded);
+      for (const included of expanded) out.push(included);
       if (newline && !(expanded.at(-1)?.text.endsWith("\n") ?? false)) {
         out.push({ text: newline });
       }
@@ -584,7 +601,7 @@ export const load = async (filePath: string): Promise<LoadResult> => {
       parseErrorPosition(filepath, expanded, result.parseErrors[0]),
     );
   }
-  return remapIncludedLocations(
+  const loaded: LoadResult = remapIncludedLocations(
     {
       model: result.model,
       issues: [
@@ -601,4 +618,5 @@ export const load = async (filePath: string): Promise<LoadResult> => {
     },
     expanded,
   );
+  return { ...loaded, sources: sourceSpans(included) };
 };

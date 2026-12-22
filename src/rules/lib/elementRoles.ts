@@ -50,8 +50,9 @@ export interface Caller {
   /** Relations to check. A relation already detailed by one between
    * nested elements is left out: it would be reported twice. */
   readonly relations: readonly Relation[];
-  /** Elements nested in it; empty for an element. */
-  readonly inside: readonly Element[];
+  /** What is nested in it, containers with components included; empty for
+   * an element. */
+  readonly inside: readonly (Element | Boundary)[];
   /** The container a component is part of. */
   readonly container?: Boundary;
 }
@@ -110,7 +111,12 @@ export const ownCallers = (
         tags: b.tags,
         targetKind: "boundary",
         relations: notDetailed(b.name, b.relations ?? []),
-        inside: nesting.elementsIn(b),
+        inside: [
+          ...nesting.elementsIn(b),
+          ...Object.values(model.boundaries).filter((nested) =>
+            nesting.ancestorsOf(nested.name).includes(b.name),
+          ),
+        ],
       })),
   ];
 };

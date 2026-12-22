@@ -13,7 +13,8 @@
 const REVERSE_VAR_RE =
   /(?:^|_)(?:ORIGINS?|CORS|CALLBACK|REDIRECT|WEBHOOK|ALLOWED|TRUSTED|NO_PROXY|ADVERTISED|LISTENERS?)(?:_|$)/iu;
 
-/** `POSTGRES_IMAGE=postgres:16` looks like `host:port` but is not. */
+/** `POSTGRES_IMAGE=postgres:16` looks like `host:port` but is not; a URL
+ *  is one under any name (`IMAGE_SERVICE_URL=http://image-service`). */
 const IMAGE_VAR_RE = /(?:^|_)(?:IMAGE|TAG|VERSION)(?:_|$)/iu;
 
 /** A bare word counts as a host only when the name says so. */
@@ -43,6 +44,18 @@ const hostOf = (item: string, bareAllowed: boolean): string | undefined => {
   return bareAllowed && BARE_RE.test(item) ? item : undefined;
 };
 
+const envKey = (text: string): string =>
+  text.toUpperCase().replaceAll(/[^A-Z0-9]+/gu, "_");
+
+/** `WEBHOOK_GATEWAY_URL` is the address of `webhook-gateway-svc`, not a
+ *  webhook setting: the service's name and one word. */
+const isNamedAfter = (variable: string, host: string): boolean => {
+  const service = host.split(".")[0].replace(/-(?:svc|service)$/iu, "");
+  const key = envKey(variable);
+  const prefix = `${envKey(service)}_`;
+  return key.startsWith(prefix) && !key.slice(prefix.length).includes("_");
+};
+
 /**
  * Hosts `value` refers to. A URL or `host:port` counts whatever the
  * variable is called; a bare name only under `*_HOST`, `*_URL` and the
@@ -52,13 +65,19 @@ export const hostsInEnvVar = (
   name: string,
   value: string,
 ): readonly string[] => {
-  if (REVERSE_VAR_RE.test(name) || IMAGE_VAR_RE.test(name)) return [];
   const connection = KEY_VALUE_RE.exec(value) ?? GO_DSN_RE.exec(value);
-  if (connection) return [connection[1]];
   const bareAllowed = HOST_VAR_RE.test(name);
-  const hosts = value
-    .split(",")
-    .map((item) => hostOf(item.trim(), bareAllowed))
-    .filter((host) => host !== undefined);
-  return [...new Set(hosts)];
+  const isImage = IMAGE_VAR_RE.test(name);
+  const hosts = connection
+    ? [connection[1]]
+    : value
+        .split(",")
+        .map((item) => item.trim())
+        .filter((item) => !isImage || URL_RE.test(item))
+        .map((item) => hostOf(item, bareAllowed))
+        .filter((host) => host !== undefined);
+  const isReverse = REVERSE_VAR_RE.test(name);
+  return [...new Set(hosts)].filter(
+    (host) => !isReverse || isNamedAfter(name, host),
+  );
 };

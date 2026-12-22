@@ -4,9 +4,9 @@ import type { SourceLocation } from "../../../src/model";
 import {
   indentAt,
   insertLinesAfter,
-  isWithin,
   replaceRelation,
 } from "../../../src/rules/lib/fixText";
+import { isWithin } from "../../../src/rules/lib/sourceOrder";
 
 const loc = (start: number, end: number, file = "f"): SourceLocation => ({
   file,

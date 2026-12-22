@@ -66,6 +66,21 @@ export const joinPieces = (
   };
 };
 
+/** The pieces as `LoadResult.sources`: neighbouring lines joined. */
+export const sourceSpans = (
+  source: ExpandedSource,
+): readonly { file: string; start: number; end: number }[] => {
+  const spans: { file: string; start: number; end: number }[] = [];
+  for (const { file, offset, text, end } of source.pieces) {
+    if (file === undefined || offset === undefined) continue;
+    const to = end?.offset ?? offset + text.length;
+    const last = spans.at(-1);
+    if (last?.file === file && last.end === offset) last.end = to;
+    else spans.push({ file, start: offset, end: to });
+  }
+  return spans;
+};
+
 const pieceAt = (
   pieces: readonly PlacedPiece[],
   offset: number,

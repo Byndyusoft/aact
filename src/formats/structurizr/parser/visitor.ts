@@ -282,6 +282,8 @@ class StructurizrCstToAst extends BaseVisitor {
       const node = this.visit(d) as WorkspaceBodyNode | undefined;
       if (node) body.push(node);
     }
+    // `!identifiers` applies to what follows it.
+    body.sort((a, b) => a.range.start.offset - b.range.start.offset);
     return {
       kind: "workspace",
       name,
@@ -908,12 +910,11 @@ class StructurizrCstToAst extends BaseVisitor {
   constDirective(ctx: {
     BangConst: [IToken];
     name: [IToken];
-    value?: [IToken];
-    valueTextBlock?: [IToken];
+    value: [IToken];
   }) {
     const keyword = ctx.BangConst[0];
     const nameToken = ctx.name[0];
-    const valueToken = (ctx.value ?? ctx.valueTextBlock)![0];
+    const valueToken = ctx.value[0];
     return {
       kind: "const" as const,
       name: {
@@ -926,15 +927,10 @@ class StructurizrCstToAst extends BaseVisitor {
     };
   }
 
-  varDirective(ctx: {
-    BangVar: [IToken];
-    name: [IToken];
-    value?: [IToken];
-    valueTextBlock?: [IToken];
-  }) {
+  varDirective(ctx: { BangVar: [IToken]; name: [IToken]; value: [IToken] }) {
     const keyword = ctx.BangVar[0];
     const nameToken = ctx.name[0];
-    const valueToken = (ctx.value ?? ctx.valueTextBlock)![0];
+    const valueToken = ctx.value[0];
     return {
       kind: "var" as const,
       name: {

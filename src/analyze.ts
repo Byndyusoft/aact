@@ -15,6 +15,7 @@ import {
   nestingOf,
 } from "./model";
 import { dependencyCycles } from "./rules/lib/cycles";
+import { hasTag, isAsyncRelation } from "./rules/lib/elementRoles";
 import { matchesAnyName } from "./rules/lib/namingPatterns";
 
 export interface CouplingRelation {
@@ -157,8 +158,8 @@ const classifyStyle = (
   // Tag is the explicit, DSL-portable signal — Structurizr DSL emits
   // `async` from `interactionStyle: "Asynchronous"`, PUML users tag
   // manually. Always preferred over the technology heuristic.
-  if (relation.tags.includes("async")) return "async";
-  if (relation.tags.includes("sync")) return "sync";
+  if (isAsyncRelation(relation)) return "async";
+  if (hasTag(relation.tags, "sync")) return "sync";
   const tech = relation.technology;
   if (!tech) return "unspecified";
   const sync = options?.syncTechnologies ?? [];
@@ -400,7 +401,9 @@ const findCycles = (model: Model): CyclesInfo => {
  * BFS from every member, confined to the component. Members are tried in
  * model declaration order so ties resolve deterministically. A search
  * stops at the depth where it can no longer win, so a big tangle costs
- * one full BFS and then short ones.
+ * one full BFS and then short ones. A plain ring has one cycle; in any
+ * other component every cycle has a member with a way out of it, so only
+ * members with several relations are tried.
  */
 const shortestCycleIn = (
   component: readonly string[],
@@ -409,10 +412,24 @@ const shortestCycleIn = (
 ): readonly string[] | null => {
   const members = new Set(component);
   let shortest = best;
-  for (const start of component) {
+  const forks = component.filter(
+    (name) =>
+      new Set(
+        graph
+          .get(name)!
+          .map((r) => r.to)
+          .filter((to) => to !== name && members.has(to)),
+      ).size > 1,
+  );
+  for (const start of forks.length > 0 ? forks : component.slice(0, 1)) {
     const limit = shortest?.length ?? Infinity;
     if (limit === 2) break;
-    shortest = cycleThrough(start, members, graph, limit) ?? shortest;
+    const found = cycleThrough(start, members, graph, limit);
+    if (!found) continue;
+    // Told from its first member in model order.
+    const first = component.find((name) => found.includes(name))!;
+    const at = found.indexOf(first);
+    shortest = [...found.slice(at), ...found.slice(0, at)];
   }
   return shortest;
 };

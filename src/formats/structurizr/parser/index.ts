@@ -35,8 +35,10 @@ import {
 import type { Replacement, RewrittenSource } from "./rewriteMap";
 import { remapLexError, remapRange, remapTokens, rewrite } from "./rewriteMap";
 import {
+  Identifier,
   LBrace,
   RBrace,
+  StringLiteral,
   StructurizrLexer,
   UnterminatedBlockComment,
   UnterminatedTextBlock,
@@ -267,22 +269,30 @@ const parseChecked = (
   }
   for (const err of parserErrors as readonly {
     message?: string;
-    token?: { startLine?: number; startColumn?: number };
+    token?: Partial<IToken>;
   }[]) {
     // An unterminated comment / text block swallows the rest of the
     // file, so "expected `}` at end of input" just repeats that error.
     if (unterminated.length > 0 && !knownPosition(err.token?.startLine)) {
       continue;
     }
-    parseErrors.push({
-      message: err.message ?? "Parser error",
-      line: err.token?.startLine,
-      column: err.token?.startColumn,
-    });
+    const explained = explainParserError(err, hardRemoved.tokens);
+    // The parser recovers and trips over the same word again.
+    const isRepeated = parseErrors.some(
+      (e) => e.line === explained.line && e.column === explained.column,
+    );
+    if (!isRepeated) parseErrors.push(explained);
   }
 
-  const workspace = buildAst(cst, filePath);
-  const loadResult = toModel(workspace, extended.base);
+  // The tree of a source with errors has holes the visitor may trip over;
+  // the errors themselves are what the user needs to see.
+  let loadResult: ReturnType<typeof toModel>;
+  try {
+    loadResult = toModel(buildAst(cst, filePath), extended.base);
+  } catch (error) {
+    if (parseErrors.length === 0) throw error;
+    return { ...failedParse(parseErrors[0]), parseErrors };
+  }
 
   return {
     model: loadResult.model,
@@ -292,6 +302,68 @@ const parseChecked = (
     infoBlocks,
     archetypeAliases: archetyped.aliasMap,
   };
+};
+
+/**
+ * The `{` without a `}`. The one left over is always the outermost, so the
+ * indentation decides: a `}` further left than the line it would close
+ * belongs to a block around it.
+ */
+const findUnclosed = (tokens: readonly IToken[]): IToken | undefined => {
+  const indents = new Map<number | undefined, number>();
+  const open: IToken[] = [];
+  const indentOf = (t: IToken): number => indents.get(t.startLine) ?? 0;
+  let suspect: IToken | undefined;
+  for (const token of tokens) {
+    if (!indents.has(token.startLine))
+      indents.set(token.startLine, token.startColumn ?? 0);
+    if (token.tokenType === LBrace) open.push(token);
+    if (token.tokenType !== RBrace) continue;
+    const opened = open.pop();
+    if (opened && indentOf(token) < indentOf(opened)) suspect ??= opened;
+  }
+  return open.length > 0 ? (suspect ?? open.at(-1)) : undefined;
+};
+
+/** Chevrotain's message, unless the usual cause can be named. */
+const explainParserError = (
+  error: { readonly message?: string; readonly token?: Partial<IToken> },
+  tokens: readonly IToken[],
+): ChevrotainParseError => {
+  const { token } = error;
+  const at = (
+    { startLine, startColumn }: Partial<IToken>,
+    message: string,
+  ): ChevrotainParseError => ({
+    message,
+    line: startLine,
+    column: startColumn,
+  });
+  if (!knownPosition(token?.startLine)) {
+    const unclosed = findUnclosed(tokens);
+    if (unclosed) return at(unclosed, "`{` opened here is never closed.");
+  }
+  // `softwareSytem "Shop"`: the parser stops at either word.
+  const index = tokens.findIndex((t) => t.startOffset === token?.startOffset);
+  const pair = [index - 1, index]
+    .map((i) => [tokens.at(Math.max(i, 0)), tokens.at(i + 1)] as const)
+    .find(
+      ([word, text]) =>
+        word?.tokenType === Identifier &&
+        text?.tokenType === StringLiteral &&
+        word.startLine === text.startLine,
+    );
+  if (index !== -1 && pair?.[0]) {
+    return at(pair[0], `Unknown keyword \`${pair[0].image}\`.`);
+  }
+  const message = error.message ?? "Parser error";
+  // Chevrotain lists every token sequence it would take, hundreds of them.
+  return at(
+    token ?? {},
+    /possible Token sequences/.test(message) && token?.image
+      ? `Unexpected \`${token.image}\`.`
+      : message,
+  );
 };
 
 const isUnterminated = (token: IToken): boolean =>
@@ -331,8 +403,10 @@ const continuations = (text: string): RegExpExecArray[] =>
  *    recursively; a cyclic or unknown reference stays verbatim, as in
  *    the reference parser, for the grammar to error on.
  *
- * Declarations are collected from the whole file (on the continuation-
- * joined text, so a declaration split across lines still counts).
+ * A name has the value last given to it above the line, so a workspace
+ * that extends another does not change what its parent says; one declared
+ * only further down counts too. Declarations are read from the
+ * continuation-joined text, so one split across lines still counts.
  */
 const preLexRewrite = (text: string): RewrittenSource => {
   const continued = continuations(text);
@@ -344,7 +418,7 @@ const preLexRewrite = (text: string): RewrittenSource => {
       text: " ",
     })),
   ).text;
-  const table = new Map<string, string>();
+  const table = new Map<string, { at: number; value: string }[]>();
   const declarations = [
     ...[...joined.matchAll(CONST_OR_VAR)].map((m) => ({
       at: m.index,
@@ -357,13 +431,35 @@ const preLexRewrite = (text: string): RewrittenSource => {
       value: m[2],
     })),
   ].sort((x, y) => x.at - y.at);
-  for (const d of declarations) table.set(d.name, d.value);
-  const resolve = (value: string, seen: ReadonlySet<string>): string =>
+  for (const { name, at, value } of declarations) {
+    const values = table.get(name);
+    if (values) values.push({ at, value });
+    else table.set(name, [{ at, value }]);
+  }
+  const valueAt = (name: string, at: number): string | undefined => {
+    const values = table.get(name);
+    return (values?.findLast((v) => v.at < at) ?? values?.[0])?.value;
+  };
+  const resolve = (
+    value: string,
+    at: number,
+    seen: ReadonlySet<string>,
+  ): string =>
     value.replaceAll(SUBSTITUTION, (raw, name: string) => {
-      const next = table.get(name);
-      if (next === undefined || seen.has(name)) return raw;
-      return resolve(next, new Set([...seen, name]));
+      const next = seen.has(name) ? undefined : valueAt(name, at);
+      if (next === undefined) return raw;
+      return resolve(next, at, new Set([...seen, name]));
     });
+  // Joining shortened the text by this much before each offset.
+  let shift = 0;
+  let joins = 0;
+  const joinedOffset = (offset: number): number => {
+    for (; joins < continued.length; joins++) {
+      if (continued[joins].index >= offset) break;
+      shift += continued[joins][0].length - 1;
+    }
+    return offset - shift;
+  };
 
   const replacements: Replacement[] = [];
   for (const m of continued) {
@@ -374,12 +470,13 @@ const preLexRewrite = (text: string): RewrittenSource => {
     });
   }
   for (const m of text.matchAll(SUBSTITUTION)) {
-    const value = table.get(m[1]);
+    const at = joinedOffset(m.index);
+    const value = valueAt(m[1], at);
     if (value === undefined) continue;
     replacements.push({
       start: m.index,
       end: m.index + m[0].length,
-      text: resolve(value, new Set([m[1]])),
+      text: resolve(value, at, new Set([m[1]])),
     });
   }
   replacements.sort((x, y) => x.start - y.start);

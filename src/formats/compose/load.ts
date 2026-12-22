@@ -82,7 +82,7 @@ export const load = async (
     : await resolveEnvFiles(extended.services);
   const { model, issues } = toModel({
     entryFile: path,
-    files: resolved.files,
+    files: extended.files,
     services,
     options: composeOptions,
   });

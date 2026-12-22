@@ -17,7 +17,7 @@ import {
   SERVICE_KINDS,
 } from "./lib/elementRoles";
 import type { RewiredRelations } from "./lib/fixText";
-import { redirectRelation } from "./lib/fixText";
+import { isNameable, redirectRelation } from "./lib/fixText";
 import {
   DEFAULT_RELAY_NAME_PATTERNS,
   DEFAULT_REPO_NAME_PATTERNS,
@@ -294,13 +294,13 @@ Rel(orders_repo, orders_db, "SQL")`,
   },
 
   fix(ctx) {
-    const { model, violations, syntax, options } = ctx;
+    const { model, violations, options } = ctx;
     const elementBoundaryMap = buildElementContextMap(model);
     const chains = buildBoundaryChains(model);
     const planned = ctx.plannedRelations ?? createPlannedRelations();
     const removed = ctx.plannedRemovals ?? createPlannedRelations();
     const results: FixResult[] = [];
-    const rewired: RewiredRelations = new Set();
+    const rewired: RewiredRelations = new Map();
     const accessorsByDb = indexAccessors(model, options);
     const containerAccessors = ownCallers(model, SERVICE_KINDS).filter(
       (c) => c.targetKind === "boundary" && !isRelay(c, options),
@@ -365,20 +365,20 @@ Rel(orders_repo, orders_db, "SQL")`,
             "dbPerService",
             planned,
             removed,
+            (e) => isNameable(e, ctx),
           );
           if (!redirectTarget) return [];
           targets.add(redirectTarget.name);
 
           // Every edge to the DB moves, not just the first — otherwise the
           // accessor still reaches the DB and the violation stays.
-          return rels.map(({ rel, range }) =>
+          return rels.flatMap(({ rel, range }) =>
             redirectRelation(
               { ...rel, sourceLocation: range },
               accessor,
-              redirectTarget.name,
+              redirectTarget,
               rewired,
-              syntax,
-              ctx.readSource,
+              ctx,
             ),
           );
         });

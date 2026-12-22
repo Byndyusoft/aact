@@ -6,9 +6,13 @@ import path from "pathe";
 
 import type { AactConfig } from "../../config";
 import { loadFormat } from "../../formats/registry";
-import type { FixCapability, FormatSyntax } from "../../formats/types";
+import type {
+  FixCapability,
+  FormatSyntax,
+  SourceSpan,
+} from "../../formats/types";
 import { canFix } from "../../formats/types";
-import type { Model, ModelIssue, SourceLocation } from "../../model";
+import type { Model, ModelIssue, Relation, SourceLocation } from "../../model";
 import { formatLocation } from "../../model";
 import type { EditGroupRejection } from "../../rules/lib/applyEdits";
 import {
@@ -17,6 +21,7 @@ import {
   selectEditGroups,
 } from "../../rules/lib/applyEdits";
 import { createPlannedRelations } from "../../rules/lib/boundaryUtils";
+import { createReadingOrder } from "../../rules/lib/sourceOrder";
 import type {
   FixResult,
   RelatedLocation,
@@ -50,7 +55,13 @@ import type { ExecuteResult } from "../run";
 import { cliCommandWithConfig } from "../run";
 import { configArg, jsonArg, sarifArg } from "../sharedArgs";
 import { sourceArg } from "../sourceArg";
-import { withholdInexpressible } from "../withholdFixes";
+import type { PinnedRelations } from "../withholdFixes";
+import {
+  findPinnedRelations,
+  locationKey,
+  warnAboutPinned,
+  withoutPinnedEdits,
+} from "../withholdFixes";
 import { checkSarifAdapter } from "./checkSarif";
 
 // -----------------------------------------------------------------------------
@@ -486,27 +497,35 @@ const withoutLocation = <T extends { sourceLocation?: SourceLocation }>(
  * The model as `fix()` sees it: what a macro or a loop produced has no
  * location, so rules treat it like any node they cannot edit. Its range
  * is the macro call, and an edit there would change every element the
- * macro declares.
+ * macro declares. The same goes for relations that must stay as they are.
  */
-const withoutGeneratedLocations = (model: Model): Model => {
+const withoutLockedLocations = (
+  model: Model,
+  pinned: PinnedRelations,
+): Model => {
+  const isLocked = (node: { sourceLocation?: SourceLocation }): boolean =>
+    isGenerated(node) ||
+    (pinned.size > 0 &&
+      node.sourceLocation !== undefined &&
+      pinned.has(locationKey(node.sourceLocation)));
   const elements = Object.values(model.elements);
   const boundaries = Object.values(model.boundaries);
   if (
+    pinned.size === 0 &&
     ![...elements, ...boundaries].some(
       (e) => isGenerated(e) || e.relations?.some((r) => isGenerated(r)),
     )
   ) {
     return model;
   }
+  const relation = (r: Relation): Relation =>
+    isLocked(r) ? { ...r, sourceLocation: undefined } : r;
   return {
     ...model,
     elements: Object.fromEntries(
       elements.map((e) => [
         e.name,
-        {
-          ...withoutLocation(e),
-          relations: e.relations.map((r) => withoutLocation(r)),
-        },
+        { ...withoutLocation(e), relations: e.relations.map(relation) },
       ]),
     ),
     boundaries: Object.fromEntries(
@@ -514,9 +533,7 @@ const withoutGeneratedLocations = (model: Model): Model => {
         b.name,
         {
           ...withoutLocation(b),
-          ...(b.relations
-            ? { relations: b.relations.map((r) => withoutLocation(r)) }
-            : {}),
+          ...(b.relations ? { relations: b.relations.map(relation) } : {}),
         },
       ]),
     ),
@@ -530,36 +547,51 @@ const generateFixes = (
   syntax: FormatSyntax,
   effective: readonly RuleDefinition[],
   sourcePath: string,
+  sources: readonly SourceSpan[] | undefined,
   snapshot?: ReadonlyMap<string, string>,
 ): GeneratedFixes => {
   const ruleByName = new Map(effective.map((r) => [r.name, r]));
-  const editable = withoutGeneratedLocations(model);
   const fixes: FixResult[] = [];
   // One per run, shared by every rule: redirects planned by one fix are
   // visible to the next, so together they can't close a cycle.
   const plannedRelations = createPlannedRelations();
   const plannedRemovals = createPlannedRelations();
   // Fixes that edit part of a declaration in place need the source text.
-  const sources = new Map<string, string | undefined>();
+  const texts = new Map<string, string | undefined>();
   const readSource = (file: string): string | undefined => {
     // Under --fix, the text the model was loaded from — the one the
     // edits will be spliced into.
     const snapshotted = snapshot?.get(path.resolve(file));
     if (snapshotted !== undefined) return snapshotted;
-    if (!sources.has(file)) {
+    if (!texts.has(file)) {
       try {
-        sources.set(file, readFileSync(file, "utf8"));
+        texts.set(file, readFileSync(file, "utf8"));
       } catch {
-        sources.set(file, undefined);
+        texts.set(file, undefined);
       }
     }
-    return sources.get(file);
+    return texts.get(file);
   };
+  const files = [
+    sourcePath,
+    ...(snapshot?.keys() ?? []),
+    ...(sources ?? []).map((span) => span.file),
+    ...modelFiles(model),
+  ].map((file) => path.resolve(file));
+  const pinned = findPinnedRelations(
+    model,
+    syntax,
+    [...new Set(files)],
+    readSource,
+  );
+  const editable = withoutLockedLocations(model, pinned);
+  const readingOrder = sources && createReadingOrder(sources);
   for (const result of results) {
     if (result.violations.length === 0) continue;
     const ruleDef = ruleByName.get(result.name);
     if (!ruleDef?.fix) continue;
     const options = ruleOptions(rules, ruleDef.name);
+    warnAboutPinned(ruleDef.name, result.violations, model, pinned);
     fixes.push(
       ...callRule(ruleDef, "fix", () =>
         validateFixResults(
@@ -572,28 +604,18 @@ const generateFixes = (
             plannedRelations,
             plannedRemovals,
             readSource,
+            readingOrder,
           }),
         ),
       ),
     );
   }
-  const files = [
-    sourcePath,
-    ...(snapshot?.keys() ?? []),
-    ...Object.values(model.elements),
-    ...Object.values(model.boundaries),
-  ].flatMap((e) =>
-    typeof e === "string" ? e : (e.sourceLocation?.file ?? []),
-  );
   return deduplicateIdenticalFixEdits(
-    withholdInexpressible(
+    withoutPinnedEdits(
       fixes.filter((fix) =>
         fix.edits.every((edit) => !editLocation(edit).generated),
       ),
-      editable,
-      syntax,
-      [...new Set(files.map((file) => path.resolve(file)))],
-      readSource,
+      pinned,
     ),
   );
 };
@@ -1189,7 +1211,7 @@ export const executeCheck = async (
   // entry file before loading too, so an edit landing in between is caught.
   const entryBefore =
     mode === "fix" ? await readEntry(config.source.path) : undefined;
-  const { model, issues } = await loadModel(config);
+  const { model, issues, sources } = await loadModel(config);
   for (const issue of issues) diagnostics.push(issueToDiagnostic(issue));
   assertNotEmpty(model, diagnostics, config.source);
   const snapshot =
@@ -1231,6 +1253,7 @@ export const executeCheck = async (
           syntax,
           effective,
           config.source.path,
+          sources,
           snapshot,
         ),
       );

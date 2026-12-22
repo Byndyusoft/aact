@@ -53,7 +53,9 @@ const STRUCTURIZR_LOADER = "structurizr";
 type IdentifierScope = "flat" | "hierarchical";
 
 interface IdentifierContext {
-  readonly scope: IdentifierScope;
+  /** What `!identifiers` last said: it applies from there on, so a flat
+   * workspace stays flat when a hierarchical one extends it. */
+  scope: IdentifierScope;
   readonly map: Map<string, string>;
   /** Lower-cased identifiers of elements aact dropped (declared where
    * neither Structurizr nor aact can place them) → the reason, so a
@@ -90,7 +92,7 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
   // = "API"). When no `assignedIdentifier` exists, the element's
   // user-visible `name` doubles as the lookup key.
   const identifiers: IdentifierContext = {
-    scope: identifierScope(workspace),
+    scope: "flat",
     map: new Map(
       [...boundaries, ...containers].map((e) => [e.name.toLowerCase(), e.name]),
     ),
@@ -113,8 +115,11 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
   // undefined and falling back to the innermost name.
   const groupSeparator = readGroupSeparator(workspace);
 
-  for (const model of pickModels(workspace)) {
-    for (const child of model.children) {
+  for (const node of workspace.body) {
+    if (node.kind === "identifiers") identifiers.scope = node.scope;
+    if (node.kind !== "model") continue;
+    for (const child of node.children) {
+      if (child.kind === "identifiers") identifiers.scope = child.scope;
       collectModelChild(
         child,
         containers,
@@ -166,18 +171,6 @@ const indexByName = (
     if (!entry.map.has(key)) entry.map.set(key, entry.scanned);
   }
   return entry.map.get(name) ?? -1;
-};
-
-const identifierScope = (workspace: WorkspaceNode): IdentifierScope => {
-  let scope: IdentifierScope = "flat";
-  for (const node of workspace.body) {
-    if (node.kind === "identifiers") scope = node.scope;
-    if (node.kind !== "model") continue;
-    for (const child of node.children) {
-      if (child.kind === "identifiers") scope = child.scope;
-    }
-  }
-  return scope;
 };
 
 const collectWorkspaceIssues = (workspace: WorkspaceNode): ModelIssue[] => {

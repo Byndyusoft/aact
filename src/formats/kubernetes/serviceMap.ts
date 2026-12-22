@@ -28,12 +28,64 @@ import type { ParsedManifest } from "./types";
 
 export interface ServiceMap {
   /**
-   * Service `metadata.name` → array of workload element names which
+   * Service (`serviceKey`) → array of workload element names which
    * this Service exposes. Множественность — если selector матчит
    * несколько workloads.
    */
   readonly byName: ReadonlyMap<string, ReadonlyArray<string>>;
 }
+
+/** `namespace/name`, or the bare name when the manifest gives none. */
+export const serviceKey = (
+  name: string,
+  namespace: string | undefined,
+): string => (namespace === undefined ? name : `${namespace}/${name}`);
+
+const keysByShortName = new WeakMap<
+  ServiceMap["byName"],
+  ReadonlyMap<string, readonly string[]>
+>();
+
+const keysOf = (
+  byName: ServiceMap["byName"],
+  name: string,
+): readonly string[] => {
+  let index = keysByShortName.get(byName);
+  if (!index) {
+    const built = new Map<string, string[]>();
+    for (const key of byName.keys()) {
+      const short = key.slice(key.indexOf("/") + 1);
+      built.set(short, [...(built.get(short) ?? []), key]);
+    }
+    index = built;
+    keysByShortName.set(byName, index);
+  }
+  return index.get(name) ?? [];
+};
+
+/**
+ * Workloads behind Service `name` as seen from a workload in `from`. A
+ * name without a namespace means the caller's own. A manifest that omits
+ * its namespace may be deployed into any, so it is the next guess; then
+ * the only Service of that name, wherever it is.
+ */
+export const resolveService = (
+  { byName }: ServiceMap,
+  name: string,
+  namespace: string | undefined,
+  from: string | undefined,
+): readonly string[] => {
+  const exact =
+    byName.get(serviceKey(name, namespace ?? from)) ?? byName.get(name);
+  if (exact) return exact;
+  const keys = namespace === undefined ? keysOf(byName, name) : [];
+  return keys.length === 1 ? (byName.get(keys[0]) ?? []) : [];
+};
+
+const mayShareNamespace = (a: ParsedManifest, b: ParsedManifest): boolean =>
+  a.metadata.namespace === undefined ||
+  b.metadata.namespace === undefined ||
+  a.metadata.namespace === b.metadata.namespace;
 
 const getServiceSelector = (
   service: ParsedManifest,
@@ -112,12 +164,16 @@ export const buildServiceMap = (
     for (const wl of workloads) {
       const elName = workloadElementNames.get(wl);
       if (elName === undefined) continue; // skipped workload
-      if (matchesSelector(getWorkloadLabels(wl), selector)) {
+      if (
+        mayShareNamespace(service, wl) &&
+        matchesSelector(getWorkloadLabels(wl), selector)
+      ) {
         matched.push(elName);
       }
     }
     if (matched.length > 0) {
-      byName.set(service.metadata.name, Object.freeze(matched));
+      const { name, namespace } = service.metadata;
+      byName.set(serviceKey(name, namespace), Object.freeze(matched));
     }
   }
 

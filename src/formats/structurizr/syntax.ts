@@ -231,7 +231,10 @@ const rewriteRelation = (
 };
 
 /** `db = container …` can be referred to, `container …` can't. */
-const canReference = (element: Element, source: string): boolean => {
+const canReference = (
+  element: Pick<Element, "sourceLocation">,
+  source: string,
+): boolean => {
   const loc = element.sourceLocation;
   if (!loc) return true;
   const head = source.slice(loc.start.offset, loc.end.offset);
@@ -252,7 +255,7 @@ const relationsInViews: FormatSyntax["relationsInViews"] = (source) => {
   const text = withoutComments(source);
   const outside = new Set(offsetsOutsideQuotes(text, true));
   const found: { from: string; to: string }[] = [];
-  for (const header of text.matchAll(/^[ \t]*dynamic\b/gim)) {
+  for (const header of text.matchAll(/^[ \t]*dynamic[ \t]+(?!=|->)/gim)) {
     let depth = 0;
     let end = header.index;
     let open = end;
@@ -271,6 +274,23 @@ const relationsInViews: FormatSyntax["relationsInViews"] = (source) => {
     }
   }
   return found;
+};
+
+const relationIdentifier = (original: string): string | undefined =>
+  /^\s*([\w.-]+)\s*=(?!=)/.exec(original)?.[1];
+
+/** Strings count: a view excludes by expression, `exclude "r1"`. */
+const identifiersUsed = (source: string): ReadonlySet<string> => {
+  const used = new Set<string>();
+  for (const [word] of withoutComments(source).matchAll(
+    /(?<![\w.-])[\w.-]+(?![\w.-]|[ \t]*=(?!=))/g,
+  )) {
+    const name = word.toLowerCase();
+    used.add(name);
+    // Hierarchical: `shop.r1`.
+    used.add(name.slice(name.lastIndexOf(".") + 1));
+  }
+  return used;
 };
 
 export const structurizrDslSyntax: FormatSyntax = {
@@ -317,4 +337,6 @@ export const structurizrDslSyntax: FormatSyntax = {
   rewriteRelation,
   canReference,
   relationsInViews,
+  relationIdentifier,
+  identifiersUsed,
 };

@@ -48,6 +48,18 @@ describe("applyPositionalSource", () => {
     ).rejects.toBeInstanceOf(ToolError);
   });
 
+  it("says a path without a known name does not exist", async () => {
+    await expect(
+      applyPositionalSource(null, { source: "no-such-dir/" }),
+    ).rejects.toMatchObject({ kind: "model.sourceNotFound" });
+  });
+
+  it("refuses a second source instead of ignoring it", async () => {
+    await expect(
+      applyPositionalSource(null, { source: DSL, _: [DSL, "b.puml"] }),
+    ).rejects.toMatchObject({ kind: "cli.usage" });
+  });
+
   it("infers format from a non-existent path by extension", async () => {
     // stat fails, but the extension still resolves — the loader will
     // report the missing file with a precise error later.

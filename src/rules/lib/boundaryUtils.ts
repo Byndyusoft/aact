@@ -9,6 +9,9 @@ import {
   nestingOf,
 } from "../../model";
 import { isAsyncRelation, isOwnSoftware } from "./elementRoles";
+import { hasTag } from "./elementRoles";
+import { namelessWarning } from "./fixText";
+import { DEFAULT_ACL_NAME_PATTERNS, matchesAnyName } from "./namingPatterns";
 
 /**
  * Maps container name → boundary that contains it. Используется fix-функциями
@@ -78,26 +81,39 @@ export type OwnerPredicate = (element: Element) => boolean;
 const isQueueElement = (element: Element): boolean =>
   element.kind === "ContainerQueue" || element.kind === "ComponentQueue";
 
+const looksLikeAcl = (element: Element): boolean =>
+  hasTag(element.tags, "acl") ||
+  matchesAnyName(element.name, DEFAULT_ACL_NAME_PATTERNS);
+
 /**
  * Находит "public API" container в boundary — predicate for redirect target.
  * Candidates are the elements `elementBoundaryMap` places in
  * `targetBoundary` (nested boundaries included with a context map).
  * Prefers containers с highest in-degree (incoming relations from outside).
  * Excludes data stores (DBs, queues) and owners (repos / relays, by the
- * rule's own tag + name logic) — none of them is an API another context
- * should call instead of the database.
+ * rule's own tag + name logic) and ACLs, which face an external system —
+ * none of them is an API another context should call instead of the
+ * database. `isEligible` leaves out what a fix can't point at.
  */
 export const findPublicApiCandidate = (
   targetBoundary: Boundary,
   isOwner: OwnerPredicate,
   model: Model,
   elementBoundaryMap: Map<string, Boundary>,
+  isEligible: (element: Element) => boolean = () => true,
 ): Element | undefined => {
   const candidates = [...elementBoundaryMap]
     .filter(([, boundary]) => boundary === targetBoundary)
     .map(([name]) => getElement(model, name))
     .filter((c): c is Element => c !== undefined)
-    .filter((c) => !isDatabaseElement(c) && !isQueueElement(c) && !isOwner(c));
+    .filter(
+      (c) =>
+        !isDatabaseElement(c) &&
+        !isQueueElement(c) &&
+        !isOwner(c) &&
+        !looksLikeAcl(c) &&
+        isEligible(c),
+    );
 
   // Stryker disable next-line ConditionalExpression
   if (candidates.length === 0) return undefined;
@@ -232,6 +248,7 @@ export const resolveRedirectTarget = (
   ruleName: string,
   planned: PlannedRelations,
   removed: PlannedRelations = new Map(),
+  isEligible: (element: Element) => boolean = () => true,
 ): Element | undefined => {
   const accessorBoundary = elementBoundaryMap.get(accessor.name);
   const dbBoundary = elementBoundaryMap.get(db.name);
@@ -242,6 +259,10 @@ export const resolveRedirectTarget = (
     accessorBoundary !== dbBoundary;
 
   const unlessCycle = (target: Element): Element | undefined => {
+    if (!isEligible(target)) {
+      consola.warn(`fix ${ruleName}: ${namelessWarning(target.label)}`);
+      return undefined;
+    }
     if (!reaches(model, target.name, accessor.name, planned, removed)) {
       planRelation(planned, accessor.name, target.name);
       return target;
@@ -262,6 +283,7 @@ export const resolveRedirectTarget = (
     isOwner,
     model,
     elementBoundaryMap,
+    isEligible,
   );
 
   if (!publicApi) {

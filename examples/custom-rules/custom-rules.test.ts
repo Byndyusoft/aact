@@ -1,4 +1,5 @@
 import { load } from "../../src/formats/plantuml/load";
+import { parseSource } from "../../src/formats/structurizr/parser";
 import type { Model } from "../../src/model";
 import { bcIsolationRule } from "./rules/bcIsolation";
 import { requireOwnerTagRule } from "./rules/requireOwnerTag";
@@ -41,6 +42,33 @@ describe("custom-rules example", () => {
       });
       expect(violations.length).toBeGreaterThan(1);
     });
+  });
+
+  it("bcIsolation reads relations of systems with containers inside", () => {
+    const { model: nested } = parseSource(
+      `workspace {
+  model {
+    shop = softwareSystem "Shop" {
+      tags "bc:shop"
+      api = container "API" "" "" "bc:shop"
+    }
+    crm = softwareSystem "CRM" {
+      tags "bc:crm"
+      web = container "Web" "" "" "bc:crm"
+    }
+    shop -> crm "both levels"
+    api -> web "both levels"
+    crm -> shop "only here"
+  }
+}`,
+      "w.dsl",
+    );
+    expect(
+      bcIsolationRule.check(nested).map((v) => [v.target, v.targetKind]),
+    ).toEqual([
+      ["api", "element"],
+      ["crm", "boundary"],
+    ]);
   });
 
   describe("requireOwnerTag", () => {

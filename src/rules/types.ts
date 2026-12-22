@@ -125,6 +125,12 @@ export interface FixContext<O = unknown> {
    * need it; without it they withhold the fix.
    */
   readonly readSource?: (file: string) => string | undefined;
+  /**
+   * Position of a source offset in the text as it was read, included files
+   * in place. An element has to be declared before a relation names it, so
+   * fixes compare declarations of different files with it.
+   */
+  readonly readingOrder?: (file: string, offset: number) => number | undefined;
 }
 
 /**

@@ -45,6 +45,7 @@ import {
   BangRelationshipSelector,
   BangRelationshipsSelector,
   BangScript,
+  BareWord,
   Branding,
   Component,
   Configuration,
@@ -1110,22 +1111,46 @@ const CASE_INSENSITIVE_KEYWORDS: ReadonlyMap<string, TokenType> = new Map([
   ["group", Group],
 ]);
 
+/** `model = container "Model"`, `model -> views`: next to `=` or an arrow
+ *  a keyword is an identifier. `this` keeps its meaning. */
+const isNameSlot = (tokens: readonly IToken[], i: number): boolean => {
+  const { tokenType, image } = tokens[i];
+  if (
+    tokenType.name === "This" ||
+    !/^\w/u.test(image) ||
+    !tokenType.CATEGORIES?.includes(BareWord)
+  )
+    return false;
+  const next = tokens[i + 1]?.tokenType;
+  return (
+    next === Equals ||
+    next === Relationship ||
+    tokens[i - 1]?.tokenType === Relationship
+  );
+};
+
 export const normalizeKeywordCase = (tokens: readonly IToken[]): IToken[] => {
-  return tokens.map((t) => {
+  return tokens.map((t, i) => {
+    if (isNameSlot(tokens, i))
+      return t.tokenType === Identifier ? t : retag(t, Identifier);
     if (t.tokenType.name !== "Identifier") return t;
     const keyword = CASE_INSENSITIVE_KEYWORDS.get(t.image.toLowerCase());
-    if (!keyword) return t;
-    // Re-tag the token. Chevrotain matches tokens via the numeric
-    // `tokenTypeIdx` for speed, so we must update BOTH that and the
-    // `tokenType` reference. Copy rather than mutate so the original
-    // lexer array isn't disturbed.
-    const idxKey = "tokenTypeIdx";
-    return {
-      ...t,
-      tokenType: keyword,
-      [idxKey]: (keyword as TokenType & { tokenTypeIdx?: number }).tokenTypeIdx,
-    } as IToken;
+    return keyword ? retag(t, keyword) : t;
   });
+};
+
+/**
+ * Chevrotain matches tokens via the numeric `tokenTypeIdx` for speed, so
+ * BOTH that and the `tokenType` reference are set. A copy, so the original
+ * lexer array isn't disturbed.
+ */
+const retag = (token: IToken, tokenType: TokenType): IToken => {
+  const idxKey = "tokenTypeIdx";
+  return {
+    ...token,
+    tokenType,
+    [idxKey]: (tokenType as TokenType & { tokenTypeIdx?: number }).tokenTypeIdx,
+  } as IToken;
 };
 
 export const stripInlineDirectives = (tokens: readonly IToken[]): IToken[] => {

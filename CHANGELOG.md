@@ -79,7 +79,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in the new optional `Boundary.relations`, and `Relation.to` may name a
   boundary. `crud`, `dbPerService`, `acl`, `apiGateway`, `acyclic`,
   `cohesion`, `stableDependencies` and `commonReuse` read them, and may
-  report more on Structurizr models; `analyze`, `diff`, `generate` and `aact view` show them. A dependency
+  report more on Structurizr and PlantUML models; `analyze`, `diff`,
+  `generate` and `aact view` show them. A dependency
   written on both levels counts once, on the lower one. `--fix` only
   reports what it finds there. The codes
   `relationship-source-not-represented` and
@@ -91,10 +92,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on a container is not counted as the coupling of its parts, and a
   parent is no longer compared with children whose elements take part in
   no relation.
-- **Custom rules: `Relation.to` may now name a boundary**, so
-  `model.elements[relation.to]` can be `undefined` where it never was for
-  Structurizr. Use the new `endOf(model, relation)`, which returns the
-  element or the boundary, or keep `targetOf` and skip `undefined`.
+- **Custom rules have to read relations of boundaries too.** Some are now
+  in `Boundary.relations`, so a rule that walks `model.elements` misses
+  them, and `Relation.to` may name a boundary, so
+  `model.elements[relation.to]` can be `undefined` where it never was. Use
+  the new `allRelations(model)` and `endOf(model, relation)`;
+  `nestingOf(model).isDetailed` tells a relation that is repeated on a
+  lower level. The custom rules guide shows how.
 - **A component has the role of its container.** Inside a container that
   is a repo or an ACL, components are no longer told to add one, and
   `apiGateway` and `crud` check them as part of it. `dbPerService` counts
@@ -105,10 +109,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with `relation-to-own-part`, as Structurizr rejects it.
 - **An empty `aact.technology` label in Compose** means "no technology",
   as it already did in Kubernetes. It used to fall back to the image.
-- **`analyze` reads relations once** instead of once per boundary: 75 ms
-  instead of 3.2 s on 20,000 elements, 1,000 boundaries and 100,000
-  relations. When several cycles are equally short, `smallest` is now the
+- **`analyze` reads relations once** instead of once per boundary, which
+  makes it over ten times faster on models with a thousand boundaries.
+  The `async` and `sync` tags are read whatever their case, as the rules
+  do. When several cycles are equally short, `smallest` is now the
   one declared first.
+- `apiGateway` no longer reports an ACL that calls an external person, and
+  `stableDependencies` does not count a relation of an element to itself.
+- **More than one source on the command line** is an error. `aact check
+*.puml` used to check the first file and report on it alone.
+- **Structurizr `!identifiers` and `!var` apply from where they are
+  written**, as in Structurizr. They used to apply to the whole file.
 - `diff` against a git ref starts one git process less.
 
 ### Fixed
@@ -133,6 +144,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error in places; a boundary reopened with new content could list
   grandchildren as its own elements.
 
+- Structurizr: a keyword used as an identifier (`model = container "…"`)
+  and a text block outside `!const` were errors. An unclosed `{` and an
+  unknown keyword are now named, with their position.
+- `generate --format structurizr` turned databases and queues into plain
+  containers when neither technology nor name told what they are; they now
+  get the `Database` or `Queue` tag. Perspective names with spaces are
+  quoted.
+- Kubernetes: a Service is looked up in the caller's namespace, or the one
+  in its address. With two Services of the same name the last one won.
+- PlantUML: `!include $file` was skipped without a word.
 - Structurizr forms the reference parser accepts were syntax errors: an
   unquoted workspace name, `!docs .`, a string left unclosed at the end
   of a line, and an archetype used without an identifier
@@ -143,7 +164,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `--fix` on Structurizr no longer writes what Structurizr rejects: a
   relation to an element without an identifier, a second relation with
   the same ends and description, or a rewired relation that a `dynamic`
-  view still shows. The first and the last are reported instead.
+  view or an identifier (`r1 = a -> b`) still refers to. The first and
+  the last are reported instead. A relation is never written above the
+  declaration of what it names.
+- `--fix` lost the link, properties and tags of a relation it moved or
+  merged, and could pick an ACL as the API to reach a database through.
 - `crud --fix` could call a repo whose declaration was skipped because of
   another fix, which rolled everything back.
 - `crud --fix` gave two databases such as `orders_db` and

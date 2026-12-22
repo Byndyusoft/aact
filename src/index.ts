@@ -65,6 +65,7 @@ export {
   type LoadableFormat,
   type LoadResult,
   type RelationDeclOptions,
+  type SourceSpan,
   type TextEdit,
 } from "./formats/types";
 // Explicit re-export — `isDuplicateElement` stays internal as a validation

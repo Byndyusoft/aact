@@ -3,6 +3,7 @@ import { hostsInEnvVar } from "../_shared/envRefs";
 import { parseCsvTags } from "../_shared/tags";
 import { getPodSpec } from "./classify";
 import type { ServiceMap } from "./serviceMap";
+import { resolveService } from "./serviceMap";
 import type { ParsedManifest, ResolvedAnnotationKeys } from "./types";
 
 /**
@@ -25,18 +26,26 @@ import type { ParsedManifest, ResolvedAnnotationKeys } from "./types";
  * автоматически (Set on target name + skip self).
  */
 
+interface ServiceAddress {
+  readonly name: string;
+  readonly namespace?: string;
+}
+
 /**
- * Service names a host may stand for inside the cluster:
- *   orders-svc                               → orders-svc
- *   orders-svc.shop / orders-svc.shop.svc…   → orders-svc
- *   kafka-0.kafka.shop.svc…  (StatefulSet)   → kafka
+ * Services a host may stand for inside the cluster:
+ *   orders-svc                               → orders-svc, own namespace
+ *   orders-svc.shop / orders-svc.shop.svc…   → orders-svc in shop
+ *   kafka-0.kafka.shop.svc…  (StatefulSet)   → kafka in shop
  * A public domain (`api.example.com`) is none of them.
  */
-const serviceCandidates = (host: string): readonly string[] => {
+const serviceCandidates = (host: string): readonly ServiceAddress[] => {
   const parts = host.split(".");
-  if (parts.length <= 2) return [host, parts[0]];
-  if (parts[2] === "svc") return [parts[0]];
-  if (parts[3] === "svc") return [parts[1]];
+  if (parts.length === 1) return [{ name: host }];
+  // A Service name has no dots, but an external one is matched as written.
+  if (parts.length === 2)
+    return [{ name: host }, { name: parts[0], namespace: parts[1] }];
+  if (parts[2] === "svc") return [{ name: parts[0], namespace: parts[1] }];
+  if (parts[3] === "svc") return [{ name: parts[1], namespace: parts[2] }];
   return [];
 };
 
@@ -126,28 +135,21 @@ const getContainerEnvVars = (
   });
 };
 
-/**
- * Resolve один env value → set of target element names через ServiceMap.
- * Один env var может разрешаться в несколько workload'ов если несколько
- * Service'ов имеют такое же name (теоретически возможно в разных ns —
- * сейчас flat lookup).
- */
+/** Elements one env value leads to, seen from a workload in `from`. */
 const resolveEnvValueTargets = (
   name: string,
   value: string,
   serviceMap: ServiceMap,
-): readonly string[] => {
-  const targets = new Set<string>();
-  for (const candidate of hostsInEnvVar(name, value).flatMap((host) =>
-    serviceCandidates(host),
-  )) {
-    const matched = serviceMap.byName.get(candidate);
-    if (matched) {
-      for (const target of matched) targets.add(target);
-    }
-  }
-  return [...targets];
-};
+  from: string | undefined,
+): readonly string[] => [
+  ...new Set(
+    hostsInEnvVar(name, value)
+      .flatMap((host) => serviceCandidates(host))
+      .flatMap((service) =>
+        resolveService(serviceMap, service.name, service.namespace, from),
+      ),
+  ),
+];
 
 const makeRelation = (to: string): Relation =>
   Object.freeze({
@@ -181,7 +183,12 @@ export const buildRelationsFor = (
   // Env-var heuristic
   const targets = new Set<string>();
   for (const [name, value] of getContainerEnvVars(manifest, sources)) {
-    for (const target of resolveEnvValueTargets(name, value, serviceMap)) {
+    for (const target of resolveEnvValueTargets(
+      name,
+      value,
+      serviceMap,
+      manifest.metadata.namespace,
+    )) {
       if (target !== sourceElementName) targets.add(target);
     }
   }

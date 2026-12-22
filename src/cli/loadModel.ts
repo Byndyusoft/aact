@@ -233,7 +233,7 @@ export const loadModel = async (config: AactConfig): Promise<LoadResult> => {
       }
       throw new ToolError(
         "model.sourceNotFound",
-        `Architecture file not found: ${config.source.path}. Update source.path in aact.config.ts or run \`aact init\` to scaffold a starter.`,
+        `Architecture file not found: ${config.source.path}. Check the path given to aact (an argument, or source.path in aact.config.ts) or run \`aact init\` to scaffold a starter.`,
         { path: config.source.path },
       );
     }

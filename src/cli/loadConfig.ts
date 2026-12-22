@@ -379,6 +379,14 @@ export const loadAndValidateConfig = async (
     );
   }
 
+  if (isAbsent(raw) && configFile !== null && existsSync(configFile)) {
+    throw new ToolError(
+      "config.missingSource",
+      `${configFile} is empty. Set \`source\` to the architecture file, e.g. \`source: "./architecture.puml"\`.`,
+      { path: configFile },
+    );
+  }
+
   if (isAbsent(raw)) {
     throw new ToolError(
       "config.missingSource",

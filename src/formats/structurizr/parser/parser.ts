@@ -74,7 +74,6 @@ import {
   Tag,
   Tags,
   Technology,
-  TextBlock,
   This,
   Url,
   UrlLiteral,
@@ -487,10 +486,7 @@ class StructurizrParser extends CstParser {
     // Any word names a constant — `!var name abc` is legal even though
     // `name` is a keyword elsewhere — quoted or not.
     this.CONSUME1(Value, { LABEL: "name" });
-    this.OR([
-      { ALT: () => this.CONSUME2(Value, { LABEL: "value" }) },
-      { ALT: () => this.CONSUME(TextBlock, { LABEL: "valueTextBlock" }) },
-    ]);
+    this.CONSUME2(Value, { LABEL: "value" });
   });
 
   private varDirective = this.RULE("varDirective", () => {
@@ -498,10 +494,7 @@ class StructurizrParser extends CstParser {
     // Any word names a constant — `!var name abc` is legal even though
     // `name` is a keyword elsewhere — quoted or not.
     this.CONSUME1(Value, { LABEL: "name" });
-    this.OR([
-      { ALT: () => this.CONSUME2(Value, { LABEL: "value" }) },
-      { ALT: () => this.CONSUME(TextBlock, { LABEL: "valueTextBlock" }) },
-    ]);
+    this.CONSUME2(Value, { LABEL: "value" });
   });
 
   private identifiersDirective = this.RULE("identifiersDirective", () => {

@@ -92,10 +92,15 @@ export const findKustomization = async (
   return found === undefined ? undefined : path.join(directory, found);
 };
 
+/** A base used twice on every level doubles the build with each of them. */
+const MAX_RUNS = 5000;
+
 class KustomizeBuild {
   /** Set when a resource was left to an earlier build: patches for it
    *  have nothing to apply to, which is not worth a warning. */
   private incomplete = false;
+
+  private runs = 0;
 
   constructor(private readonly host: KustomizeHost) {}
 
@@ -115,6 +120,11 @@ class KustomizeBuild {
     if (!this.host.claim(file)) {
       this.incomplete = true;
       return;
+    }
+    if (++this.runs > MAX_RUNS) {
+      throw new Error(
+        `Kustomize build of ${stack[0] ?? file} uses more than ${MAX_RUNS} kustomizations (at ${file}) — the same bases are probably included repeatedly.`,
+      );
     }
     const spec = await readKustomization(file);
     const directory = path.dirname(file);
@@ -154,7 +164,9 @@ class KustomizeBuild {
       // Either a path or the patch itself.
       const inline = entry.includes("\n") || /^\s*\{/u.test(entry);
       const text = inline ? entry : await this.read(entry, directory, file);
-      if (text !== undefined) this.patch(text, undefined, file, resources);
+      const source = inline ? undefined : path.resolve(directory, entry);
+      if (text !== undefined)
+        this.patch(text, undefined, file, resources, source);
     }
     await this.patchList(spec.patches, file, directory, resources);
 
@@ -325,19 +337,31 @@ class KustomizeBuild {
         (typeof file === "string"
           ? await this.read(file, directory, from)
           : undefined);
-      if (text !== undefined) this.patch(text, target, from, resources);
+      const source =
+        typeof patch !== "string" && typeof file === "string"
+          ? path.resolve(directory, file)
+          : undefined;
+      if (text !== undefined) this.patch(text, target, from, resources, source);
     }
   }
 
-  /** The text is a strategic merge patch, or a list of JSON operations. */
+  /** The text is a strategic merge patch, or a list of JSON operations.
+   *  `source` is the file it was read from, unless written inline. */
   private patch(
     text: string,
     target: unknown,
     from: string,
     resources: Resource[],
+    source?: string,
   ): void {
     const documents = parseAllDocuments(text, YAML_PARSE_OPTIONS);
-    assertYamlParsed(documents, from, "Kustomize patch");
+    assertYamlParsed(
+      documents,
+      source ?? from,
+      source === undefined
+        ? "Kustomize patch (lines counted from its start)"
+        : "Kustomize patch",
+    );
     for (const document of documents) {
       const patch: unknown = documentToPlain(document);
       if (Array.isArray(patch)) {

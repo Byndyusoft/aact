@@ -26,7 +26,15 @@ import {
   ownCallers,
   SERVICE_KINDS,
 } from "./lib/elementRoles";
-import { insertLinesAfter, isWithin, replaceRelation } from "./lib/fixText";
+import {
+  distinctDescription,
+  insertLinesAfter,
+  isNameable,
+  movedRelation,
+  namelessWarning,
+  replaceRelation,
+  saysMoreThan,
+} from "./lib/fixText";
 import {
   DEFAULT_ACL_NAME_PATTERNS,
   matchesAnyName,
@@ -36,6 +44,8 @@ import {
   joinName,
   splitScopedName,
 } from "./lib/namingUtils";
+import type { ReadingOrder } from "./lib/sourceOrder";
+import { isBefore, isWithin } from "./lib/sourceOrder";
 import type {
   FixContext,
   FixResult,
@@ -117,13 +127,12 @@ const hasLocation = <T extends { readonly sourceLocation?: SourceLocation }>(
   x: T,
 ): x is Located<T> => x.sourceLocation !== undefined;
 
-/** `a` ends before `b` starts, in the same file. */
-const isBefore = (a: SourceLocation, b: SourceLocation): boolean =>
-  a.file === b.file && a.end.offset <= b.start.offset;
-
-/** The later of two declarations (the first when they are in different files). */
-const later = (a: SourceLocation, b: SourceLocation): SourceLocation =>
-  isBefore(a, b) ? b : a;
+/** The later of two declarations (the first when that can't be told). */
+const later = (
+  a: SourceLocation,
+  b: SourceLocation,
+  order: ReadingOrder | undefined,
+): SourceLocation => (isBefore(a, b, order) ? b : a);
 
 const locationKey = (loc: SourceLocation): string =>
   `${loc.file}\u0000${loc.end.offset}`;
@@ -180,13 +189,17 @@ const findFrontingAcl = (
  * if the callers are components of several containers, next to the first
  * of those. An ACL inside one container is not for the others to use.
  */
-const anchorOf = (model: Model, calls: readonly Call[]): Anchor => {
+const anchorOf = (
+  model: Model,
+  calls: readonly Call[],
+  order: ReadingOrder | undefined,
+): Anchor => {
   const consumers = calls.map((c) => c.consumer);
   const outer = consumers.filter((c) => !c.kind.startsWith("Component"));
   const [head, ...rest] = outer.length > 0 ? outer : consumers;
   let first = head;
   for (const consumer of rest) {
-    if (isBefore(consumer.sourceLocation, first.sourceLocation))
+    if (isBefore(consumer.sourceLocation, first.sourceLocation, order))
       first = consumer;
   }
   if (outer.length > 0) return first;
@@ -325,6 +338,15 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
         );
         continue;
       }
+      // The caller and the external system both get named in new relations.
+      const unnamed = [
+        element,
+        ...located.map((rel) => model.elements[rel.to]),
+      ].find((e) => !isNameable(e, ctx));
+      if (unnamed) {
+        consola.warn(`fix acl: ${namelessWarning(unnamed.label)}`);
+        continue;
+      }
       for (const rel of located) {
         const calls = byExternal.get(rel.to) ?? [];
         calls.push({ consumer: element, rel });
@@ -365,6 +387,10 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
       const fronting = findFrontingAcl(model, externalName, options);
       if (fronting) {
         if (!hasLocation(fronting)) continue;
+        if (!isNameable(fronting, ctx)) {
+          consola.warn(`fix acl: ${namelessWarning(fronting.label)}`);
+          continue;
+        }
         reuse(external, calls, fronting);
         continue;
       }
@@ -376,7 +402,7 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
         continue;
       }
       // Declared in the first caller's scope, named after what it wraps.
-      const anchor = anchorOf(model, calls);
+      const anchor = anchorOf(model, calls, ctx.readingOrder);
       const { scope } = splitScopedName(anchor.name);
       const { local } = splitScopedName(externalName);
       const acl = scope + joinName(local, "acl", convention);
@@ -422,7 +448,7 @@ const buildFixes = (
   ctx: FixContext<AclOptions>,
   tag: string,
 ): FixResult[] => {
-  const { model, syntax } = ctx;
+  const { model, syntax, readingOrder: order } = ctx;
   const blocks = new Map<string, Block>();
   // Plans that write into the same block must land together: one group.
   const groupOf = plans.map((_, i) => i);
@@ -477,9 +503,9 @@ const buildFixes = (
       // ACL takes both directions.
       const twoWay = rels.some((rel) => isBidirectional(model, consumer, rel));
       // A caller nested in the container the ACL follows comes before it.
-      const after = isWithin(consumer.sourceLocation, aclAt)
+      const after = isWithin(consumer.sourceLocation, aclAt, order)
         ? aclAt
-        : later(consumer.sourceLocation, aclAt);
+        : later(consumer.sourceLocation, aclAt, order);
       const at = block(after, index);
       const alreadyHops = consumer.relations.some((r) => r.to === plan.acl);
       if (!alreadyHops) {
@@ -500,23 +526,31 @@ const buildFixes = (
       for (const rel of rels) {
         // Several callers may use the external system for the same thing:
         // from the ACL that is one relation, and Structurizr rejects a
-        // second one with the same description. One over another protocol
-        // is kept apart by naming the protocol.
-        const alike = onward.filter(
-          (r) => (r.description ?? "") === (rel.description ?? ""),
+        // second one with the same description. One that says more, or
+        // over another protocol, is kept apart by its description.
+        const described = (label: string): Relation[] =>
+          onward.filter((r) => (r.description ?? "") === label);
+        const alike = described(rel.description ?? "");
+        const sameProtocol = alike.filter(
+          (r) => !rel.technology || r.technology === rel.technology,
         );
-        if (
-          alike.some((r) => !rel.technology || r.technology === rel.technology)
-        ) {
+        if (sameProtocol.some((r) => !saysMoreThan(rel, r))) {
           otherEdits[index].push({ kind: "remove", range: rel.sourceLocation });
           continue;
         }
-        onward.push(rel);
+        const hint =
+          (sameProtocol.length === 0 && rel.technology) || consumer.label;
+        const description =
+          alike.length > 0
+            ? distinctDescription(
+                rel.description,
+                hint,
+                (label) => described(label).length > 0,
+              )
+            : rel.description;
+        onward.push({ ...rel, description });
         const opts = {
-          description:
-            alike.length > 0
-              ? `${rel.description ?? ""} (${rel.technology})`.trim()
-              : rel.description,
+          description,
           technology: rel.technology,
           tags: rel.tags,
         };
@@ -525,9 +559,8 @@ const buildFixes = (
         // ahead of the ACL, it would reference an element not declared
         // yet, so it moves next to the hop instead.
         const inPlace =
-          !isWithin(rel.sourceLocation, consumer.sourceLocation) &&
-          (rel.sourceLocation.file !== aclAt.file ||
-            isBefore(aclAt, rel.sourceLocation));
+          !isWithin(rel.sourceLocation, consumer.sourceLocation, order) &&
+          isBefore(aclAt, rel.sourceLocation, order);
         if (inPlace) {
           otherEdits[index].push(
             replaceRelation(
@@ -544,12 +577,18 @@ const buildFixes = (
         } else {
           otherEdits[index].push({ kind: "remove", range: rel.sourceLocation });
           at.rels.push(
-            syntax.relationDecl(plan.acl, rel.to, {
-              ...opts,
-              ...(isBidirectional(model, consumer, rel)
-                ? { bidirectional: true }
-                : {}),
-            }),
+            movedRelation(
+              rel,
+              plan.acl,
+              rel.to,
+              {
+                ...opts,
+                ...(isBidirectional(model, consumer, rel)
+                  ? { bidirectional: true }
+                  : {}),
+              },
+              ctx,
+            ),
           );
         }
       }

@@ -10,6 +10,7 @@ import {
   joinPieces,
   parseErrorPosition,
   remapIncludedLocations,
+  sourceSpans,
 } from "../_shared/includeMap";
 import { SourceParseError } from "../_shared/sourceParseError";
 import type { LoadResult } from "../types";
@@ -204,7 +205,14 @@ interface Expansion {
   readonly stack: Set<string>;
   readonly constants: IncludeConstants;
   readonly extended: ExtendedState;
+  /** Files read and characters taken so far, against the budget. */
+  files: number;
+  chars: number;
 }
+
+/** Files that include the next one twice grow the text exponentially. */
+const MAX_INCLUDED_FILES = 10_000;
+const MAX_EXPANDED_CHARS = 64 * 1024 * 1024;
 
 const expandDslIncludes = async (
   filepath: string,
@@ -221,11 +229,21 @@ const expandDslIncludes = async (
     // A UTF-8 BOM stays in the text — the lexer skips it as whitespace,
     // so offsets keep matching the file on disk.
     let text = await readUtf8(absPath);
+    expansion.files += 1;
+    expansion.chars += text.length;
+    if (
+      expansion.files > MAX_INCLUDED_FILES ||
+      expansion.chars > MAX_EXPANDED_CHARS
+    ) {
+      throw new Error(
+        `Structurizr DSL !include expansion exceeds ${MAX_INCLUDED_FILES} files or ${MAX_EXPANDED_CHARS / 1024 / 1024} MiB of text at ${absPath} — a file is probably included repeatedly.`,
+      );
+    }
     const out: IncludePiece[] = [];
     const clause = findExtends(text);
     const parent = clause && (await expandParent(absPath, clause, expansion));
     if (clause && parent) {
-      out.push(...parent);
+      for (const piece of parent) out.push(piece);
       // Blanked, so every offset in the file stays as it is.
       const blank = " ".repeat(clause.end - clause.start);
       text = text.slice(0, clause.start) + blank + text.slice(clause.end);
@@ -275,7 +293,7 @@ const expandDslIncludes = async (
           "Structurizr DSL",
         );
       }
-      out.push(...expanded);
+      for (const piece of expanded) out.push(piece);
       if (newline && !(expanded.at(-1)?.text.endsWith("\n") ?? false)) {
         out.push({ text: newline });
       }
@@ -315,6 +333,8 @@ const loadFromDsl = async (filepath: string): Promise<LoadResult> => {
     stack: new Set(),
     constants: new Map(),
     extended,
+    files: 0,
+    chars: 0,
   });
   const expanded = joinPieces(filepath, pieces);
   const result = parseSource(expanded.text, filepath, {
@@ -337,11 +357,12 @@ const loadFromDsl = async (filepath: string): Promise<LoadResult> => {
       parseErrorPosition(filepath, expanded, result.parseErrors[0]),
     );
   }
-  return remapIncludedLocations(
+  const loaded: LoadResult = remapIncludedLocations(
     {
       model: result.model,
       issues: [...(extended.base?.issues ?? []), ...result.issues],
     },
     expanded,
   );
+  return { ...loaded, sources: sourceSpans(expanded) };
 };

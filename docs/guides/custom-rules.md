@@ -46,6 +46,41 @@ export const requireOwnerTagRule = defineRule({
 `defineRule` сохраняет литеральное `name` — за счёт этого `defineConfig` потом
 подставляет имя правила в типизированный `rules{}` и даёт автокомплит опций.
 
+## Системы и контейнеры со вложенными элементами
+
+Как только внутри контейнера нарисован хотя бы один компонент, контейнер
+переезжает из `model.elements` в `model.boundaries` (его уровень C4 — в
+`boundary.kind`). Поэтому `requireOwnerTag` выше перестанет его проверять. Если
+правило касается и таких контейнеров, пройдите ещё по `model.boundaries`:
+
+```ts
+const described = Object.values(model.boundaries).filter(
+  (b) => b.kind === "Container",
+);
+// нарушение на boundary: targetKind: "boundary"
+```
+
+Связь тоже может быть написана на системе или контейнере со вложенными
+элементами. Она лежит в `boundary.relations`, а `relation.to` может назвать
+boundary, и тогда `model.elements[relation.to]` — это `undefined`. Поэтому связи
+берите через помощники:
+
+```ts
+import { allRelations, endOf, nestingOf } from "aact";
+
+const { isDetailed } = nestingOf(model);
+for (const { from, relation } of allRelations(model)) {
+  // `shop -> crm` рядом с `shop.api -> crm.web` — та же зависимость,
+  // встроенные правила считают её один раз
+  if (isDetailed(from.name, relation)) continue;
+  const target = endOf(model, relation); // элемент или boundary
+  // …
+}
+```
+
+Так устроен
+[`bcIsolation`](../../examples/custom-rules/rules/bcIsolation.ts) из примера.
+
 ## Регистрация
 
 `aact.config.ts` подключает правила и настраивает их опции:

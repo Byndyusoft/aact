@@ -1,6 +1,9 @@
 import type { FormatSyntax, RelationDeclOptions } from "../../formats/types";
 import type { Element, Relation, SourceLocation } from "../../model";
+import { nestingOf } from "../../model";
 import type { FixContext, SourceEdit } from "../types";
+import { splitScopedName } from "./namingUtils";
+import { isBefore } from "./sourceOrder";
 
 /**
  * Layout helpers shared by the built-in fixes. They only look at the text
@@ -52,14 +55,34 @@ export const insertLinesAfter = (
   };
 };
 
-/** Whether `inner` lies inside `outer` (same file). */
-export const isWithin = (
-  inner: SourceLocation,
-  outer: SourceLocation,
+/**
+ * Whether a relation written elsewhere can name `element`: it has an
+ * identifier, and so does every parent its name is made of (`shop.db`).
+ */
+export const isNameable = (
+  element: Pick<Element, "name" | "sourceLocation">,
+  {
+    model,
+    syntax,
+    readSource,
+  }: Pick<FixContext, "model" | "syntax" | "readSource">,
 ): boolean =>
-  inner.file === outer.file &&
-  inner.start.offset >= outer.start.offset &&
-  inner.end.offset <= outer.end.offset;
+  [
+    element,
+    ...nestingOf(model)
+      .ancestorsOf(element.name)
+      .filter((name) => element.name.startsWith(`${name}.`))
+      .map((name) => model.boundaries[name]),
+  ].every((node) => {
+    const source =
+      node.sourceLocation && sourceAt(readSource, node.sourceLocation);
+    return (
+      source === undefined || syntax.canReference?.(node, source) !== false
+    );
+  });
+
+export const namelessWarning = (label: string): string =>
+  `"${label}" is declared without an identifier (or what it is nested in is), so a relation can't name it — give it one (\`name = …\`) and re-run`;
 
 /** `RelationDeclOptions.tags` as a list (a legacy plain string is one tag). */
 const tagList = (
@@ -75,42 +98,141 @@ export interface ReplaceRelationOptions {
   readonly keepBidirectional?: boolean;
 }
 
-/** Relations written so far in one fix run: from, to and description. */
-export type RewiredRelations = Set<string>;
+/** Relations written so far in one fix run, by from, to and description. */
+export type RewiredRelations = Map<string, RelationFacts>;
+
+type RelationFacts = Pick<Relation, "tags" | "link" | "sprite" | "properties">;
+
+/** Whether `rel` says something that is lost if only `kept` stays. */
+export const saysMoreThan = (
+  rel: RelationFacts,
+  kept: RelationFacts,
+): boolean =>
+  rel.tags.some((tag) => !kept.tags.includes(tag)) ||
+  (rel.link !== undefined && rel.link !== kept.link) ||
+  (rel.sprite !== undefined && rel.sprite !== kept.sprite) ||
+  Object.entries(rel.properties ?? {}).some(
+    ([key, value]) => kept.properties?.[key] !== value,
+  );
+
+/** `description (hint)`, or with a number when that is taken as well. */
+export const distinctDescription = (
+  description: string | undefined,
+  hint: string,
+  isTaken: (description: string) => boolean,
+): string => {
+  const base = `${description ?? ""} (${hint})`.trim();
+  let candidate = base;
+  let n = 1;
+  while (isTaken(candidate)) {
+    n += 1;
+    candidate = `${base} ${n}`;
+  }
+  return candidate;
+};
 
 /**
  * Point `rel` of `caller` at `to` instead. If the caller already has, or
  * this run already gave it, a relation there with the same description,
- * the old one just goes: Structurizr rejects two alike.
+ * Structurizr rejects a second one alike: the old one just goes, unless it
+ * says more — then its description tells the two apart.
  */
 export const redirectRelation = (
   rel: Relation & { readonly sourceLocation: SourceLocation },
-  caller: Pick<Element, "name" | "relations">,
-  to: string,
+  caller: Element,
+  to: Element | string,
   rewired: RewiredRelations,
-  syntax: FormatSyntax,
-  readSource?: ReadSource,
-): SourceEdit => {
-  const label = rel.description ?? "";
-  const key = JSON.stringify([caller.name, to, label]);
-  const isRepeated =
-    rewired.has(key) ||
-    caller.relations.some(
-      (r) => r.to === to && (r.description ?? "") === label,
+  ctx: Pick<FixContext, "syntax" | "readSource" | "readingOrder">,
+): SourceEdit[] => {
+  const target = typeof to === "string" ? to : to.name;
+  const keyOf = (label: string): string =>
+    JSON.stringify([caller.name, target, label]);
+  const existing = (label: string): RelationFacts | undefined =>
+    rewired.get(keyOf(label)) ??
+    caller.relations.find(
+      (r) => r.to === target && (r.description ?? "") === label,
     );
-  if (isRepeated) return { kind: "remove", range: rel.sourceLocation };
-  rewired.add(key);
-  return replaceRelation(
-    rel,
-    caller.name,
-    caller.name,
-    to,
-    // The DB protocol (SQL, PostgreSQL…) described the old edge; the new
-    // one is a call to a repo or a service, so it is dropped.
-    { description: rel.description, tags: rel.tags },
-    syntax,
-    readSource,
+  const same = existing(rel.description ?? "");
+  if (same && !saysMoreThan(rel, same))
+    return [{ kind: "remove", range: rel.sourceLocation }];
+  const description = same
+    ? distinctDescription(
+        rel.description,
+        splitScopedName(rel.to).local,
+        (label) => existing(label) !== undefined,
+      )
+    : rel.description;
+  rewired.set(keyOf(description ?? ""), rel);
+  // The DB protocol (SQL, PostgreSQL…) described the old edge; the new one
+  // is a call to a repo or a service, so it is dropped.
+  const opts = { description, tags: rel.tags };
+
+  const declared = typeof to === "string" ? undefined : to.sourceLocation;
+  // An element has to be declared before a relation names it.
+  if (declared && isBefore(rel.sourceLocation, declared, ctx.readingOrder)) {
+    return [
+      { kind: "remove", range: rel.sourceLocation },
+      insertLinesAfter(
+        declared,
+        [movedRelation(rel, caller.name, target, opts, ctx)],
+        ctx.readSource,
+      ),
+    ];
+  }
+  return [
+    replaceRelation(
+      rel,
+      caller.name,
+      caller.name,
+      target,
+      opts,
+      ctx.syntax,
+      ctx.readSource,
+    ),
+  ];
+};
+
+/**
+ * `rel` as `from → to`, to be written somewhere else: everything the
+ * author wrote stays, only the source is spelled out.
+ */
+export const movedRelation = (
+  rel: Relation & { readonly sourceLocation: SourceLocation },
+  from: string,
+  to: string,
+  opts: RelationDeclOptions,
+  { syntax, readSource }: Pick<FixContext, "syntax" | "readSource">,
+): string => {
+  const range = rel.sourceLocation;
+  const original = sourceAt(readSource, range)?.slice(
+    range.start.offset,
+    range.end.offset,
   );
+  const rewritten =
+    original &&
+    syntax.rewriteRelation?.(
+      original,
+      {
+        // No element has this name: the source is always written.
+        from: "",
+        to: rel.to,
+        description: rel.description,
+        technology: rel.technology,
+        tags: rel.tags,
+      },
+      {
+        from,
+        to,
+        description: opts.description,
+        technology: opts.technology,
+        tags: tagList(opts.tags) ?? [],
+        keepBidirectional: opts.bidirectional,
+      },
+    );
+  if (!rewritten) return syntax.relationDecl(from, to, opts);
+  // The new place brings its own indentation.
+  const indent = indentAt(readSource, range);
+  return rewritten.trimStart().replaceAll(`\n${indent}`, "\n");
 };
 
 /**
