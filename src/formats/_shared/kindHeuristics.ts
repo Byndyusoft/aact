@@ -77,10 +77,24 @@ const words = (text: string): string => {
   return ` ${parts.join(" ")} `;
 };
 
-const matchesAny = (text: string, patterns: readonly string[]): boolean => {
-  const padded = words(text);
-  return patterns.some((p) => padded.includes(` ${p} `));
-};
+/** `PostgreSQL client`, `Kafka consumer`: talks to a store, is not one. */
+const USER_OF_A_STORE: ReadonlySet<string> = new Set(
+  "client clients consumer consumers driver exporter listener producer producers publisher sdk streams subscriber worker".split(
+    " ",
+  ),
+);
+
+const matchesAny = (text: string, patterns: readonly string[]): boolean =>
+  // A list is read item by item: `Node.js, Kafka`.
+  text.split(/[,;|+&]/u).some((item) => {
+    const padded = words(item);
+    return patterns.some((p) => {
+      const at = padded.indexOf(` ${p} `);
+      if (at === -1) return false;
+      const next = padded.slice(at + p.length + 2).split(" ", 1)[0];
+      return !USER_OF_A_STORE.has(next);
+    });
+  });
 
 const hasTag = (
   tags: readonly string[] | undefined,

@@ -778,7 +778,22 @@ ${after}`;
       { acl: true },
     );
     expect(text).toContain('b -> email "Refunds"');
-    expect(skipped.join("\n")).toMatch(/inside s1.*dependency cycle/);
+    // Said of the ACL, which is there now.
+    expect(skipped.join("\n")).toMatch(/dependency cycle/);
+    await fs.writeFile(
+      path.join(dir, "w.dsl"),
+      workspace(systems('    s1 -> s2 "Asks"')),
+    );
+    const { diagnostics } = await executeCheck(
+      {
+        source: { type: "structurizr", path: path.join(dir, "w.dsl") },
+        rules: { acl: true },
+      },
+      { "dry-run": true },
+    );
+    expect((diagnostics ?? []).map((d) => d.message).join("\n")).toMatch(
+      /inside s1.*dependency cycle/,
+    );
   });
 
   it("finds an ACL whose name differs in case", async () => {

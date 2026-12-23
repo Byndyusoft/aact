@@ -618,16 +618,30 @@ const place = (model: Model): Placement => {
 /*  Emission                                                           */
 /* ------------------------------------------------------------------ */
 
+/** The kind a loader gives the element, by its technology, name and tags. */
+const readsAs = (element: Element, label: string): Element["kind"] => {
+  const infer = COMPONENT_KINDS.has(element.kind)
+    ? inferComponentKind
+    : inferKindFromTechnology;
+  return infer(element.technology, label, element.tags);
+};
+
+/** No tag says "not a database", so these can only be reported. */
+const readAsStores = (model: Model): string[] =>
+  Object.values(model.elements)
+    .filter(
+      (e) =>
+        (e.kind === "Container" || e.kind === "Component") &&
+        readsAs(e, e.label) !== e.kind,
+    )
+    .map((e) => e.name);
+
 /**
  * The DSL has no database or queue keyword. When neither the technology nor
  * the name tells, the tag Structurizr users style cylinders by does.
  */
 const kindTagFor = (element: Element, label: string): string | undefined => {
-  const infer = COMPONENT_KINDS.has(element.kind)
-    ? inferComponentKind
-    : inferKindFromTechnology;
-  if (infer(element.technology, label, element.tags) === element.kind)
-    return undefined;
+  if (readsAs(element, label) === element.kind) return undefined;
   if (element.kind.endsWith("Db")) return "Database";
   return element.kind.endsWith("Queue") ? "Queue" : undefined;
 };
@@ -903,8 +917,18 @@ export const generate = (
     "",
   ].join("\n");
 
+  const stores = readAsStores(model);
   const issues = [
     ...placementIssues(placement),
+    ...(stores.length > 0
+      ? [
+          issue(
+            "kinds-ambiguous",
+            "Structurizr DSL has no keyword for databases and queues; by their technology or name these read back as one",
+            stores,
+          ),
+        ]
+      : []),
     ...(dropped.length > 0
       ? [
           issue(

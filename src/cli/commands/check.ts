@@ -146,6 +146,11 @@ export interface CheckFixesApplied {
    */
   readonly skipped?: readonly CheckSkippedFix[];
   /**
+   * How many more fixes another `--fix` run would apply to the source as
+   * it is now. `0` means what remains has to be fixed by hand.
+   */
+  readonly fixableOnRerun?: number;
+  /**
    * Pre-fix snapshot for audit. In `--fix` mode `data.violations` and
    * `data.summary` reflect the **post-fix** state (so exitCode and
    * data agree); `before` carries what the command saw before any
@@ -769,7 +774,10 @@ interface ApplyFixesResult {
   readonly remainingSummary: CheckSummary;
   readonly writePath: string;
   readonly writtenPaths: readonly string[];
-  readonly conflictDiagnostics: readonly Diagnostic[];
+  readonly rejected: readonly EditGroupRejection[];
+  /** The fixed source, as loaded and checked again. */
+  readonly after: LoadResult;
+  readonly afterResults: readonly RuleResult[];
 }
 
 /** `edit` with its inserted lines ending in CRLF when the file uses CRLF. */
@@ -829,17 +837,32 @@ const badFixEdit = (
   );
 };
 
+/** What to do about a skipped fix, given what is left after the others. */
+const skippedFixAdvice = (
+  ruleId: string,
+  remaining: readonly CheckViolation[],
+  fixableOnRerun: number | undefined,
+): string => {
+  if (!remaining.some((v) => v.ruleId === ruleId)) return "";
+  return fixableOnRerun === 0
+    ? " Another run would not apply it either — fix it by hand."
+    : " Re-run `aact check --fix` to retry it against the updated source.";
+};
+
 const conflictDiagnostic = (
   fixes: readonly FixResult[],
   rejection: EditGroupRejection,
+  remaining: readonly CheckViolation[],
+  fixableOnRerun: number | undefined,
 ): Diagnostic => {
   const fix = fixes[rejection.group];
+  const advice = skippedFixAdvice(fix.ruleId, remaining, fixableOnRerun);
   const fixContext = { rule: fix.ruleId, fix: fix.description };
   if (rejection.reason === "requires") {
     const required = fixes[rejection.requiredGroup];
     return {
       kind: "fix.editConflict",
-      message: `Skipped the ${fix.ruleId} fix "${fix.description}": it shares edits with the ${required.ruleId} fix "${required.description}", which was skipped. Re-run \`aact check --fix\` to retry it.`,
+      message: `Skipped the ${fix.ruleId} fix "${fix.description}": it shares edits with the ${required.ruleId} fix "${required.description}", which was skipped.${advice}`,
       severity: "warning",
       context: {
         ...fixContext,
@@ -861,7 +884,7 @@ const conflictDiagnostic = (
     // possible). The `context` record keeps absolute `formatLocation`
     // strings so JSON / SARIF consumers can round-trip back to the file
     // system without guessing cwd.
-    message: `Skipped the ${fix.ruleId} fix "${fix.description}" whole: its ${rejection.skipped.kind} at ${formatLocationDisplay(skippedLoc)} overlaps ${against} (${rejection.conflictsWith.kind} at ${formatLocationDisplay(keptLoc)}). Re-run \`aact check --fix\` to retry it against the updated source.`,
+    message: `Skipped the ${fix.ruleId} fix "${fix.description}" whole: its ${rejection.skipped.kind} at ${formatLocationDisplay(skippedLoc)} overlaps ${against} (${rejection.conflictsWith.kind} at ${formatLocationDisplay(keptLoc)}).${advice}`,
     severity: "warning",
     context: {
       ...fixContext,
@@ -954,14 +977,6 @@ const applyFixes = async (
     description: fixes[index].description,
   }));
 
-  // A skipped fix is not silent: `--fix` would otherwise become a "wrote
-  // the file but some rules didn't land" trap. Warning rather than error
-  // keeps the loop usable — re-running `check --fix` either re-emits the
-  // skipped fix against the new source or shows it's no longer needed.
-  const conflictDiagnostics: Diagnostic[] = selection.rejected.map((r) =>
-    conflictDiagnostic(fixes, r),
-  );
-
   // Re-check тот же файл после write — иначе false-green CI скрывает
   // non-fixable violations. v2 имел short-circuit для JSON→DSL flow,
   // но JSON-source теперь refused upstream — re-load всегда возможен.
@@ -980,20 +995,15 @@ const applyFixes = async (
   // the edits' offsets index into the old text.
   for (const [file] of written)
     await assertUnchanged(file, originals.get(file)!);
-  let reModel: Model;
-  let reIssues: readonly ModelIssue[];
+  let after: LoadResult;
   try {
-    ({ model: reModel, issues: reIssues } = await withInterruptRestore(
-      originals,
-      touched,
-      async () => {
-        for (const [file, content] of written) {
-          touched.push(file);
-          await writeFileAtomic(file, content);
-        }
-        return loadModel(config);
-      },
-    ));
+    after = await withInterruptRestore(originals, touched, async () => {
+      for (const [file, content] of written) {
+        touched.push(file);
+        await writeFileAtomic(file, content);
+      }
+      return loadModel(config);
+    });
   } catch (error) {
     await restore();
     throw error;
@@ -1002,7 +1012,7 @@ const applyFixes = async (
   // it drops, a reference it can't resolve) silently loses architecture —
   // the re-check would even look cleaner. Treat that as a failed fix: put
   // every file back and stop with a tool error instead of claiming success.
-  const broken = newIssues(issuesBefore, reIssues);
+  const broken = newIssues(issuesBefore, after.issues);
   if (broken.length > 0) {
     await restore();
     const details = broken.map((i) => issueToDiagnostic(i).message);
@@ -1012,9 +1022,9 @@ const applyFixes = async (
       { issues: String(broken.length), first: details[0] },
     );
   }
-  const reResults = runRules(reModel, config.rules, effective);
-  const remainingViolations = flattenViolations(reResults, reModel);
-  const remainingSummary = buildSummary(reResults);
+  const afterResults = runRules(after.model, config.rules, effective);
+  const remainingViolations = flattenViolations(afterResults, after.model);
+  const remainingSummary = buildSummary(afterResults);
   return {
     applied,
     skipped,
@@ -1023,8 +1033,55 @@ const applyFixes = async (
     remainingSummary,
     writePath,
     writtenPaths: written.map(([file]) => file),
-    conflictDiagnostics,
+    rejected: selection.rejected,
+    after,
+    afterResults,
   };
+};
+
+/**
+ * What a second `--fix` would do with the fixed source. The first run
+ * plans every fix against the original text, so a fix it skipped or
+ * withheld may be possible now — or not, and then advice to re-run sends
+ * people in circles.
+ */
+const planRerun = async (
+  { after, afterResults }: Pick<ApplyFixesResult, "after" | "afterResults">,
+  config: AactConfig,
+  syntax: FormatSyntax,
+  effective: readonly RuleDefinition[],
+): Promise<
+  { fixable: number; warnings: readonly Diagnostic[] } | undefined
+> => {
+  if (afterResults.every((r) => r.violations.length === 0))
+    return { fixable: 0, warnings: [] };
+  try {
+    const entry = config.source.path;
+    const snapshot = await snapshotSources(after.model, entry);
+    const { result: generated, warnings } = captureFixWarnings(() =>
+      generateFixes(
+        after.model,
+        afterResults,
+        config.rules,
+        syntax,
+        effective,
+        entry,
+        after,
+        snapshot,
+      ),
+    );
+    const { fixes, requires } = generated;
+    const { accepted } = selectEditGroups(
+      fixes.map((f, i) => ({ edits: f.edits, requires: requires[i] })),
+      (file) => snapshot.get(path.resolve(file)) ?? "",
+    );
+    const fixable = accepted.filter((i) => fixes[i].edits.length > 0).length;
+    return { fixable, warnings };
+  } catch {
+    // The files are written and checked: a custom rule that fails on them
+    // only leaves this hint out.
+    return undefined;
+  }
 };
 
 // -----------------------------------------------------------------------------
@@ -1089,7 +1146,10 @@ const captureFixWarnings = <T>(
   run: () => T,
 ): { readonly result: T; readonly warnings: readonly Diagnostic[] } => {
   const warnings: Diagnostic[] = [];
-  const saved = consola.options.reporters;
+  const { reporters: saved, throttle } = consola.options;
+  // Consola holds back a message repeated within a second and prints it
+  // later, past this capture.
+  consola.options.throttle = 0;
   consola.setReporters([
     {
       log: (entry) => {
@@ -1097,6 +1157,7 @@ const captureFixWarnings = <T>(
         // notes ("picked X as the owner") are not skips.
         if (entry.level > 1) return;
         const message = entry.args.map(String).join(" ");
+        if (warnings.some((w) => w.message === message)) return;
         const rule = /^fix (\S+):/u.exec(message)?.[1];
         warnings.push({
           kind: "fix.skipped",
@@ -1111,6 +1172,7 @@ const captureFixWarnings = <T>(
     return { result: run(), warnings };
   } finally {
     consola.setReporters(saved);
+    consola.options.throttle = throttle;
   }
 };
 
@@ -1157,7 +1219,7 @@ const modelFiles = (model: Model): Set<string> => {
 const snapshotSources = async (
   model: Model,
   entry: string,
-  entryBefore: string | undefined,
+  entryBefore?: string,
 ): Promise<Map<string, string>> => {
   const snapshot = new Map<string, string>();
   const entryPath = path.resolve(entry);
@@ -1246,6 +1308,8 @@ export const executeCheck = async (
 
   let suggestedFixes: readonly FixResult[] = [];
   let generatedFixes: GeneratedFixes | undefined;
+  let fixSyntax: FormatSyntax | undefined;
+  let fixWarnings: readonly Diagnostic[] = [];
   if (violations.length > 0) {
     const fixCap = await resolveFixCapability(config);
     // Fixes are computed in every mode (they ship in `suggestedFixes`), but
@@ -1256,6 +1320,7 @@ export const executeCheck = async (
     }
     if (fixCap.capability) {
       const { syntax } = fixCap.capability;
+      fixSyntax = syntax;
       const { result: generated, warnings } = captureFixWarnings(() =>
         generateFixes(
           model,
@@ -1272,7 +1337,7 @@ export const executeCheck = async (
       generatedFixes = generated;
       // Same reasoning as unsupportedFix above: why a fix was withheld only
       // matters to someone asking for fixes.
-      if (mode !== "check") diagnostics.push(...warnings);
+      if (mode !== "check") fixWarnings = warnings;
     }
   }
 
@@ -1283,10 +1348,12 @@ export const executeCheck = async (
   // audit. Outside `--fix` these stay pointing at the initial run.
   let finalViolations: readonly CheckViolation[] = violations;
   let finalSummary: CheckSummary = summary;
+  let conflicts: readonly Diagnostic[] = [];
   if (
     mode === "fix" &&
     snapshot &&
     generatedFixes &&
+    fixSyntax &&
     suggestedFixes.length > 0
   ) {
     const result = await applyFixes(
@@ -1296,6 +1363,12 @@ export const executeCheck = async (
       issues,
       snapshot,
     );
+    const rerun =
+      result.applied > 0
+        ? await planRerun(result, config, fixSyntax, effective)
+        : undefined;
+    // What was withheld at first may have been fixed since, or be fixable.
+    if (rerun) fixWarnings = rerun.warnings;
     const { resolved, introduced } = compareViolations(
       violations,
       result.remainingViolations,
@@ -1308,6 +1381,7 @@ export const executeCheck = async (
       writePath: result.writePath,
       writtenPaths: result.writtenPaths,
       ...(result.skipped.length > 0 ? { skipped: result.skipped } : {}),
+      ...(rerun ? { fixableOnRerun: rerun.fixable } : {}),
       before: { violations, summary },
     };
     finalViolations = result.remainingViolations;
@@ -1316,8 +1390,16 @@ export const executeCheck = async (
     // the whole point of moving from string-matching to range-based
     // edits. Each conflict is its own diagnostic so the user can see
     // exactly what landed and what didn't.
-    diagnostics.push(...result.conflictDiagnostics);
+    conflicts = result.rejected.map((rejection) =>
+      conflictDiagnostic(
+        suggestedFixes,
+        rejection,
+        result.remainingViolations,
+        rerun?.fixable,
+      ),
+    );
   }
+  diagnostics.push(...fixWarnings, ...conflicts);
 
   const ruleCatalogue = buildRuleCatalogue(config.rules, effective);
   const mergedRules = generatedFixes?.mergedRules ?? {};
@@ -1735,11 +1817,14 @@ const renderAppliedFixLine = (
   fix: FixResult,
   alsoResolves: readonly string[],
   skipped: boolean,
+  retry: boolean,
   sink: NodeJS.WritableStream,
 ): void => {
   if (skipped) {
+    const advice = retry ? " — re-run --fix" : "";
+    const note = colors.dim(`(skipped: overlaps another fix${advice})`);
     sink.write(
-      `  ${colors.yellow("✗")}  ${colors.yellow(fix.ruleId)}  ${fix.description}  ${colors.dim("(skipped: overlaps another fix — re-run --fix)")}\n`,
+      `  ${colors.yellow("✗")}  ${colors.yellow(fix.ruleId)}  ${fix.description}  ${note}\n`,
     );
     return;
   }
@@ -1799,7 +1884,14 @@ const renderFixOutcomeBox = (
   const wrote = colors.dim(
     `wrote ${written.map((p) => formatDisplayPath(p)).join(", ")}`,
   );
-  const headline = parts.join(colors.dim(" · ")) + "\n" + wrote;
+  const rerun = applied.fixableOnRerun ?? 0;
+  const moreLabel = rerun === 1 ? "fix" : "fixes";
+  const more =
+    rerun > 0
+      ? "\n" +
+        colors.dim(`${rerun} more ${moreLabel} possible now — re-run --fix`)
+      : "";
+  const headline = parts.join(colors.dim(" · ")) + "\n" + wrote + more;
 
   const warn = applied.remaining > 0;
   const title = warn
@@ -1834,6 +1926,7 @@ const renderFixOutcome = (
       fix,
       data.alsoResolves?.[i] ?? [],
       skipped.has(i),
+      applied.fixableOnRerun !== 0,
       sink,
     );
   });

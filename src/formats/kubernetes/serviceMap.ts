@@ -36,6 +36,8 @@ export interface ServiceMap {
   /** Every Service in the manifests (`serviceKey`), also one that leads
    *  to no workload here. */
   readonly declared?: ReadonlySet<string>;
+  /** Names of StatefulSets, whose pods have addresses of their own. */
+  readonly statefulSets?: ReadonlySet<string>;
 }
 
 /** `sentry.io` is a website, not Service `sentry` in namespace `io`,
@@ -219,5 +221,10 @@ export const buildServiceMap = (
   const declared = new Set(
     services.map((s) => serviceKey(s.metadata.name, s.metadata.namespace)),
   );
-  return Object.freeze({ byName, declared });
+  const statefulSets = new Set(
+    workloads
+      .filter((w) => w.kind === "StatefulSet")
+      .map((w) => w.metadata.name),
+  );
+  return Object.freeze({ byName, declared, statefulSets });
 };

@@ -45,6 +45,8 @@ export interface IncludedFile {
   /** Merged attribute by attribute over the files before it: a file from
    *  the `overrides` option, or a later path of one `include` entry. */
   readonly isOverride?: boolean;
+  /** Index of the first file an override lies over. */
+  readonly overridesFrom?: number;
   /** What `${NAME}` stands for; already put into `parsed`. */
   readonly variables: Variables;
   /** What `env_file` paths are relative to. */
@@ -145,7 +147,7 @@ const includedProject = async (
 const visit = async (
   absPath: string,
   state: VisitorState,
-  isOverride = false,
+  overridesFrom?: number,
 ): Promise<void> => {
   const key = pathKey(absPath);
   if (state.stack.some((p) => pathKey(p) === key)) {
@@ -203,11 +205,12 @@ const visit = async (
     }
     const project = await includedProject(rawEntry, paths[0], baseDir, state);
     // `path: [base.yaml, override.yaml]` — each one over the previous.
+    const first = state.out.length;
     for (const [index, relative] of paths.entries()) {
       await visit(
         path.resolve(baseDir, relative),
         { ...state, project, stack: childStack },
-        index > 0,
+        index > 0 ? first : undefined,
       );
     }
   }
@@ -215,7 +218,11 @@ const visit = async (
   // After children — push self. Так получаем DFS post-order:
   // deepest included file first, entry-file last → last-write-wins
   // при последующем merge работает корректно.
-  state.out.push(isOverride ? { ...loaded, isOverride } : loaded);
+  state.out.push(
+    overridesFrom === undefined
+      ? loaded
+      : { ...loaded, isOverride: true, overridesFrom },
+  );
 };
 
 /**
@@ -249,7 +256,7 @@ export const resolveIncludes = async (
   };
   await visit(abs, state);
   for (const override of overrides) {
-    await visit(path.resolve(directory, override), state, true);
+    await visit(path.resolve(directory, override), state, 0);
   }
   return {
     files: Object.freeze(state.out),

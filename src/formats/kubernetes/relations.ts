@@ -38,7 +38,10 @@ interface ServiceAddress {
  *   kafka-0.kafka[.shop[.svc…]] (StatefulSet) → kafka, in shop
  * A public domain (`api.example.com`) is none of them.
  */
-const serviceCandidates = (host: string): readonly ServiceAddress[] => {
+const serviceCandidates = (
+  host: string,
+  { statefulSets }: ServiceMap,
+): readonly ServiceAddress[] => {
   const parts = host.split(".");
   if (parts.length === 1) return [{ name: host }];
   // A Service name has no dots, but an external one is matched as written.
@@ -51,8 +54,17 @@ const serviceCandidates = (host: string): readonly ServiceAddress[] => {
     ];
   }
   if (parts[2] === "svc") return [{ name: parts[0], namespace: parts[1] }];
-  if (parts.length === 3 && isPod)
-    return [{ name: parts[1], namespace: parts[2] }];
+  if (parts.length === 3 && isPod) {
+    // `eu-1.orders.dev` is a website: no such pod behind Service `orders`.
+    // An operator's pods are not in the manifests, but its Services are
+    // called after them (`main-kafka-0.main-kafka-brokers`).
+    const set = parts[0].replace(/-\d+$/u, "");
+    const isKnown =
+      statefulSets?.has(set) === true ||
+      parts[1].startsWith(set) ||
+      set.startsWith(parts[1]);
+    return isKnown ? [{ name: parts[1], namespace: parts[2] }] : [];
+  }
   if (parts[3] === "svc") return [{ name: parts[1], namespace: parts[2] }];
   return [];
 };
@@ -152,7 +164,7 @@ const resolveEnvValueTargets = (
 ): readonly string[] => [
   ...new Set(
     hostsInEnvVar(name, value)
-      .flatMap((host) => serviceCandidates(host))
+      .flatMap((host) => serviceCandidates(host, serviceMap))
       .flatMap((service) =>
         resolveService(serviceMap, service.name, service.namespace, from),
       ),

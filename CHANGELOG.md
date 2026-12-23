@@ -54,6 +54,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Kustomize overlays are built** the way `kubectl kustomize` does it:
   bases, components, patches, prefixes, namespace, labels, images and
   generators. Only `resources` used to be read.
+- **`--fix` says whether another run would help.** It plans the next run
+  against the fixed source: `fixesApplied.fixableOnRerun` counts the fixes
+  that are possible now, and a skipped fix is followed by "re-run" or "fix
+  it by hand" accordingly. Reasons for withheld fixes describe the source
+  as it is after the fix.
 - **More Kubernetes workloads**: any resource with a pod template (Argo
   `Rollout`, Knative `Service`), and databases and queues run by the
   CloudNativePG, Zalando, ECK, MongoDB Community, Strimzi and RabbitMQ
@@ -114,6 +119,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `diff` and `generate` for Structurizr, PlantUML and Kubernetes keep
   it. PlantUML has no database with contents, so a `Container_Boundary`
   is one when its name or `$tags="Database"` says so.
+- **Compose `generate` writes a container with components as one
+  service**, as Kubernetes does. A database drawn with its tables used to
+  become a service per table. The components are listed under
+  `components-folded`.
+- **`PostgreSQL client` and `Kafka consumer` are not stores.** A
+  Structurizr technology that names what talks to a database or queue no
+  longer makes the element one. `generate --format structurizr` reports
+  containers that would read back as a store (`kinds-ambiguous`).
 - **`crud` lets a repo call a store known only by its name**, such as
   `ordersDb` or `Orders storage` without a technology.
 - **`acl --fix` turns a PlantUML `BiRel` with an external system into one
@@ -172,6 +185,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in its address. With two Services of the same name the last one won.
 - Kubernetes: a chain of `ExternalName` Services is followed whatever
   their order.
+- Kubernetes: a website such as `eu-1.orders.dev` was taken for a pod of
+  Service `orders` in namespace `dev`.
+- Compose: `!override` and `!reset` on the whole `services` or `models`
+  section, or on one model, were ignored.
+- `--fix` could lose some of the reasons for withheld fixes when many were
+  the same.
 - PlantUML: `!include $file` was skipped without a word.
 - Structurizr forms the reference parser accepts were syntax errors: an
   unquoted workspace name, `!docs .`, a string left unclosed at the end

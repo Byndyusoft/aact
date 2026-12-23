@@ -10,7 +10,7 @@ import { normalizeEnvironment, stringList } from "./environment";
 import type { IncludedFile } from "./include";
 import { loadComposeFile, pathKey } from "./include";
 import { normalizeLabels } from "./labels";
-import type { ParsedService, ResolvedLabelKeys } from "./types";
+import type { ParsedAiModel, ParsedService, ResolvedLabelKeys } from "./types";
 
 /**
  * `extends:` — a service built on top of another one. Follows the
@@ -294,9 +294,9 @@ class ExtendsResolver {
     return file;
   }
 
-  /** `!reset` / `!override` on the service as a whole. */
-  serviceTag({ file, name }: ServiceLayer): string | undefined {
-    return tagOf(this.#nodeAt(file)?.("services", name));
+  /** `!reset` / `!override` on `services` / `models`, or on one of them. */
+  tagAt(file: IncludedFile, ...keys: readonly string[]): string | undefined {
+    return tagOf(this.#nodeAt(file)?.(...keys));
   }
 
   /** `!reset` / `!override` tags on a service's attributes and their keys. */
@@ -341,7 +341,8 @@ class ExtendsResolver {
 /**
  * Resolve `extends:` and `!reset` / `!override` in every service, then
  * lay the services of override files over the earlier ones. `files` come
- * back without the services an override removed (`old: !reset null`).
+ * back without the services and models an override removed
+ * (`old: !reset null`, `services: !override`).
  */
 export const resolveExtends = async (
   files: readonly IncludedFile[],
@@ -352,13 +353,30 @@ export const resolveExtends = async (
   readonly issues: readonly ModelIssue[];
 }> => {
   const resolver = new ExtendsResolver(files, labelKeys);
-  const resolved: { file: IncludedFile; own: Map<string, ResolvedService> }[] =
-    [];
+  const resolved: {
+    file: IncludedFile;
+    own: Map<string, ResolvedService>;
+    models: Map<string, ParsedAiModel>;
+  }[] = [];
   const latest = new Map<string, ResolvedService>();
   for (const file of files) {
     const byName = new Map<string, ResolvedService>();
-    for (const name of Object.keys(file.parsed.services ?? {})) {
-      const tag = resolver.serviceTag({ file, name });
+    const servicesTag = resolver.tagAt(file, "services");
+    const modelsTag = resolver.tagAt(file, "models");
+    // The files this one is laid over; none unless it is an override.
+    const below = resolved.slice(file.overridesFrom ?? resolved.length);
+    for (const { own, models } of below) {
+      if (servicesTag !== undefined) {
+        for (const name of own.keys()) latest.delete(name);
+        own.clear();
+      }
+      if (modelsTag !== undefined) models.clear();
+    }
+    const declaredServices = isReset(servicesTag)
+      ? []
+      : Object.keys(file.parsed.services ?? {});
+    for (const name of declaredServices) {
+      const tag = resolver.tagAt(file, "services", name);
       if (isReset(tag)) {
         latest.delete(name);
         for (const { own } of resolved) own.delete(name);
@@ -371,21 +389,39 @@ export const resolveExtends = async (
       byName.set(name, service);
       latest.set(name, service);
     }
-    resolved.push({ file, own: byName });
+    const ownModels = new Map<string, ParsedAiModel>();
+    const declaredModels = isReset(modelsTag)
+      ? []
+      : Object.entries(file.parsed.models ?? {});
+    for (const [name, model] of declaredModels) {
+      if (isReset(resolver.tagAt(file, "models", name))) {
+        for (const { models } of resolved) models.delete(name);
+      } else ownModels.set(name, model);
+    }
+    resolved.push({ file, own: byName, models: ownModels });
   }
   const services = new Map<
     IncludedFile,
     ReadonlyMap<string, ResolvedService>
   >();
-  for (const { file, own } of resolved) {
-    const declared = Object.entries(file.parsed.services ?? {});
-    const kept = declared.filter(([name]) => own.has(name));
+  for (const { file, own, models } of resolved) {
+    const { parsed } = file;
+    const kept = Object.entries(parsed.services ?? {}).filter(([name]) =>
+      own.has(name),
+    );
+    const isWhole =
+      kept.length === Object.keys(parsed.services ?? {}).length &&
+      models.size === Object.keys(parsed.models ?? {}).length;
     services.set(
-      kept.length === declared.length
+      isWhole
         ? file
         : {
             ...file,
-            parsed: { ...file.parsed, services: Object.fromEntries(kept) },
+            parsed: {
+              ...parsed,
+              services: Object.fromEntries(kept),
+              models: Object.fromEntries(models),
+            },
           },
       own,
     );

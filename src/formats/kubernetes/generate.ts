@@ -1,12 +1,8 @@
 import YAML from "yaml";
 
-import type { Boundary, Element, Model, Relation } from "../../model";
-import {
-  allRelations,
-  getBoundary,
-  getElement,
-  isDatabaseKind,
-} from "../../model";
+import type { Element, Model, Relation } from "../../model";
+import { allRelations, getBoundary, isDatabaseKind } from "../../model";
+import { foldContainers, isDeployable } from "../_shared/foldContainers";
 import { humanizeName } from "../_shared/humanize";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { FormatGenerationError } from "../types";
@@ -71,17 +67,6 @@ const toEnvKey = (name: string): string =>
   name.replaceAll("-", "_").toUpperCase();
 const serviceName = (kebab: string): string =>
   `${trimDashes(kebab.slice(0, 59))}-svc`;
-
-const isDeployable = (e: Element): boolean =>
-  !e.external &&
-  (e.kind === "Container" ||
-    e.kind === "ContainerDb" ||
-    e.kind === "ContainerQueue");
-
-const isComponent = (e: Element): boolean =>
-  e.kind === "Component" ||
-  e.kind === "ComponentDb" ||
-  e.kind === "ComponentQueue";
 
 const workloadKind = (kind: Element["kind"]): "Deployment" | "StatefulSet" =>
   kind === "ContainerDb" || kind === "ContainerQueue"
@@ -175,83 +160,14 @@ const parentIndex = (model: Model): Map<string, string> => {
   return parents;
 };
 
-/**
- * Container boundaries that are deployed as a workload: they hold
- * components (directly or through nested non-container boundaries) and
- * no deployable element of their own. Returns component → owner.
- */
-const foldContainerBoundaries = (
-  model: Model,
-): { folded: Set<string>; ownerOf: Map<string, string> } => {
-  const folded = new Set<string>();
-  const ownerOf = new Map<string, string>();
-  const componentsUnder = (b: Boundary): string[] => [
-    ...b.elementNames.filter((n) => {
-      const e = getElement(model, n);
-      return e !== undefined && isComponent(e);
-    }),
-    ...b.boundaryNames.flatMap((n) => {
-      const child = getBoundary(model, n);
-      return child && child.kind !== "Container" ? componentsUnder(child) : [];
-    }),
-  ];
-  for (const b of Object.values(model.boundaries)) {
-    if (b.kind !== "Container") continue;
-    const ownWorkloads = b.elementNames.some((n) => {
-      const e = getElement(model, n);
-      return e !== undefined && isDeployable(e);
-    });
-    const components = componentsUnder(b);
-    if (ownWorkloads || components.length === 0) continue;
-    folded.add(b.name);
-    for (const c of components) ownerOf.set(c, b.name);
-  }
-  return { folded, ownerOf };
-};
-
-const ROLE_KINDS = {
-  database: "ContainerDb",
-  queue: "ContainerQueue",
-  service: "Container",
-} as const;
-
 const plan = (model: Model): Plan => {
   const parents = parentIndex(model);
-  const { folded, ownerOf } = foldContainerBoundaries(model);
-  const resolve = (name: string): string => ownerOf.get(name) ?? name;
-
-  // A folded boundary's workload takes over its components' relations.
-  const liftedRelations = new Map<string, Relation[]>();
-  for (const e of Object.values(model.elements)) {
-    const owner = ownerOf.get(e.name);
-    if (owner === undefined) continue;
-    const list = liftedRelations.get(owner) ?? [];
-    list.push(...e.relations);
-    liftedRelations.set(owner, list);
-  }
-  for (const name of folded) {
-    const own = model.boundaries[name].relations ?? [];
-    liftedRelations.set(name, [...own, ...(liftedRelations.get(name) ?? [])]);
-  }
-  const retarget = (from: string, relations: readonly Relation[]) =>
-    relations
-      .map((r) => ({ ...r, to: resolve(r.to) }))
-      .filter((r) => r.to !== from);
-
-  const foldedWorkloads: Element[] = [...folded].map((name) => {
-    const b = model.boundaries[name];
-    return {
-      name,
-      label: b.label,
-      kind: ROLE_KINDS[b.role ?? "service"],
-      external: false,
-      ...(b.technology ? { technology: b.technology } : {}),
-      description: b.description ?? "",
-      tags: b.tags,
-      relations: retarget(name, liftedRelations.get(name) ?? []),
-      ...(b.link ? { link: b.link } : {}),
-    };
-  });
+  const {
+    folded,
+    ownerOf,
+    workloads: foldedWorkloads,
+    retarget,
+  } = foldContainers(model);
   const workloads = [
     ...Object.values(model.elements)
       .filter(isDeployable)
