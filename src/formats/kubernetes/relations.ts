@@ -3,7 +3,7 @@ import { hostsInEnvVar } from "../_shared/envRefs";
 import { parseCsvTags } from "../_shared/tags";
 import { getPodSpec } from "./classify";
 import type { ServiceMap } from "./serviceMap";
-import { resolveService } from "./serviceMap";
+import { resolveService, serviceKey } from "./serviceMap";
 import type { ParsedManifest, ResolvedAnnotationKeys } from "./types";
 
 /**
@@ -40,7 +40,7 @@ interface ServiceAddress {
  */
 const serviceCandidates = (
   host: string,
-  { statefulSets }: ServiceMap,
+  { declared, statefulSets }: ServiceMap,
 ): readonly ServiceAddress[] => {
   const parts = host.split(".");
   if (parts.length === 1) return [{ name: host }];
@@ -56,14 +56,16 @@ const serviceCandidates = (
   if (parts[2] === "svc") return [{ name: parts[0], namespace: parts[1] }];
   if (parts.length === 3 && isPod) {
     // `eu-1.orders.dev` is a website: no such pod behind Service `orders`.
-    // An operator's pods are not in the manifests, but its Services are
-    // called after them (`main-kafka-0.main-kafka-brokers`).
-    const set = parts[0].replace(/-\d+$/u, "");
+    // Pods and Services an operator creates are not in the manifests, so
+    // any pod name will do for a Service nobody declared.
+    const [pod, name, namespace] = parts;
+    const isDeclared =
+      declared?.has(serviceKey(name, namespace)) === true ||
+      declared?.has(name) === true;
+    const set = pod.replace(/-\d+$/u, "");
     const isKnown =
-      statefulSets?.has(set) === true ||
-      parts[1].startsWith(set) ||
-      set.startsWith(parts[1]);
-    return isKnown ? [{ name: parts[1], namespace: parts[2] }] : [];
+      !isDeclared || set === name || statefulSets?.has(set) === true;
+    return isKnown ? [{ name, namespace }] : [];
   }
   if (parts[3] === "svc") return [{ name: parts[1], namespace: parts[2] }];
   return [];

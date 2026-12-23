@@ -358,18 +358,16 @@ export const resolveExtends = async (
     own: Map<string, ResolvedService>;
     models: Map<string, ParsedAiModel>;
   }[] = [];
-  const latest = new Map<string, ResolvedService>();
+  const latest = (name: string): ResolvedService | undefined =>
+    resolved.findLast(({ own }) => own.has(name))?.own.get(name);
   for (const file of files) {
     const byName = new Map<string, ResolvedService>();
     const servicesTag = resolver.tagAt(file, "services");
     const modelsTag = resolver.tagAt(file, "models");
     // The files this one is laid over; none unless it is an override.
-    const below = resolved.slice(file.overridesFrom ?? resolved.length);
+    const below = resolved.slice(...(file.overrides ?? [0, 0]));
     for (const { own, models } of below) {
-      if (servicesTag !== undefined) {
-        for (const name of own.keys()) latest.delete(name);
-        own.clear();
-      }
+      if (servicesTag !== undefined) own.clear();
       if (modelsTag !== undefined) models.clear();
     }
     const declaredServices = isReset(servicesTag)
@@ -378,16 +376,14 @@ export const resolveExtends = async (
     for (const name of declaredServices) {
       const tag = resolver.tagAt(file, "services", name);
       if (isReset(tag)) {
-        latest.delete(name);
-        for (const { own } of resolved) own.delete(name);
+        for (const { own } of below) own.delete(name);
         continue;
       }
       const own = await resolver.resolve(file, name);
       const base =
-        file.isOverride && tag !== "!override" ? latest.get(name) : undefined;
+        file.isOverride && tag !== "!override" ? latest(name) : undefined;
       const service = base ? resolver.override(base, own, { file, name }) : own;
       byName.set(name, service);
-      latest.set(name, service);
     }
     const ownModels = new Map<string, ParsedAiModel>();
     const declaredModels = isReset(modelsTag)
@@ -395,7 +391,7 @@ export const resolveExtends = async (
       : Object.entries(file.parsed.models ?? {});
     for (const [name, model] of declaredModels) {
       if (isReset(resolver.tagAt(file, "models", name))) {
-        for (const { models } of resolved) models.delete(name);
+        for (const { models } of below) models.delete(name);
       } else ownModels.set(name, model);
     }
     resolved.push({ file, own: byName, models: ownModels });

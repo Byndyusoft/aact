@@ -79,22 +79,33 @@ const words = (text: string): string => {
 
 /** `PostgreSQL client`, `Kafka consumer`: talks to a store, is not one. */
 const USER_OF_A_STORE: ReadonlySet<string> = new Set(
-  "client clients consumer consumers driver exporter listener producer producers publisher sdk streams subscriber worker".split(
+  "client clients consumer consumers driver exporter listener producer producers publisher sdk subscriber worker".split(
     " ",
   ),
 );
 
-const matchesAny = (text: string, patterns: readonly string[]): boolean =>
-  // A list is read item by item: `Node.js, Kafka`.
-  text.split(/[,;|+&]/u).some((item) => {
+/** `Oracle DB client`: the store's name goes on after its first word. */
+const STORE_NAME_ENDS: ReadonlySet<string> = new Set(["database", "db"]);
+
+const isUserOfStore = (store: string, following: string): boolean => {
+  const next = following.split(" ").find((word) => !STORE_NAME_ENDS.has(word));
+  if (next === undefined) return false;
+  // Kafka Streams is a library; Redis and RabbitMQ Streams are the store.
+  return USER_OF_A_STORE.has(next) || (store === "kafka" && next === "streams");
+};
+
+const matchesAny = (text: string, patterns: readonly string[]): boolean => {
+  // A list is read item by item: `Node.js, Kafka`; `Pub & Sub` is one item.
+  const items = text.replaceAll(/\bpub\s*[&+]\s*sub\b/giu, "pub sub");
+  return items.split(/[,;|+&]/u).some((item) => {
     const padded = words(item);
     return patterns.some((p) => {
       const at = padded.indexOf(` ${p} `);
       if (at === -1) return false;
-      const next = padded.slice(at + p.length + 2).split(" ", 1)[0];
-      return !USER_OF_A_STORE.has(next);
+      return !isUserOfStore(p, padded.slice(at + p.length + 2));
     });
   });
+};
 
 const hasTag = (
   tags: readonly string[] | undefined,

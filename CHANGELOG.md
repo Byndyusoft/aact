@@ -57,8 +57,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`--fix` says whether another run would help.** It plans the next run
   against the fixed source: `fixesApplied.fixableOnRerun` counts the fixes
   that are possible now, and a skipped fix is followed by "re-run" or "fix
-  it by hand" accordingly. Reasons for withheld fixes describe the source
-  as it is after the fix.
+  it by hand" accordingly (`skipped[].fixableOnRerun` in JSON). Reasons for
+  withheld fixes describe the source as it is after the fix.
 - **More Kubernetes workloads**: any resource with a pod template (Argo
   `Rollout`, Knative `Service`), and databases and queues run by the
   CloudNativePG, Zalando, ECK, MongoDB Community, Strimzi and RabbitMQ
@@ -122,7 +122,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Compose `generate` writes a container with components as one
   service**, as Kubernetes does. A database drawn with its tables used to
   become a service per table. The components are listed under
-  `components-folded`.
+  `components-folded`, and services whose `depends_on` form a circle,
+  which Compose refuses to start, under `dependency-cycle`.
 - **`PostgreSQL client` and `Kafka consumer` are not stores.** A
   Structurizr technology that names what talks to a database or queue no
   longer makes the element one. `generate --format structurizr` reports
@@ -191,6 +192,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   section, or on one model, were ignored.
 - `--fix` could lose some of the reasons for withheld fixes when many were
   the same.
+- `crud --fix` never applied its fix when one untagged repo stands in front
+  of several databases the element calls.
+- When a rule fails on the fixed source, `--fix` puts the files back.
 - PlantUML: `!include $file` was skipped without a word.
 - Structurizr forms the reference parser accepts were syntax errors: an
   unquoted workspace name, `!docs .`, a string left unclosed at the end

@@ -36,7 +36,7 @@ export interface ServiceMap {
   /** Every Service in the manifests (`serviceKey`), also one that leads
    *  to no workload here. */
   readonly declared?: ReadonlySet<string>;
-  /** Names of StatefulSets, whose pods have addresses of their own. */
+  /** Names of StatefulSets (of any API), whose pods have addresses of their own. */
   readonly statefulSets?: ReadonlySet<string>;
 }
 
@@ -223,7 +223,7 @@ export const buildServiceMap = (
   );
   const statefulSets = new Set(
     workloads
-      .filter((w) => w.kind === "StatefulSet")
+      .filter((w) => w.kind.endsWith("StatefulSet"))
       .map((w) => w.metadata.name),
   );
   return Object.freeze({ byName, declared, statefulSets });

@@ -135,7 +135,12 @@ describe("check --fix — a fix lands whole or not at all", () => {
     expect(after).not.toContain("orphan");
     expect(result.data.fixesApplied?.count).toBe(1);
     expect(result.data.fixesApplied?.skipped).toEqual([
-      { index: 1, ruleId: "second", description: "second fix" },
+      {
+        index: 1,
+        ruleId: "second",
+        description: "second fix",
+        fixableOnRerun: false,
+      },
     ]);
     const conflicts = result.diagnostics?.filter(
       (d) => d.kind === "fix.editConflict",

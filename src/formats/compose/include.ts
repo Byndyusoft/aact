@@ -45,8 +45,9 @@ export interface IncludedFile {
   /** Merged attribute by attribute over the files before it: a file from
    *  the `overrides` option, or a later path of one `include` entry. */
   readonly isOverride?: boolean;
-  /** Index of the first file an override lies over. */
-  readonly overridesFrom?: number;
+  /** The files an override lies over, `[first, end)`. What it includes
+   *  itself is not among them. */
+  readonly overrides?: readonly [first: number, end: number];
   /** What `${NAME}` stands for; already put into `parsed`. */
   readonly variables: Variables;
   /** What `env_file` paths are relative to. */
@@ -167,6 +168,7 @@ const visit = async (
     return;
   }
   state.visited.add(key);
+  const end = state.out.length;
 
   let loaded: IncludedFile;
   try {
@@ -221,7 +223,7 @@ const visit = async (
   state.out.push(
     overridesFrom === undefined
       ? loaded
-      : { ...loaded, isOverride: true, overridesFrom },
+      : { ...loaded, isOverride: true, overrides: [overridesFrom, end] },
   );
 };
 

@@ -34,6 +34,8 @@ import type { FormatOutput, GenerateIssue } from "../types";
  *  - relations with an endpoint that is not emitted
  *    (`relations-dropped`)
  *  - boundaries (`boundaries-dropped`) — the loader builds none
+ *  - circular dependencies (`dependency-cycle`) are written, but Compose
+ *    refuses to start such a file
  *  - components of a container (`components-folded`): the container is
  *    the service, and takes over their relations
  *
@@ -163,6 +165,7 @@ const collectIssues = (
     .filter((name) => !folded.has(name))
     .toSorted(byName);
   const components = [...ownerOf.keys()].toSorted(byName);
+  const cyclic = servicesOnCycles(services);
 
   return [
     ...(persons.length > 0
@@ -197,6 +200,16 @@ const collectIssues = (
       : []),
     ...(boundaries.length > 0
       ? [issue("boundaries-dropped", "boundaries", boundaries)]
+      : []),
+    ...(cyclic.length > 0
+      ? [
+          {
+            source: "compose",
+            code: "dependency-cycle",
+            message: `Compose does not start services with circular depends_on; break the cycle among: ${cyclic.join(", ")}`,
+            subjects: cyclic,
+          },
+        ]
       : []),
   ];
 };
@@ -328,6 +341,25 @@ const targetsAmong = (
   [...new Set(el.relations.map((rel) => rel.to))]
     .filter((to) => names.has(to))
     .toSorted((a, b) => a.localeCompare(b));
+
+/** Services whose `depends_on` leads back to themselves. */
+const servicesOnCycles = (services: readonly Element[]): readonly string[] => {
+  const names = new Set(services.map((el) => el.name));
+  const next = new Map(
+    services.map((el) => [el.name, targetsAmong(el, names)]),
+  );
+  return [...names].filter((start) => {
+    const seen = new Set<string>();
+    const queue = [...(next.get(start) ?? [])];
+    for (let at = queue.pop(); at !== undefined; at = queue.pop()) {
+      if (at === start) return true;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      queue.push(...(next.get(at) ?? []));
+    }
+    return false;
+  });
+};
 
 /* ------------------------------------------------------------------ */
 /*  Labels — round-trip metadata                                      */

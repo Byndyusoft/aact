@@ -38,6 +38,13 @@ describe("a store and what talks to one", () => {
     ["PostgreSQL, client side", "ContainerDb"],
     ["Google Pub/Sub", "ContainerQueue"],
     ["Apache Kafka", "ContainerQueue"],
+    ["Redis Streams", "ContainerDb"],
+    ["RabbitMQ Streams", "ContainerQueue"],
+    ["AWS Kinesis Streams", "ContainerQueue"],
+    ["Google Pub & Sub", "ContainerQueue"],
+    ["Google Cloud Pub+Sub", "ContainerQueue"],
+    ["Oracle DB client", "Container"],
+    ["MongoDB database driver", "Container"],
   ])("%s → %s", (technology, kind) => {
     expect(inferKindFromTechnology(technology)).toBe(kind);
   });
@@ -48,11 +55,12 @@ describe("a store and what talks to one", () => {
         elements: [
           { name: "api", technology: "Kafka" },
           { name: "bus", kind: "ContainerQueue", technology: "Kafka" },
+          { name: "odd", kind: "ContainerQueue", tags: ["Database"] },
         ],
       }),
     );
     expect(issues?.find((i) => i.code === "kinds-ambiguous")?.subjects).toEqual(
-      ["api"],
+      ["api", "odd"],
     );
   });
 });
@@ -80,10 +88,39 @@ spec: { template: { metadata: { labels: { app: web } }, spec: { containers: [{ n
     ["http://orders-1.orders.dev:80", "orders", ["orders"]],
     ["http://eu-1.orders.dev:80", "eu", ["eu"]],
     ["http://eu-1.orders.dev.svc:80", "orders", ["orders"]],
+    ["https://orders-eu-1.orders.dev", "orders", []],
   ])("%s with StatefulSet %s", async (url, set, expected) => {
     await write({ "all.yaml": manifest(url, set) });
     const { model } = await loadKubernetes(dir);
     expect(model.elements.web.relations.map((r) => r.to)).toEqual(expected);
+  });
+});
+
+describe("Kubernetes pods that are not in the manifests", () => {
+  it.each([
+    ["kafka.strimzi.io/v1beta2", "Kafka", "main-broker-0.main-kafka-brokers"],
+    ["apps.kruise.io/v1beta1", "AdvancedStatefulSet", "main-0.orders"],
+  ])("%s %s", async (apiVersion, kind, host) => {
+    await write({
+      "all.yaml": `
+apiVersion: ${apiVersion}
+kind: ${kind}
+metadata: { name: main, namespace: dev }
+spec: { template: { metadata: { labels: { app: x } }, spec: { containers: [{ name: a, image: x }] } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: orders, namespace: dev }
+spec: { selector: { app: x } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: dev }
+spec: { template: { metadata: { labels: { app: web } }, spec: { containers: [{ name: a, image: web, env: [{ name: X_URL, value: "${host}.dev:9092" }] }] } } }
+`,
+    });
+    const { model } = await loadKubernetes(dir);
+    expect(model.elements.web.relations.map((r) => r.to)).toEqual(["main"]);
   });
 });
 
@@ -133,6 +170,73 @@ models:
   });
 });
 
+// Expected values are what `docker compose config` prints.
+describe("Compose tags reach only the files an override lies over", () => {
+  const load = async (
+    files: Record<string, string>,
+    overrides: string[] = [],
+  ): Promise<string[]> => {
+    const { model, issues } = await loadCompose(await write(files), {
+      overrides,
+    });
+    expect(issues).toEqual([]);
+    return Object.keys(model.elements).toSorted();
+  };
+  const OTHER = `services:
+  mail: { image: mail, models: [big] }
+models:
+  big: { model: ai/big }
+`;
+
+  it("not a file that is only included", async () => {
+    expect(
+      await load({
+        "compose.yaml":
+          "include: [other.yaml]\nservices:\n  mail: !reset null\n  api: { image: api }\nmodels:\n  big: !reset null\n",
+        "other.yaml": OTHER,
+      }),
+    ).toEqual(["api", "big", "mail"]);
+  });
+
+  it("not another `include` entry", async () => {
+    expect(
+      await load({
+        "compose.yaml":
+          "include:\n  - other.yaml\n  - path: [base.yaml, o.yaml]\n",
+        "other.yaml": OTHER,
+        "base.yaml": "services:\n  api: { image: api }\n",
+        "o.yaml":
+          "services:\n  mail: !reset null\nmodels:\n  big: !reset null\n",
+      }),
+    ).toEqual(["api", "big", "mail"]);
+  });
+
+  it.each(["!override", "!reset"])(
+    "not what the override includes itself: %s",
+    async (tag) => {
+      const files = {
+        "o.yaml": `include: [other.yaml]\nservices: ${tag}\n  web: { image: web }\nmodels: ${tag}\n  small: { model: ai/small }\n`,
+        "other.yaml": OTHER,
+        "base.yaml": "services:\n  old: { image: old }\n",
+      };
+      const expected =
+        tag === "!reset" ? ["big", "mail"] : ["big", "mail", "small", "web"];
+      expect(
+        await load(
+          { "compose.yaml": "services:\n  api: { image: api }\n", ...files },
+          ["o.yaml"],
+        ),
+      ).toEqual(expected);
+      expect(
+        await load({
+          "compose.yaml": "include:\n  - path: [base.yaml, o.yaml]\n",
+          ...files,
+        }),
+      ).toEqual(expected);
+    },
+  );
+});
+
 describe("Compose generate — a container with contents", () => {
   const { model } = parseSource(
     `workspace {
@@ -171,5 +275,30 @@ describe("Compose generate — a container with contents", () => {
     expect(generateCompose(loaded.model).files[0].content).toBe(
       files[0].content,
     );
+  });
+
+  it("reports a cycle Compose would refuse", () => {
+    const { issues } = generateCompose(
+      parseSource(
+        `workspace {
+  model {
+    s = softwareSystem "S" {
+      a = container "A" { a1 = component "a1"
+        a2 = component "a2" }
+      b = container "B" { b1 = component "b1"
+        b2 = component "b2" }
+      c = container "C"
+    }
+    a1 -> b1 "x"
+    b2 -> a2 "y"
+    c -> a1 "z"
+  }
+}`,
+        "w.dsl",
+      ).model,
+    );
+    expect(
+      issues?.find((i) => i.code === "dependency-cycle")?.subjects,
+    ).toEqual(["a", "b"]);
   });
 });

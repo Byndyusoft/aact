@@ -167,6 +167,8 @@ export interface CheckSkippedFix {
   readonly index: number;
   readonly ruleId: string;
   readonly description: string;
+  /** Whether another `--fix` run would apply it to the source as it is now. */
+  readonly fixableOnRerun?: boolean;
 }
 
 export type CheckMode = "check" | "dry-run" | "fix";
@@ -675,8 +677,12 @@ const deduplicateIdenticalFixEdits = (
 
   for (const fix of fixes) {
     const owners = new Set<number>();
+    const own = new Set<string>();
     const edits = fix.edits.filter((edit) => {
       const key = editIdentity(edit);
+      // One repo in front of two databases is tagged once.
+      if (own.has(key)) return false;
+      own.add(key);
       const owner = editKeyToOwner.get(key);
       if (owner === undefined) return true;
       owners.add(owner);
@@ -841,22 +847,23 @@ const badFixEdit = (
 const skippedFixAdvice = (
   ruleId: string,
   remaining: readonly CheckViolation[],
-  fixableOnRerun: number | undefined,
+  isFixableOnRerun: boolean | undefined,
 ): string => {
+  if (isFixableOnRerun === undefined) return "";
   if (!remaining.some((v) => v.ruleId === ruleId)) return "";
-  return fixableOnRerun === 0
-    ? " Another run would not apply it either — fix it by hand."
-    : " Re-run `aact check --fix` to retry it against the updated source.";
+  return isFixableOnRerun
+    ? " Re-run `aact check --fix` to retry it against the updated source."
+    : " Another run would not apply it either — fix it by hand.";
 };
 
 const conflictDiagnostic = (
   fixes: readonly FixResult[],
   rejection: EditGroupRejection,
   remaining: readonly CheckViolation[],
-  fixableOnRerun: number | undefined,
+  isFixableOnRerun: boolean | undefined,
 ): Diagnostic => {
   const fix = fixes[rejection.group];
-  const advice = skippedFixAdvice(fix.ruleId, remaining, fixableOnRerun);
+  const advice = skippedFixAdvice(fix.ruleId, remaining, isFixableOnRerun);
   const fixContext = { rule: fix.ruleId, fix: fix.description };
   if (rejection.reason === "requires") {
     const required = fixes[rejection.requiredGroup];
@@ -1022,7 +1029,18 @@ const applyFixes = async (
       { issues: String(broken.length), first: details[0] },
     );
   }
-  const afterResults = runRules(after.model, config.rules, effective);
+  let afterResults: RuleResult[];
+  try {
+    afterResults = runRules(after.model, config.rules, effective);
+  } catch (error) {
+    await restore();
+    if (!(error instanceof ToolError)) throw error;
+    throw new ToolError(
+      error.kind,
+      `--fix rolled back, no files changed. On the fixed source: ${error.message}`,
+      error.context,
+    );
+  }
   const remainingViolations = flattenViolations(afterResults, after.model);
   const remainingSummary = buildSummary(afterResults);
   return {
@@ -1039,6 +1057,35 @@ const applyFixes = async (
   };
 };
 
+interface Rerun {
+  /** Fixes the next run would apply. */
+  readonly fixes: readonly FixResult[];
+  /** Fixes it would skip. */
+  readonly rejected: readonly FixResult[];
+  readonly warnings: readonly Diagnostic[];
+}
+
+/** Whether the next run would apply a fix this one skipped. */
+const isInRerun = (skipped: FixResult, { fixes, rejected }: Rerun): boolean => {
+  const isSame = (fix: FixResult): boolean =>
+    fix.ruleId === skipped.ruleId && fix.description === skipped.description;
+  if (fixes.some((fix) => isSame(fix))) return true;
+  if (rejected.some((fix) => isSame(fix))) return false;
+  // Planned anew, it may read differently.
+  return fixes.some((fix) => fix.ruleId === skipped.ruleId);
+};
+
+const changesText = (
+  edit: SourceEdit,
+  textOf: (file: string) => string,
+): boolean => {
+  const { file, start, end } = editLocation(edit);
+  return (
+    edit.kind !== "replace" ||
+    textOf(file).slice(start.offset, end.offset) !== edit.content
+  );
+};
+
 /**
  * What a second `--fix` would do with the fixed source. The first run
  * plans every fix against the original text, so a fix it skipped or
@@ -1050,11 +1097,9 @@ const planRerun = async (
   config: AactConfig,
   syntax: FormatSyntax,
   effective: readonly RuleDefinition[],
-): Promise<
-  { fixable: number; warnings: readonly Diagnostic[] } | undefined
-> => {
+): Promise<Rerun | undefined> => {
   if (afterResults.every((r) => r.violations.length === 0))
-    return { fixable: 0, warnings: [] };
+    return { fixes: [], rejected: [], warnings: [] };
   try {
     const entry = config.source.path;
     const snapshot = await snapshotSources(after.model, entry);
@@ -1071,12 +1116,26 @@ const planRerun = async (
       ),
     );
     const { fixes, requires } = generated;
-    const { accepted } = selectEditGroups(
-      fixes.map((f, i) => ({ edits: f.edits, requires: requires[i] })),
-      (file) => snapshot.get(path.resolve(file)) ?? "",
+    const textOf = (file: string): string =>
+      snapshot.get(path.resolve(file)) ?? "";
+    const edits = fixes.flatMap((f) => f.edits);
+    // The next run would stop with an error, not fix anything.
+    if (edits.some((e) => !editWithin(e, textOf(editLocation(e).file).length)))
+      return undefined;
+    const accepted = new Set(
+      selectEditGroups(
+        fixes.map((f, i) => ({ edits: f.edits, requires: requires[i] })),
+        textOf,
+      ).accepted,
     );
-    const fixable = accepted.filter((i) => fixes[i].edits.length > 0).length;
-    return { fixable, warnings };
+    return {
+      fixes: fixes.filter(
+        (f, i) =>
+          accepted.has(i) && f.edits.some((edit) => changesText(edit, textOf)),
+      ),
+      rejected: fixes.filter((_, i) => !accepted.has(i)),
+      warnings,
+    };
   } catch {
     // The files are written and checked: a custom rule that fails on them
     // only leaves this hint out.
@@ -1157,6 +1216,13 @@ const captureFixWarnings = <T>(
         // notes ("picked X as the owner") are not skips.
         if (entry.level > 1) return;
         const message = entry.args.map(String).join(" ");
+        // What consola had held back before the capture, not a fix's word.
+        if (/\(repeated \d+ times\)$/u.test(message)) {
+          for (const reporter of saved) {
+            reporter.log(entry, { options: consola.options });
+          }
+          return;
+        }
         if (warnings.some((w) => w.message === message)) return;
         const rule = /^fix (\S+):/u.exec(message)?.[1];
         warnings.push({
@@ -1366,7 +1432,8 @@ export const executeCheck = async (
     const rerun =
       result.applied > 0
         ? await planRerun(result, config, fixSyntax, effective)
-        : undefined;
+        : // Nothing was written: another run is this one again.
+          { fixes: [], rejected: [], warnings: fixWarnings };
     // What was withheld at first may have been fixed since, or be fixable.
     if (rerun) fixWarnings = rerun.warnings;
     const { resolved, introduced } = compareViolations(
@@ -1380,8 +1447,17 @@ export const executeCheck = async (
       introduced,
       writePath: result.writePath,
       writtenPaths: result.writtenPaths,
-      ...(result.skipped.length > 0 ? { skipped: result.skipped } : {}),
-      ...(rerun ? { fixableOnRerun: rerun.fixable } : {}),
+      ...(result.skipped.length > 0
+        ? {
+            skipped: result.skipped.map((s) => ({
+              ...s,
+              ...(rerun
+                ? { fixableOnRerun: isInRerun(suggestedFixes[s.index], rerun) }
+                : {}),
+            })),
+          }
+        : {}),
+      ...(rerun ? { fixableOnRerun: rerun.fixes.length } : {}),
       before: { violations, summary },
     };
     finalViolations = result.remainingViolations;
@@ -1395,7 +1471,7 @@ export const executeCheck = async (
         suggestedFixes,
         rejection,
         result.remainingViolations,
-        rerun?.fixable,
+        rerun && isInRerun(suggestedFixes[rejection.group], rerun),
       ),
     );
   }
@@ -1822,7 +1898,7 @@ const renderAppliedFixLine = (
 ): void => {
   if (skipped) {
     const advice = retry ? " — re-run --fix" : "";
-    const note = colors.dim(`(skipped: overlaps another fix${advice})`);
+    const note = colors.dim(`(skipped: overlaps another edit${advice})`);
     sink.write(
       `  ${colors.yellow("✗")}  ${colors.yellow(fix.ruleId)}  ${fix.description}  ${note}\n`,
     );
@@ -1915,18 +1991,18 @@ const renderFixOutcome = (
   // diagnose layout so the user still sees what stayed.
   if (!applied || applied.count === 0) {
     renderViolationsTable(data, sink);
-    const fixableRules = new Set(data.suggestedFixes.map((f) => f.ruleId)).size;
-    renderBoxSummary(data, fixableRules, sink);
+    // This was the run with --fix: don't suggest it again.
+    renderBoxSummary(data, 0, sink);
     return;
   }
 
-  const skipped = new Set((applied.skipped ?? []).map((s) => s.index));
+  const skipped = new Map((applied.skipped ?? []).map((s) => [s.index, s]));
   data.suggestedFixes.forEach((fix, i) => {
     renderAppliedFixLine(
       fix,
       data.alsoResolves?.[i] ?? [],
       skipped.has(i),
-      applied.fixableOnRerun !== 0,
+      skipped.get(i)?.fixableOnRerun === true,
       sink,
     );
   });

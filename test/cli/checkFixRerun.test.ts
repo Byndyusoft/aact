@@ -2,10 +2,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { consola } from "consola";
+
 import type { CheckData } from "../../src/cli/commands/check";
 import { executeCheck, renderCheckText } from "../../src/cli/commands/check";
 import type { AactConfig } from "../../src/config";
-import type { RuleDefinition } from "../../src/rules/types";
+import type { RuleDefinition, SourceEdit } from "../../src/rules/types";
 
 // `--fix` says "re-run" only when another run does something.
 
@@ -69,8 +71,8 @@ const rename = (reach: "own" | "all" | "never"): RuleDefinition => ({
   },
 });
 
-const run = async (rule: RuleDefinition) => {
-  await fs.writeFile(file, SOURCE);
+const run = async (rule: RuleDefinition, source = SOURCE) => {
+  await fs.writeFile(file, source);
   const config = {
     source: { type: "plantuml", path: file },
     customRules: [rule],
@@ -89,7 +91,10 @@ const run = async (rule: RuleDefinition) => {
   const conflicts = (result.diagnostics ?? [])
     .filter((d) => d.kind === "fix.editConflict")
     .map((d) => d.message);
-  return { applied: data.fixesApplied, conflicts, text };
+  const warnings = (result.diagnostics ?? [])
+    .filter((d) => d.kind === "fix.skipped")
+    .map((d) => d.message);
+  return { applied: data.fixesApplied, conflicts, warnings, text };
 };
 
 describe("--fix and another run", () => {
@@ -139,6 +144,155 @@ describe("--fix and another run", () => {
     });
     expect(applied).toMatchObject({ count: 1, remaining: 1 });
     expect(applied).not.toHaveProperty("fixableOnRerun");
+    expect(conflicts[0]).not.toMatch(/re-run|another run/iu);
+  });
+
+  it("tells the skipped fixes apart", async () => {
+    // `b` waits for `a`; `c` stands in its own way whenever it is planned.
+    const own = rename("all");
+    const { applied, conflicts, text } = await run(
+      {
+        ...own,
+        fix: (context) =>
+          own.fix!(context).map((fix) =>
+            fix.description === "rename c"
+              ? {
+                  ...fix,
+                  edits: [
+                    ...fix.edits,
+                    { ...fix.edits[0], content: "' c" } as SourceEdit,
+                  ],
+                }
+              : fix,
+          ),
+      },
+      SOURCE.replace("@enduml", 'Container(c, "bad C")\n@enduml'),
+    );
+    expect(applied?.fixableOnRerun).toBe(1);
+    expect(applied?.skipped).toMatchObject([
+      { description: "rename b", fixableOnRerun: true },
+      { description: "rename c", fixableOnRerun: false },
+    ]);
     expect(conflicts[0]).toContain("Re-run");
+    expect(conflicts[1]).toContain("fix it by hand");
+    expect(text).toMatch(/rename b .*re-run/u);
+    expect(text).not.toMatch(/rename c .*re-run/u);
+  });
+
+  it("has nothing to add when no fix landed", async () => {
+    const own = rename("own");
+    const { applied, conflicts, text } = await run({
+      ...own,
+      fix: (context) =>
+        own.fix!(context).map((fix) => ({
+          ...fix,
+          edits: [
+            ...fix.edits,
+            { ...fix.edits[0], content: "' other" } as SourceEdit,
+          ],
+        })),
+    });
+    expect(applied).toMatchObject({ count: 0, fixableOnRerun: 0 });
+    for (const conflict of conflicts)
+      expect(conflict).toContain("fix it by hand");
+    expect(text).not.toContain("--fix");
+  });
+
+  it.each([
+    ["an edit outside the file", "outside"],
+    ["an edit that changes nothing", "same"],
+  ])("does not count %s", async (_, mode) => {
+    const own = rename("own");
+    let runs = 0;
+    const { applied, text } = await run({
+      ...own,
+      fix: (context) => {
+        const fixes = own.fix!(context);
+        if (runs++ === 0) return fixes.slice(0, 1);
+        const { b } = context.model.elements;
+        const range = structuredClone(b.sourceLocation!);
+        if (mode === "outside")
+          Object.assign(range.end, { offset: SOURCE.length * 2 });
+        const content = 'Container(b, "bad B")';
+        return [
+          {
+            ...fixes[0],
+            edits: [{ kind: "replace" as const, range, content }],
+          },
+        ];
+      },
+    });
+    expect(applied?.count).toBe(1);
+    expect(applied?.fixableOnRerun ?? 0).toBe(0);
+    expect(text).not.toContain("re-run");
+  });
+
+  it("puts the files back when a rule fails on the fixed source", async () => {
+    const own = rename("own");
+    let runs = 0;
+    await expect(
+      run({
+        ...own,
+        check: (...args) => {
+          if (runs++ > 0) throw new Error("boom");
+          return own.check(...args);
+        },
+      }),
+    ).rejects.toThrow(/no files changed.*boom/u);
+    expect(await fs.readFile(file, "utf8")).toBe(SOURCE);
+  });
+
+  it("does not take what a check() repeats for a skipped fix", async () => {
+    const own = rename("own");
+    const { reporters } = consola.options;
+    consola.setReporters([{ log: () => {} }]);
+    try {
+      const { warnings } = await run({
+        ...own,
+        check: (...args) => {
+          for (let i = 0; i < 12; i++) consola.warn("a note");
+          return own.check(...args);
+        },
+        fix: (context) => {
+          consola.warn("fix noBad: a reason");
+          return own.fix!(context);
+        },
+      });
+      expect(warnings).toEqual([]);
+    } finally {
+      consola.setReporters(reporters);
+    }
+  });
+});
+
+describe("crud --fix", () => {
+  it("tags a repo in front of two databases once", async () => {
+    await fs.writeFile(
+      file,
+      `@startuml
+Container(orders_repo, "Orders repo")
+Container(api, "API")
+ContainerDb(orders_db, "Orders DB")
+ContainerDb(users_db, "Users DB")
+Rel(orders_repo, orders_db, "x")
+Rel(orders_repo, users_db, "x")
+Rel(api, orders_db, "x")
+Rel(api, users_db, "x")
+@enduml
+`,
+    );
+    const { data } = await executeCheck(
+      {
+        source: { type: "plantuml", path: file },
+        rules: { crud: true, dbPerService: true },
+      },
+      { fix: true },
+    );
+    expect(data.fixesApplied).toMatchObject({ count: 1, remaining: 0 });
+    const text = await fs.readFile(file, "utf8");
+    expect(text).toContain(
+      'Container(orders_repo, "Orders repo", $tags="repo")',
+    );
+    expect(text.match(/Rel\(api, /gu)).toHaveLength(1);
   });
 });

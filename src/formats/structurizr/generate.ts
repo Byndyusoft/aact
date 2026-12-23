@@ -619,22 +619,16 @@ const place = (model: Model): Placement => {
 /* ------------------------------------------------------------------ */
 
 /** The kind a loader gives the element, by its technology, name and tags. */
-const readsAs = (element: Element, label: string): Element["kind"] => {
+const readsAs = (
+  element: Element,
+  label: string,
+  tags = element.tags,
+): Element["kind"] => {
   const infer = COMPONENT_KINDS.has(element.kind)
     ? inferComponentKind
     : inferKindFromTechnology;
-  return infer(element.technology, label, element.tags);
+  return infer(element.technology, label, tags);
 };
-
-/** No tag says "not a database", so these can only be reported. */
-const readAsStores = (model: Model): string[] =>
-  Object.values(model.elements)
-    .filter(
-      (e) =>
-        (e.kind === "Container" || e.kind === "Component") &&
-        readsAs(e, e.label) !== e.kind,
-    )
-    .map((e) => e.name);
 
 /**
  * The DSL has no database or queue keyword. When neither the technology nor
@@ -656,6 +650,17 @@ const roleTagFor = (boundary: Boundary, label: string): string | undefined => {
   if (boundary.role === "database") return "Database";
   return boundary.role === "queue" ? "Queue" : undefined;
 };
+
+/** No tag says "not a database", so these can only be reported. */
+const readAsOtherKind = (model: Model): string[] =>
+  Object.values(model.elements)
+    .filter((e) => {
+      if (!/^(?:Container|Component)/u.test(e.kind)) return false;
+      const kindTag = kindTagFor(e, e.label);
+      const tags = kindTag ? [...e.tags, kindTag] : e.tags;
+      return readsAs(e, e.label, tags) !== e.kind;
+    })
+    .map((e) => e.name);
 
 const emitElement = (
   element: Element,
@@ -917,15 +922,15 @@ export const generate = (
     "",
   ].join("\n");
 
-  const stores = readAsStores(model);
+  const misread = readAsOtherKind(model);
   const issues = [
     ...placementIssues(placement),
-    ...(stores.length > 0
+    ...(misread.length > 0
       ? [
           issue(
             "kinds-ambiguous",
-            "Structurizr DSL has no keyword for databases and queues; by their technology or name these read back as one",
-            stores,
+            "Structurizr DSL has no keyword for databases and queues; by their technology, name or tags these read back as another kind",
+            misread,
           ),
         ]
       : []),
