@@ -242,27 +242,30 @@ describe("--fix and another run", () => {
     expect(await fs.readFile(file, "utf8")).toBe(SOURCE);
   });
 
-  it("does not take what a check() repeats for a skipped fix", async () => {
-    const own = rename("own");
-    const { reporters } = consola.options;
-    consola.setReporters([{ log: () => {} }]);
-    try {
-      const { warnings } = await run({
-        ...own,
-        check: (...args) => {
-          for (let i = 0; i < 12; i++) consola.warn("a note");
-          return own.check(...args);
-        },
-        fix: (context) => {
-          consola.warn("fix noBad: a reason");
-          return own.fix!(context);
-        },
-      });
-      expect(warnings).toEqual([]);
-    } finally {
-      consola.setReporters(reporters);
-    }
-  });
+  it.each([5, 6, 7, 12])(
+    "does not take what a check() repeats %d times for a skipped fix",
+    async (times) => {
+      const own = rename("own");
+      const { reporters } = consola.options;
+      consola.setReporters([{ log: () => {} }]);
+      try {
+        const { warnings } = await run({
+          ...own,
+          check: (...args) => {
+            for (let i = 0; i < times; i++) consola.warn("a note");
+            return own.check(...args);
+          },
+          fix: (context) => {
+            consola.warn("fix noBad: a reason");
+            return own.fix!(context);
+          },
+        });
+        expect(warnings).toEqual([]);
+      } finally {
+        consola.setReporters(reporters);
+      }
+    },
+  );
 });
 
 describe("crud --fix", () => {
@@ -294,5 +297,84 @@ Rel(api, users_db, "x")
       'Container(orders_repo, "Orders repo", $tags="repo")',
     );
     expect(text.match(/Rel\(api, /gu)).toHaveLength(1);
+  });
+});
+
+describe("built-in rules and another run", () => {
+  const fix = async (name: string, source: string, rules: string[]) => {
+    const target = path.join(path.dirname(file), name);
+    await fs.writeFile(target, source);
+    const config = {
+      source: {
+        type: name.endsWith(".dsl") ? "structurizr" : "plantuml",
+        path: target,
+      },
+      rules: Object.fromEntries(rules.map((rule) => [rule, true])),
+    } as unknown as AactConfig;
+    return () => executeCheck(config, { fix: true });
+  };
+
+  it("counts a fix that another rule's identical one carries", async () => {
+    const run = await fix(
+      "a.dsl",
+      `workspace {
+  model {
+    e1 = softwareSystem "e1" "" "External"
+    sys = softwareSystem "Sys" {
+      s0 = container "S0"
+      s1 = container "S1"
+      r0_repo = container "R0"
+      d3_db = container "D3" "" "PostgreSQL" "Database"
+      d2_db = container "D2" "" "PostgreSQL" "Database"
+      d1_db = container "D1" "" "PostgreSQL" "Database"
+    }
+    r0_repo -> d3_db "uses"
+    r0_repo -> d2_db "reads"
+    s1 -> d3_db "uses"
+    s0 -> d1_db ""
+    s0 -> d2_db "reads"
+    s0 -> d3_db "reads"
+    d1_db -> e1 ""
+  }
+}
+`,
+      ["acl", "crud", "dbPerService"],
+    );
+    const first = (await run()).data.fixesApplied;
+    // The first one is planned anew: nothing is said about it.
+    expect(first?.skipped?.map((s) => [s.ruleId, s.fixableOnRerun])).toEqual([
+      ["crud", undefined],
+      ["crud", true],
+      ["dbPerService", true],
+    ]);
+    expect((await run()).data.fixesApplied).toMatchObject({
+      count: first?.fixableOnRerun,
+      remaining: 0,
+    });
+  });
+
+  it("promises nothing for a fix the next run does not plan", async () => {
+    const run = await fix(
+      "b.puml",
+      `@startuml
+Container_Boundary(b1, "B1") {
+  ContainerDb(d2_db, "D2")
+}
+Container_Boundary(b2, "B2") {
+  ContainerDb(d0_db, "D0")
+  ContainerDb(d1_db, "D1")
+  Container(s0, "S0")
+}
+Rel(d1_db, d2_db, "reads")
+BiRel(d1_db, d0_db, "")
+Rel(s0, d0_db, "reads")
+@enduml
+`,
+      ["acl", "crud"],
+    );
+    const first = (await run()).data.fixesApplied;
+    expect(first?.fixableOnRerun).toBe(1);
+    expect(first?.skipped).toHaveLength(2);
+    expect(first?.skipped?.filter((s) => s.fixableOnRerun)).toHaveLength(1);
   });
 });

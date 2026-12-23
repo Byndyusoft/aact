@@ -85,13 +85,17 @@ const USER_OF_A_STORE: ReadonlySet<string> = new Set(
 );
 
 /** `Oracle DB client`: the store's name goes on after its first word. */
-const STORE_NAME_ENDS: ReadonlySet<string> = new Set(["database", "db"]);
+const STORE_NAME_ENDS: ReadonlySet<string> = new Set([
+  "database",
+  "db",
+  "streams",
+]);
 
 const isUserOfStore = (store: string, following: string): boolean => {
-  const next = following.split(" ").find((word) => !STORE_NAME_ENDS.has(word));
-  if (next === undefined) return false;
   // Kafka Streams is a library; Redis and RabbitMQ Streams are the store.
-  return USER_OF_A_STORE.has(next) || (store === "kafka" && next === "streams");
+  if (store === "kafka" && following.startsWith("streams ")) return true;
+  const next = following.split(" ").find((word) => !STORE_NAME_ENDS.has(word));
+  return next !== undefined && USER_OF_A_STORE.has(next);
 };
 
 const matchesAny = (text: string, patterns: readonly string[]): boolean => {

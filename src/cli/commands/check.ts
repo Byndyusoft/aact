@@ -167,7 +167,10 @@ export interface CheckSkippedFix {
   readonly index: number;
   readonly ruleId: string;
   readonly description: string;
-  /** Whether another `--fix` run would apply it to the source as it is now. */
+  /**
+   * Whether another `--fix` run would apply it to the source as it is now.
+   * Omitted when the next run plans something else in its place.
+   */
   readonly fixableOnRerun?: boolean;
 }
 
@@ -474,7 +477,15 @@ const resolveFixCapability = async (
   return { capability: format.fix };
 };
 
+/** A fix as its rule returned it, and the indexes of `fixes` that hold it. */
+interface PlannedFix {
+  readonly fix: FixResult;
+  readonly parts: readonly number[];
+}
+
 interface GeneratedFixes {
+  /** Every fix, also one whose edits are all part of others. */
+  readonly planned: readonly PlannedFix[];
   readonly fixes: readonly FixResult[];
   /**
    * Rules whose byte-identical fix edits were absorbed by another
@@ -674,6 +685,7 @@ const deduplicateIdenticalFixEdits = (
   const deduped: FixResult[] = [];
   const alsoResolves: Set<string>[] = [];
   const requires: number[][] = [];
+  const planned: PlannedFix[] = [];
 
   for (const fix of fixes) {
     const owners = new Set<number>();
@@ -695,8 +707,10 @@ const deduplicateIdenticalFixEdits = (
     // Drop fixes whose every edit was deduped away (no work left). Fixes
     // that started with zero edits — legitimate no-op announcements —
     // pass through untouched.
-    if (fix.edits.length > 0 && edits.length === 0) continue;
+    const isAbsorbed = fix.edits.length > 0 && edits.length === 0;
     const index = deduped.length;
+    planned.push({ fix, parts: isAbsorbed ? [...owners] : [index] });
+    if (isAbsorbed) continue;
     for (const edit of edits) editKeyToOwner.set(editIdentity(edit), index);
     deduped.push(edits.length === fix.edits.length ? fix : { ...fix, edits });
     alsoResolves.push(new Set());
@@ -722,6 +736,7 @@ const deduplicateIdenticalFixEdits = (
       [...set].sort((a, b) => a.localeCompare(b)),
     ),
     requires,
+    planned,
   };
 };
 
@@ -1058,21 +1073,29 @@ const applyFixes = async (
 };
 
 interface Rerun {
-  /** Fixes the next run would apply. */
-  readonly fixes: readonly FixResult[];
-  /** Fixes it would skip. */
-  readonly rejected: readonly FixResult[];
+  /** How many fixes the next run would apply. */
+  readonly count: number;
+  /** Every fix it would plan, and whether it lands. */
+  readonly fixes: readonly {
+    readonly fix: FixResult;
+    readonly lands: boolean;
+  }[];
   readonly warnings: readonly Diagnostic[];
 }
 
-/** Whether the next run would apply a fix this one skipped. */
-const isInRerun = (skipped: FixResult, { fixes, rejected }: Rerun): boolean => {
-  const isSame = (fix: FixResult): boolean =>
-    fix.ruleId === skipped.ruleId && fix.description === skipped.description;
-  if (fixes.some((fix) => isSame(fix))) return true;
-  if (rejected.some((fix) => isSame(fix))) return false;
-  // Planned anew, it may read differently.
-  return fixes.some((fix) => fix.ruleId === skipped.ruleId);
+/** Whether the next run would apply a fix this one skipped, if one can tell. */
+const isInRerun = (
+  skipped: FixResult,
+  { fixes }: Rerun,
+): boolean | undefined => {
+  const sameRule = fixes.filter(({ fix }) => fix.ruleId === skipped.ruleId);
+  const same = sameRule.filter(
+    ({ fix }) => fix.description === skipped.description,
+  );
+  // Without the same fix, one of the same rule may stand in for it.
+  const candidates = same.length > 0 ? same : sameRule;
+  if (!candidates.some(({ lands }) => lands)) return false;
+  return same.length > 0 && same.every(({ lands }) => lands) ? true : undefined;
 };
 
 const changesText = (
@@ -1099,7 +1122,7 @@ const planRerun = async (
   effective: readonly RuleDefinition[],
 ): Promise<Rerun | undefined> => {
   if (afterResults.every((r) => r.violations.length === 0))
-    return { fixes: [], rejected: [], warnings: [] };
+    return { count: 0, fixes: [], warnings: [] };
   try {
     const entry = config.source.path;
     const snapshot = await snapshotSources(after.model, entry);
@@ -1115,7 +1138,7 @@ const planRerun = async (
         snapshot,
       ),
     );
-    const { fixes, requires } = generated;
+    const { fixes, requires, planned } = generated;
     const textOf = (file: string): string =>
       snapshot.get(path.resolve(file)) ?? "";
     const edits = fixes.flatMap((f) => f.edits);
@@ -1128,12 +1151,16 @@ const planRerun = async (
         textOf,
       ).accepted,
     );
+    const lands = fixes.map(
+      (f, i) =>
+        accepted.has(i) && f.edits.some((edit) => changesText(edit, textOf)),
+    );
     return {
-      fixes: fixes.filter(
-        (f, i) =>
-          accepted.has(i) && f.edits.some((edit) => changesText(edit, textOf)),
-      ),
-      rejected: fixes.filter((_, i) => !accepted.has(i)),
+      count: lands.filter(Boolean).length,
+      fixes: planned.map(({ fix, parts }) => ({
+        fix,
+        lands: parts.every((part) => lands[part]),
+      })),
       warnings,
     };
   } catch {
@@ -1194,6 +1221,8 @@ const compareViolations = (
   };
 };
 
+const FLUSH = Symbol("flush");
+
 /**
  * Rules explain a withheld fix ("would create a dependency cycle — fix
  * manually") through `consola.warn`, the only channel the rule layer has.
@@ -1209,6 +1238,17 @@ const captureFixWarnings = <T>(
   // Consola holds back a message repeated within a second and prints it
   // later, past this capture.
   consola.options.throttle = 0;
+  // What it holds back from before comes out with the next message: let
+  // that be one nobody sees.
+  consola.setReporters([
+    {
+      log: (entry, context) => {
+        if (entry.args[0] === FLUSH) return;
+        for (const reporter of saved) reporter.log(entry, context);
+      },
+    },
+  ]);
+  consola.fatal(FLUSH);
   consola.setReporters([
     {
       log: (entry) => {
@@ -1216,13 +1256,6 @@ const captureFixWarnings = <T>(
         // notes ("picked X as the owner") are not skips.
         if (entry.level > 1) return;
         const message = entry.args.map(String).join(" ");
-        // What consola had held back before the capture, not a fix's word.
-        if (/\(repeated \d+ times\)$/u.test(message)) {
-          for (const reporter of saved) {
-            reporter.log(entry, { options: consola.options });
-          }
-          return;
-        }
         if (warnings.some((w) => w.message === message)) return;
         const rule = /^fix (\S+):/u.exec(message)?.[1];
         warnings.push({
@@ -1433,7 +1466,7 @@ export const executeCheck = async (
       result.applied > 0
         ? await planRerun(result, config, fixSyntax, effective)
         : // Nothing was written: another run is this one again.
-          { fixes: [], rejected: [], warnings: fixWarnings };
+          { count: 0, fixes: [], warnings: fixWarnings };
     // What was withheld at first may have been fixed since, or be fixable.
     if (rerun) fixWarnings = rerun.warnings;
     const { resolved, introduced } = compareViolations(
@@ -1449,15 +1482,13 @@ export const executeCheck = async (
       writtenPaths: result.writtenPaths,
       ...(result.skipped.length > 0
         ? {
-            skipped: result.skipped.map((s) => ({
-              ...s,
-              ...(rerun
-                ? { fixableOnRerun: isInRerun(suggestedFixes[s.index], rerun) }
-                : {}),
-            })),
+            skipped: result.skipped.map((s) => {
+              const again = rerun && isInRerun(suggestedFixes[s.index], rerun);
+              return again === undefined ? s : { ...s, fixableOnRerun: again };
+            }),
           }
         : {}),
-      ...(rerun ? { fixableOnRerun: rerun.fixes.length } : {}),
+      ...(rerun ? { fixableOnRerun: rerun.count } : {}),
       before: { violations, summary },
     };
     finalViolations = result.remainingViolations;

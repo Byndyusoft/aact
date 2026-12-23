@@ -627,7 +627,12 @@ const readsAs = (
   const infer = COMPONENT_KINDS.has(element.kind)
     ? inferComponentKind
     : inferKindFromTechnology;
-  return infer(element.technology, label, tags);
+  return infer(
+    element.technology,
+    label,
+    // A comma inside a tag makes it two.
+    tags.flatMap((tag) => tag.split(",")),
+  );
 };
 
 /**
@@ -652,15 +657,15 @@ const roleTagFor = (boundary: Boundary, label: string): string | undefined => {
 };
 
 /** No tag says "not a database", so these can only be reported. */
-const readAsOtherKind = (model: Model): string[] =>
-  Object.values(model.elements)
-    .filter((e) => {
-      if (!/^(?:Container|Component)/u.test(e.kind)) return false;
-      const kindTag = kindTagFor(e, e.label);
-      const tags = kindTag ? [...e.tags, kindTag] : e.tags;
-      return readsAs(e, e.label, tags) !== e.kind;
-    })
-    .map((e) => e.name);
+const readAsOtherKind = (members: readonly Placed[]): string[] =>
+  members.flatMap(({ node, label }) => {
+    if (node.type === "scope") return readAsOtherKind(node.scope.members);
+    const { element } = node;
+    if (!/^(?:Container|Component)/u.test(element.kind)) return [];
+    const kindTag = kindTagFor(element, label);
+    const tags = kindTag ? [...element.tags, kindTag] : element.tags;
+    return readsAs(element, label, tags) === element.kind ? [] : [element.name];
+  });
 
 const emitElement = (
   element: Element,
@@ -922,7 +927,7 @@ export const generate = (
     "",
   ].join("\n");
 
-  const misread = readAsOtherKind(model);
+  const misread = readAsOtherKind(placement.root.members);
   const issues = [
     ...placementIssues(placement),
     ...(misread.length > 0

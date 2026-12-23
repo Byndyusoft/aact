@@ -190,6 +190,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Service `orders` in namespace `dev`.
 - Compose: `!override` and `!reset` on the whole `services` or `models`
   section, or on one model, were ignored.
+- Compose: a service declared both in a file and in one it includes is
+  merged attribute by attribute, as Docker Compose does. The included
+  declaration used to be lost with its `depends_on`. Of two `include`
+  entries the first one wins.
 - `--fix` could lose some of the reasons for withheld fixes when many were
   the same.
 - `crud --fix` never applied its fix when one untagged repo stands in front

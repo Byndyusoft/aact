@@ -1,4 +1,5 @@
 import { classify } from "./classify";
+import { operatorOf } from "./operators";
 import type { ParsedManifest } from "./types";
 
 /**
@@ -38,6 +39,8 @@ export interface ServiceMap {
   readonly declared?: ReadonlySet<string>;
   /** Names of StatefulSets (of any API), whose pods have addresses of their own. */
   readonly statefulSets?: ReadonlySet<string>;
+  /** Names of databases and queues run by operators. */
+  readonly operated?: ReadonlySet<string>;
 }
 
 /** `sentry.io` is a website, not Service `sentry` in namespace `io`,
@@ -226,5 +229,8 @@ export const buildServiceMap = (
       .filter((w) => w.kind.endsWith("StatefulSet"))
       .map((w) => w.metadata.name),
   );
-  return Object.freeze({ byName, declared, statefulSets });
+  const operated = new Set(
+    workloads.filter((w) => operatorOf(w)).map((w) => w.metadata.name),
+  );
+  return Object.freeze({ byName, declared, statefulSets, operated });
 };

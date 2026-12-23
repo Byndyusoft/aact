@@ -42,12 +42,8 @@ export interface IncludedFile {
   readonly file: string;
   readonly source: string;
   readonly parsed: ParsedComposeFile;
-  /** Merged attribute by attribute over the files before it: a file from
-   *  the `overrides` option, or a later path of one `include` entry. */
-  readonly isOverride?: boolean;
-  /** The files an override lies over, `[first, end)`. What it includes
-   *  itself is not among them. */
-  readonly overrides?: readonly [first: number, end: number];
+  /** The files of each `include` entry, later paths over earlier ones. */
+  readonly includes: readonly (readonly IncludedFile[])[];
   /** What `${NAME}` stands for; already put into `parsed`. */
   readonly variables: Variables;
   /** What `env_file` paths are relative to. */
@@ -57,7 +53,10 @@ export interface IncludedFile {
 }
 
 export interface ResolveIncludeResult {
+  /** Every file once, included ones before the file that includes them. */
   readonly files: readonly IncludedFile[];
+  /** The entry file and its overrides, in order. */
+  readonly project: readonly IncludedFile[];
   readonly issues: readonly ModelIssue[];
   /** `.env` files that were looked for and are not there. */
   readonly absentFiles: readonly string[];
@@ -90,7 +89,7 @@ interface VisitorState {
   readonly project: Project;
   /** Read the `.env` of included projects. */
   readonly implicitEnv: boolean;
-  readonly visited: Set<string>;
+  readonly visited: Map<string, IncludedFile | undefined>;
   readonly stack: readonly string[];
   readonly out: IncludedFile[];
   readonly issues: ModelIssue[];
@@ -110,6 +109,7 @@ export const loadComposeFile = async (
     file: absPath,
     source,
     parsed: variables.size === 0 ? parsed : interpolateTree(parsed, variables),
+    includes: [],
     variables,
     projectDir: directory,
     documentFactory,
@@ -148,8 +148,7 @@ const includedProject = async (
 const visit = async (
   absPath: string,
   state: VisitorState,
-  overridesFrom?: number,
-): Promise<void> => {
+): Promise<IncludedFile | undefined> => {
   const key = pathKey(absPath);
   if (state.stack.some((p) => pathKey(p) === key)) {
     const cycle = [...state.stack, absPath].join(" → ");
@@ -159,16 +158,13 @@ const visit = async (
       code: "include-cycle",
       message: `Compose include cycle detected: ${cycle}`,
     });
-    return;
+    return undefined;
   }
   if (state.visited.has(key)) {
-    // Уже видели — пропускаем, чтобы duplicate include просто
-    // подмешивался один раз; merge всё равно last-write-wins
-    // обеспечит current-wins.
-    return;
+    // Included from two places: loaded once, part of both.
+    return state.visited.get(key);
   }
-  state.visited.add(key);
-  const end = state.out.length;
+  state.visited.set(key, undefined);
 
   let loaded: IncludedFile;
   try {
@@ -189,11 +185,12 @@ const visit = async (
         error instanceof Error ? error.message : String(error)
       }`,
     });
-    return;
+    return undefined;
   }
 
   const baseDir = path.dirname(absPath);
   const childStack = Object.freeze([...state.stack, absPath]);
+  const includes: IncludedFile[][] = [];
   for (const rawEntry of loaded.parsed.include ?? []) {
     const paths = normalizeIncludeEntry(rawEntry);
     if (paths.length === 0) {
@@ -207,24 +204,24 @@ const visit = async (
     }
     const project = await includedProject(rawEntry, paths[0], baseDir, state);
     // `path: [base.yaml, override.yaml]` — each one over the previous.
-    const first = state.out.length;
-    for (const [index, relative] of paths.entries()) {
-      await visit(
-        path.resolve(baseDir, relative),
-        { ...state, project, stack: childStack },
-        index > 0 ? first : undefined,
-      );
+    const entry: IncludedFile[] = [];
+    for (const relative of paths) {
+      const file = await visit(path.resolve(baseDir, relative), {
+        ...state,
+        project,
+        stack: childStack,
+      });
+      if (file) entry.push(file);
     }
+    includes.push(entry);
   }
 
   // After children — push self. Так получаем DFS post-order:
-  // deepest included file first, entry-file last → last-write-wins
-  // при последующем merge работает корректно.
-  state.out.push(
-    overridesFrom === undefined
-      ? loaded
-      : { ...loaded, isOverride: true, overrides: [overridesFrom, end] },
-  );
+  // deepest included file first, entry-file last.
+  const file: IncludedFile = { ...loaded, includes };
+  state.visited.set(key, file);
+  state.out.push(file);
+  return file;
 };
 
 /**
@@ -250,17 +247,19 @@ export const resolveIncludes = async (
   const state: VisitorState = {
     project: { variables, directory },
     implicitEnv: envFiles === undefined,
-    visited: new Set<string>(),
+    visited: new Map(),
     stack: [],
     out: [],
     issues: [...issues],
     absentFiles: [...absent],
   };
-  await visit(abs, state);
-  for (const override of overrides) {
-    await visit(path.resolve(directory, override), state, 0);
+  const project: IncludedFile[] = [];
+  for (const relative of [abs, ...overrides]) {
+    const file = await visit(path.resolve(directory, relative), state);
+    if (file) project.push(file);
   }
   return {
+    project: Object.freeze(project),
     files: Object.freeze(state.out),
     issues: Object.freeze(state.issues),
     absentFiles: Object.freeze(state.absentFiles),

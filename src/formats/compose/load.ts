@@ -70,7 +70,7 @@ export const load = async (
     composeOptions.envFiles,
   );
   const extended = await resolveExtends(
-    resolved.files,
+    resolved,
     resolveLabelKeys(composeOptions.labels),
   );
   const {

@@ -7,7 +7,7 @@ import { normalizeDependsOn } from "./dependsOn";
 import type { EnvFileRef } from "./envFiles";
 import { envFileRefs } from "./envFiles";
 import { normalizeEnvironment, stringList } from "./environment";
-import type { IncludedFile } from "./include";
+import type { IncludedFile, ResolveIncludeResult } from "./include";
 import { loadComposeFile, pathKey } from "./include";
 import { normalizeLabels } from "./labels";
 import type { ParsedAiModel, ParsedService, ResolvedLabelKeys } from "./types";
@@ -65,6 +65,10 @@ const mergeKeys = (
   base: readonly string[],
   own: readonly string[],
 ): readonly string[] => [...new Set([...base, ...own])];
+
+/** A file included twice adds its parts twice: the later one counts. */
+const lastOfEach = <T>(items: readonly T[]): readonly T[] =>
+  [...new Set(items.toReversed())].toReversed();
 
 const omitKeys = (
   map: Readonly<Record<string, string>>,
@@ -133,10 +137,10 @@ const mergeServices = (
       },
       (key) => isReset(tags("environment", key)),
     ),
-    env_file: [
+    env_file: lastOfEach([
       ...((from.env_file ?? []) as readonly EnvFileRef[]),
       ...((to.env_file ?? []) as readonly EnvFileRef[]),
-    ],
+    ]),
     links: mergeKeys(stringList(from.links), stringList(to.links)),
     profiles: mergeKeys(stringList(from.profiles), stringList(to.profiles)),
     ...(from.provider && to.provider
@@ -222,7 +226,7 @@ class ExtendsResolver {
         this.#tags(layer),
         new Set(),
       ),
-      layers: [...base.layers, ...own.layers],
+      layers: lastOfEach([...base.layers, ...own.layers]),
     };
   }
 
@@ -338,14 +342,113 @@ class ExtendsResolver {
   }
 }
 
+/** Services and models of a file with what it includes, or of several. */
+interface Layer {
+  readonly services: ReadonlyMap<string, ResolvedService>;
+  readonly models: ReadonlyMap<string, AiModelLayer>;
+}
+
+interface AiModelLayer {
+  readonly file: IncludedFile;
+  readonly model: ParsedAiModel;
+}
+
 /**
- * Resolve `extends:` and `!reset` / `!override` in every service, then
- * lay the services of override files over the earlier ones. `files` come
- * back without the services and models an override removed
- * (`old: !reset null`, `services: !override`).
+ * Merges the files the way `docker compose config` does:
+ *  - what a file includes lies under its own declarations; of two
+ *    `include` entries the first one wins. A tag on an attribute applies
+ *    to what is under it, a tag on a whole service does not;
+ *  - `-f` files, or the paths of one `include` entry, lie over each other
+ *    in order, each with its includes. Here a tag on a service or on a
+ *    whole section removes what the files before have under that name.
+ */
+class ProjectMerger {
+  readonly #resolver: ExtendsResolver;
+  readonly #layers = new Map<IncludedFile, Layer>();
+
+  constructor(resolver: ExtendsResolver) {
+    this.#resolver = resolver;
+  }
+
+  async project(files: readonly IncludedFile[]): Promise<Layer> {
+    const services = new Map<string, ResolvedService>();
+    const models = new Map<string, AiModelLayer>();
+    for (const file of files) {
+      const above = await this.#withIncludes(file);
+      this.#clearTagged(services, file, "services");
+      this.#clearTagged(models, file, "models");
+      for (const [name, own] of above.services) {
+        services.set(name, this.#over(services.get(name), own, file, name));
+      }
+      for (const [name, model] of above.models) models.set(name, model);
+    }
+    return { services, models };
+  }
+
+  async #withIncludes(file: IncludedFile): Promise<Layer> {
+    const known = this.#layers.get(file);
+    if (known) return known;
+    const services = new Map<string, ResolvedService>();
+    for (const name of this.#declared(file, "services")) {
+      services.set(name, await this.#resolver.resolve(file, name));
+    }
+    const models = new Map<string, AiModelLayer>();
+    for (const name of this.#declared(file, "models")) {
+      models.set(name, { file, model: file.parsed.models![name] });
+    }
+    for (const entry of file.includes) {
+      const included = await this.project(entry);
+      for (const [name, base] of included.services) {
+        const own = services.get(name);
+        services.set(name, own ? this.#over(base, own, file, name) : base);
+      }
+      for (const [name, model] of included.models) {
+        if (!models.has(name)) models.set(name, model);
+      }
+    }
+    const layer = { services, models };
+    this.#layers.set(file, layer);
+    return layer;
+  }
+
+  #over(
+    base: ResolvedService | undefined,
+    own: ResolvedService,
+    file: IncludedFile,
+    name: string,
+  ): ResolvedService {
+    if (base === undefined || base === own) return own;
+    return this.#resolver.override(base, own, { file, name });
+  }
+
+  #declared(file: IncludedFile, section: "services" | "models"): string[] {
+    if (isReset(this.#resolver.tagAt(file, section))) return [];
+    return Object.keys(file.parsed[section] ?? {}).filter(
+      (name) => !isReset(this.#resolver.tagAt(file, section, name)),
+    );
+  }
+
+  /** Drop from `below` what `file` resets or replaces whole. */
+  #clearTagged(
+    below: Map<string, unknown>,
+    file: IncludedFile,
+    section: "services" | "models",
+  ): void {
+    if (this.#resolver.tagAt(file, section) !== undefined) below.clear();
+    for (const name of Object.keys(file.parsed[section] ?? {})) {
+      if (this.#resolver.tagAt(file, section, name) !== undefined)
+        below.delete(name);
+    }
+  }
+}
+
+/**
+ * Resolve `extends:`, `include:`, override files and `!reset` /
+ * `!override`. `files` come back with only the services and models that
+ * are left, each in the file that has the last word on it.
  */
 export const resolveExtends = async (
-  files: readonly IncludedFile[],
+  { files, project }: Pick<ResolveIncludeResult, "files" | "project">,
   labelKeys: ResolvedLabelKeys,
 ): Promise<{
   readonly files: readonly IncludedFile[];
@@ -353,72 +456,34 @@ export const resolveExtends = async (
   readonly issues: readonly ModelIssue[];
 }> => {
   const resolver = new ExtendsResolver(files, labelKeys);
-  const resolved: {
-    file: IncludedFile;
-    own: Map<string, ResolvedService>;
-    models: Map<string, ParsedAiModel>;
-  }[] = [];
-  const latest = (name: string): ResolvedService | undefined =>
-    resolved.findLast(({ own }) => own.has(name))?.own.get(name);
-  for (const file of files) {
-    const byName = new Map<string, ResolvedService>();
-    const servicesTag = resolver.tagAt(file, "services");
-    const modelsTag = resolver.tagAt(file, "models");
-    // The files this one is laid over; none unless it is an override.
-    const below = resolved.slice(...(file.overrides ?? [0, 0]));
-    for (const { own, models } of below) {
-      if (servicesTag !== undefined) own.clear();
-      if (modelsTag !== undefined) models.clear();
-    }
-    const declaredServices = isReset(servicesTag)
-      ? []
-      : Object.keys(file.parsed.services ?? {});
-    for (const name of declaredServices) {
-      const tag = resolver.tagAt(file, "services", name);
-      if (isReset(tag)) {
-        for (const { own } of below) own.delete(name);
-        continue;
-      }
-      const own = await resolver.resolve(file, name);
-      const base =
-        file.isOverride && tag !== "!override" ? latest(name) : undefined;
-      const service = base ? resolver.override(base, own, { file, name }) : own;
-      byName.set(name, service);
-    }
-    const ownModels = new Map<string, ParsedAiModel>();
-    const declaredModels = isReset(modelsTag)
-      ? []
-      : Object.entries(file.parsed.models ?? {});
-    for (const [name, model] of declaredModels) {
-      if (isReset(resolver.tagAt(file, "models", name))) {
-        for (const { models } of below) models.delete(name);
-      } else ownModels.set(name, model);
-    }
-    resolved.push({ file, own: byName, models: ownModels });
-  }
+  const merged = await new ProjectMerger(resolver).project(project);
   const services = new Map<
     IncludedFile,
     ReadonlyMap<string, ResolvedService>
   >();
-  for (const { file, own, models } of resolved) {
+  for (const file of files) {
     const { parsed } = file;
-    const kept = Object.entries(parsed.services ?? {}).filter(([name]) =>
-      own.has(name),
+    const own = new Map(
+      Object.keys(parsed.services ?? {}).flatMap((name) => {
+        const service = merged.services.get(name);
+        return service?.layers.at(-1)?.file === file ? [[name, service]] : [];
+      }),
     );
-    const isWhole =
-      kept.length === Object.keys(parsed.services ?? {}).length &&
-      models.size === Object.keys(parsed.models ?? {}).length;
+    const models = Object.keys(parsed.models ?? {}).flatMap((name) => {
+      const last = merged.models.get(name);
+      return last?.file === file ? [[name, last.model] as const] : [];
+    });
     services.set(
-      isWhole
-        ? file
-        : {
-            ...file,
-            parsed: {
-              ...parsed,
-              services: Object.fromEntries(kept),
-              models: Object.fromEntries(models),
-            },
-          },
+      {
+        ...file,
+        parsed: {
+          ...parsed,
+          services: Object.fromEntries(
+            [...own].map(([name, { service }]) => [name, service]),
+          ),
+          models: Object.fromEntries(models),
+        },
+      },
       own,
     );
   }

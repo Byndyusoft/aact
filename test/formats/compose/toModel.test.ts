@@ -30,6 +30,7 @@ const makeIncluded = (file: string, source: string): IncludedFile => {
     parsed,
     variables: new Map<string, string>(),
     projectDir: path.dirname(file),
+    includes: [],
     documentFactory,
   });
 };

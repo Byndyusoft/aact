@@ -92,11 +92,9 @@ describe("resolveIncludes — include chain", () => {
       "utf8",
     );
     const result = await resolveIncludes(entry);
-    expect(result.files.map((f) => [f.file, f.isOverride ?? false])).toEqual([
-      [child1, false],
-      [child2, true],
-      [entry, false],
-    ]);
+    expect(result.files.map((f) => f.file)).toEqual([child1, child2, entry]);
+    expect(result.project).toEqual([result.files[2]]);
+    expect(result.project[0].includes).toEqual([result.files.slice(0, 2)]);
   });
 });
 

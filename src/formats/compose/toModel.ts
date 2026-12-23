@@ -34,10 +34,8 @@ import type {
 
 /**
  * Merge список IncludedFile → один логический ParsedComposeFile.
- * Compose Spec: current-file ключи overridden included-file ключи на
- * коллизии. `resolveIncludes` уже отдаёт DFS post-order — entry file
- * последний — поэтому простой Object.assign по services / models
- * достаточен.
+ * Коллизии уже разрешил `resolveExtends`: каждый service и model остался
+ * только в одном файле.
  */
 const mergeFiles = (
   files: readonly IncludedFile[],

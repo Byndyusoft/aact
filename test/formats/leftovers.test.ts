@@ -45,6 +45,8 @@ describe("a store and what talks to one", () => {
     ["Google Cloud Pub+Sub", "ContainerQueue"],
     ["Oracle DB client", "Container"],
     ["MongoDB database driver", "Container"],
+    ["Redis Streams consumer", "Container"],
+    ["RabbitMQ Streams client", "Container"],
   ])("%s → %s", (technology, kind) => {
     expect(inferKindFromTechnology(technology)).toBe(kind);
   });
@@ -56,11 +58,14 @@ describe("a store and what talks to one", () => {
           { name: "api", technology: "Kafka" },
           { name: "bus", kind: "ContainerQueue", technology: "Kafka" },
           { name: "odd", kind: "ContainerQueue", tags: ["Database"] },
+          { name: "comma", tags: ["x, Queue"] },
+          { name: "q1", kind: "ContainerDb", label: "Orders DB" },
+          { name: "q2", label: "Orders DB" },
         ],
       }),
     );
     expect(issues?.find((i) => i.code === "kinds-ambiguous")?.subjects).toEqual(
-      ["api", "odd"],
+      ["api", "comma", "odd"],
     );
   });
 });
@@ -121,6 +126,30 @@ spec: { template: { metadata: { labels: { app: web } }, spec: { containers: [{ n
     });
     const { model } = await loadKubernetes(dir);
     expect(model.elements.web.relations.map((r) => r.to)).toEqual(["main"]);
+  });
+});
+
+describe("Kubernetes pods of an operator's cluster", () => {
+  it.each([
+    ["http://eu-1.orders.dev:80", []],
+    ["http://orders-server-0.orders-nodes.dev:80", []],
+    ["http://orders-server-0.orders.dev:80", ["orders"]],
+  ])("without a namespace, reads %s", async (url, expected) => {
+    await write({
+      "all.yaml": `
+apiVersion: rabbitmq.com/v1beta1
+kind: RabbitmqCluster
+metadata: { name: orders }
+spec: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web }
+spec: { template: { metadata: { labels: { app: web } }, spec: { containers: [{ name: a, image: web, env: [{ name: X_URL, value: "${url}" }] }] } } }
+`,
+    });
+    const { model } = await loadKubernetes(dir);
+    expect(model.elements.web.relations.map((r) => r.to)).toEqual(expected);
   });
 });
 
@@ -235,6 +264,71 @@ models:
       ).toEqual(expected);
     },
   );
+});
+
+// Expected values are what `docker compose config` prints (v5.1.2).
+describe("Compose service in several files", () => {
+  const load = async (
+    files: Record<string, string>,
+    overrides: string[] = [],
+  ) => {
+    const { model, issues } = await loadCompose(await write(files), {
+      overrides,
+    });
+    expect(issues).toEqual([]);
+    return Object.fromEntries(
+      Object.values(model.elements).map((e) => [
+        e.name,
+        [e.technology, ...e.relations.map((r) => r.to)],
+      ]),
+    );
+  };
+
+  it("lies over the one it includes", async () => {
+    expect(
+      await load({
+        "compose.yaml":
+          "include: [i.yaml]\nservices:\n  api: { image: two }\n  job: !override { image: two }\n  cut: { depends_on: !reset null }\n",
+        "i.yaml": `services:
+  api: { image: one, depends_on: [db] }
+  job: { image: one, depends_on: [db] }
+  cut: { image: one, depends_on: [db] }
+  db: { image: x }
+`,
+      }),
+    ).toEqual({
+      api: ["two", "db"],
+      job: ["two", "db"],
+      cut: ["one"],
+      db: ["x"],
+    });
+  });
+
+  it("takes the first of two includes", async () => {
+    expect(
+      await load({
+        "compose.yaml": "include: [i.yaml, { path: [j.yaml, k.yaml] }]\n",
+        "i.yaml": "services: { api: { image: first }, db: { image: x } }\n",
+        "j.yaml": "services: { api: { image: base } }\n",
+        "k.yaml": "services: { api: { image: over, depends_on: [db] } }\n",
+      }),
+    ).toEqual({ api: ["first", "db"], db: ["x"] });
+  });
+
+  it("belongs to both files that include it", async () => {
+    expect(
+      await load(
+        {
+          "compose.yaml":
+            "include: [shared.yaml]\nservices: { old: { image: o } }\n",
+          "o.yaml":
+            "include: [shared.yaml]\nservices: !override { web: { image: w } }\n",
+          "shared.yaml": "services: { mail: { image: m } }\n",
+        },
+        ["o.yaml"],
+      ),
+    ).toEqual({ mail: ["m"], web: ["w"] });
+  });
 });
 
 describe("Compose generate — a container with contents", () => {
