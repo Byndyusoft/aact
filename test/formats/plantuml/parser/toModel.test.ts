@@ -319,36 +319,34 @@ describe("PUML toModel — generic Boundary $type decoding", () => {
   });
 });
 
-describe("PUML toModel — attachPropertiesToModel boundary branch", () => {
-  it("attaches AddProperty rows preceding a boundary to Boundary.properties", () => {
-    // AddProperty rows attach to the next in-scope macro; here the
-    // next macro is a System_Boundary, so the boundary loop in
-    // attachPropertiesToModel picks them up.
-    const src = [
-      "@startuml",
-      'AddProperty("owner", "platform-team")',
-      'AddProperty("zone", "trusted")',
-      'System_Boundary(bank, "Bank") {',
-      '  Container(api, "API")',
-      "}",
-      "@enduml",
-      "",
-    ].join("\n");
-    const { model } = parseSource(src, FILE);
-    expect(model.boundaries["bank"].properties).toMatchObject({
-      owner: "platform-team",
-      zone: "trusted",
-    });
-  });
+describe("PUML toModel — AddProperty and boundaries", () => {
+  // C4-PlantUML boundaries print no property table: the rows wait for the
+  // next element.
+  it.each(["System_Boundary", "Enterprise_Boundary", "Boundary"])(
+    "rows before %s go to the element after it",
+    (macro) => {
+      const src = `@startuml\nAddProperty("zone", "trusted")\n${macro}(b, "B") {\n  Container(api, "API")\n  Container(web, "Web")\n}\n@enduml\n`;
+      const { model } = parseSource(src, FILE);
+      expect(model.boundaries.b.properties).toBeUndefined();
+      expect(model.elements.api.properties).toEqual({ zone: "trusted" });
+      expect(model.elements.web.properties).toBeUndefined();
+    },
+  );
 
-  it("leaves boundaries without attached rows untouched while another picks props up", () => {
-    // Two boundaries: only the first carries AddProperty rows. The
-    // second exercises the `else` branch (boundary with no attached
-    // properties) inside attachPropertiesToModel.
+  it.each(['Node(n, "N")', 'Deployment_Node(n, "N") {\n}'])(
+    "rows before %s stay with the node",
+    (node) => {
+      const src = `@startuml\nAddProperty("k", "v")\n${node}\nContainer(a, "A")\n@enduml\n`;
+      const { model } = parseSource(src, FILE);
+      expect(model.elements.a.properties).toBeUndefined();
+    },
+  );
+
+  it("leaves boundaries without rows untouched while another picks props up", () => {
     const src = [
       "@startuml",
       'AddProperty("owner", "team-a")',
-      'System_Boundary(b1, "First") {',
+      'System(b1, "First") {',
       '  Container(api, "API")',
       "}",
       'System_Boundary(b2, "Second") {',
@@ -358,11 +356,8 @@ describe("PUML toModel — attachPropertiesToModel boundary branch", () => {
       "",
     ].join("\n");
     const { model } = parseSource(src, FILE);
-    expect(model.boundaries["b1"].properties).toMatchObject({
-      owner: "team-a",
-    });
-    // Second boundary untouched — no synthetic properties attached.
-    expect(model.boundaries["b2"].properties?.["owner"]).toBeUndefined();
+    expect(model.boundaries.b1.properties).toEqual({ owner: "team-a" });
+    expect(model.boundaries.b2.properties).toBeUndefined();
   });
 });
 

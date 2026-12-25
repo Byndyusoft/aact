@@ -42,7 +42,7 @@
 | `kind`          | ✓        | `softwareSystem` или `container` с содержимым  | ✓ `aact.kind`                     |
 | `description`   | ✓        | ✓                                              | ✓                                 |
 | `tags`, `link`  | ✓        | ✓                                              | ✓                                 |
-| `properties`    | ✓        | ✓                                              | —                                 |
+| `properties`    | —        | ✓                                              | —                                 |
 | вложенность     | ✓        | контейнеры внутри системы, остальное — `group` | namespace не вкладываются         |
 | `relations`     | ✓        | ✓                                              | пишутся, если контейнер развёрнут |
 

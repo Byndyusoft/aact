@@ -1564,21 +1564,18 @@ export const keepFirstDiagram = (
  * Scan order: preProcessor + line comments already gone, but the
  * macro lines themselves are still here. We walk lines, accumulate
  * pending rows, attach on the first macro line that opens an
- * in-scope C4 family call, then reset. Deployment-block macros
- * (`Deployment_Node*`) are not in our scope — properties stacked
- * for them get dropped together with the block during
- * `stripDeploymentBlocks`.
+ * in-scope C4 family call, then reset. Deployment nodes take their
+ * rows with them: they are not part of the model.
  *
  * Returns a 1-based-line-keyed map. The downstream lowering
  * (`toModel`) looks up `element.sourceLocation.start.line` /
  * `relation.sourceLocation.start.line` against this map.
  */
 
-/** Element, boundary and relation macros a property table attaches
- *  to — every `Rel*` / `BiRel*` / `RelIndex*` spelling (`Rel_D`,
- *  `Rel_Back_Neighbor`, `RelIndex_U`, generic `Rel_`). */
-const IN_SCOPE_MACRO_RE = new RegExp(
-  String.raw`^[ \t]*(?:${C4_ELEMENT_NAME}|${C4_BOUNDARY_NAME}|${C4_RELATION_NAME})[ \t]*\(`,
+/** Macros that print the pending rows — every element, node and relation;
+ *  a boundary leaves them to what follows. */
+const PROPERTY_TARGET_RE = new RegExp(
+  String.raw`^[ \t]*(?:(${DEPLOYMENT_MACRO_NAMES.join("|")})|${C4_ELEMENT_NAME}|${C4_RELATION_NAME})[ \t]*\(`,
 );
 
 // `AddProperty("a", "b")` and friends — captures the inside of the
@@ -1650,9 +1647,10 @@ export const extractAttachedProperties = (
       continue;
     }
 
-    if (IN_SCOPE_MACRO_RE.test(line) && pending.length > 0) {
+    const target = pending.length > 0 && PROPERTY_TARGET_RE.exec(line);
+    if (target) {
       const props = buildPropertiesObject(pending);
-      if (Object.keys(props).length > 0) {
+      if (!target[1] && Object.keys(props).length > 0) {
         // 1-based line index — matches `SourceLocation.start.line`.
         map.set(i + 1, props);
       }
