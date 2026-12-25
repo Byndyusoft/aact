@@ -126,7 +126,8 @@ group "Layer" }` sets `Component.properties.group = "Layer"`; inside
   see the alias entries below.
 - **Selectors `!element`/`!elements`/`!relationship`/
   `!relationships`** — the body is applied to everything the identifier,
-  canonical name or expression picks (`selectors.ts`). An expression
+  canonical name (`Container://Shop.API`, names without their `.` and
+  `/`) or expression picks (`selectors.ts`). An expression
   aact cannot evaluate gives the warning `selector-not-applied`. `->a`,
   `a->` and `->a->` also follow the relationships Structurizr implies
   between parents, unless `!impliedRelationships false` is set.

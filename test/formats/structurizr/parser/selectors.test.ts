@@ -149,8 +149,8 @@ describe("Structurizr selectors — bodies", () => {
 
   it("finds an element by its canonical name", () => {
     const { model, issues } = parse(`${SHOP}
-      !element "Component://Shop/Payments/Card" { tag Hit }
-      alias = !element "Container://Shop/API" { technology Rust }
+      !element "Component://Shop.Payments.Card" { tag Hit }
+      alias = !element "Container://Shop.API" { technology Rust }
       alias -> user "Notifies"`);
     expect(model.elements.card?.tags).toEqual(["Hit"]);
     expect(model.elements.api?.technology).toBe("Rust");
@@ -161,7 +161,7 @@ describe("Structurizr selectors — bodies", () => {
   it("finds a relationship by identifier and by canonical name", () => {
     const { model } = parse(`${SHOP}
       !relationship calls { tag ById }
-      !relationship "Relationship://Container://Shop/Web -> Container://Shop/API (Calls)" {
+      !relationship "Relationship://Container://Shop.Web -> Container://Shop.API (Calls)" {
         tag ByName
         url https://example.com
       }`);

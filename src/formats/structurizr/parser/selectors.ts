@@ -110,15 +110,15 @@ const canonicalNames = (
   const byName = new Map(elements.map((e) => [e.name, e]));
   const path = (e: SelectableElement): string => {
     const parent = e.parent === undefined ? undefined : byName.get(e.parent);
-    const own = e.label.replaceAll("/", "");
-    return parent ? `${path(parent)}/${own}` : own;
+    const own = e.label.replaceAll(/[./]/g, "");
+    return parent ? `${path(parent)}.${own}` : own;
   };
   return new Map(
     elements.map((e) => [`${CANONICAL_TYPES[e.type]}://${path(e)}`, e]),
   );
 };
 
-/** `Container://Shop/API` → the element with that canonical name. */
+/** `Container://Shop.API` → the element with that canonical name. */
 export const byCanonicalName = (
   name: string,
   elements: readonly SelectableElement[],

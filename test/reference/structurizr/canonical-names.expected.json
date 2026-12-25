@@ -1,0 +1,70 @@
+{
+  "model": {
+    "people": [
+      {
+        "id": "1",
+        "name": "U. Ser",
+        "properties": {
+          "structurizr.dsl.identifier": "user"
+        },
+        "tags": "Element,Person,t1"
+      }
+    ],
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "components": [
+              {
+                "id": "4",
+                "name": "Card.X",
+                "properties": {
+                  "structurizr.dsl.identifier": "card"
+                },
+                "relationships": [
+                  {
+                    "description": "Wri.tes",
+                    "destinationId": "5",
+                    "id": "7",
+                    "sourceId": "4",
+                    "tags": "Relationship,t6"
+                  }
+                ],
+                "tags": "Element,Component,t4"
+              }
+            ],
+            "id": "3",
+            "name": "A/P.I",
+            "properties": {
+              "structurizr.dsl.identifier": "api"
+            },
+            "relationships": [
+              {
+                "description": "Reads",
+                "destinationId": "5",
+                "id": "6",
+                "sourceId": "3",
+                "tags": "Relationship,t5"
+              }
+            ],
+            "tags": "Element,Container,t3"
+          },
+          {
+            "id": "5",
+            "name": "DB",
+            "properties": {
+              "structurizr.dsl.identifier": "db"
+            },
+            "tags": "Element,Container"
+          }
+        ],
+        "id": "2",
+        "name": "Shop v1.2",
+        "properties": {
+          "structurizr.dsl.identifier": "shop"
+        },
+        "tags": "Element,Software System,t2"
+      }
+    ]
+  }
+}
