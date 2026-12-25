@@ -13,7 +13,7 @@ import {
   sourceSpans,
 } from "../_shared/includeMap";
 import { SourceParseError } from "../_shared/sourceParseError";
-import type { LoadResult } from "../types";
+import type { LoadResult, PlannedTexts } from "../types";
 import { workspaceToModel } from "./json";
 import { parseSource } from "./parser";
 import { StructurizrLexer } from "./parser/tokens";
@@ -86,7 +86,12 @@ const recordConstant = (line: string, constants: IncludeConstants): void => {
  * Read `file` as UTF-8. A UTF-16 file decodes to garbage that fails
  * with a confusing lexer or JSON error, so name the real problem.
  */
-const readUtf8 = async (file: string): Promise<string> => {
+const readUtf8 = async (
+  file: string,
+  texts?: PlannedTexts,
+): Promise<string> => {
+  const planned = texts?.get(file);
+  if (planned !== undefined) return planned;
   const bytes = await fs.readFile(file);
   const head = bytes.subarray(0, 2).toString("hex");
   if (head === "fffe" || head === "feff") {
@@ -95,8 +100,11 @@ const readUtf8 = async (file: string): Promise<string> => {
   return bytes.toString("utf8");
 };
 
-const loadJson = async (filepath: string): Promise<ModelBuildResult> => {
-  const data = (await readUtf8(filepath)).replace(/^\uFEFF/u, "");
+const loadJson = async (
+  filepath: string,
+  texts?: PlannedTexts,
+): Promise<ModelBuildResult> => {
+  const data = (await readUtf8(filepath, texts)).replace(/^\uFEFF/u, "");
   return workspaceToModel(JSON.parse(data));
 };
 
@@ -184,7 +192,7 @@ const expandParent = async (
       );
     }
     if (target.toLowerCase().endsWith(".json")) {
-      expansion.extended.base = await loadJson(parent).catch(
+      expansion.extended.base = await loadJson(parent, expansion.texts).catch(
         (error: unknown) => {
           if (!(error instanceof SyntaxError)) throw error;
           throw new Error(
@@ -215,6 +223,7 @@ const expandParent = async (
 
 /** State shared by the files that make up one workspace. */
 interface Expansion {
+  readonly texts?: PlannedTexts;
   readonly stack: Set<string>;
   readonly constants: IncludeConstants;
   readonly extended: ExtendedState;
@@ -241,7 +250,7 @@ const expandDslIncludes = async (
   try {
     // A UTF-8 BOM stays in the text — the lexer skips it as whitespace,
     // so offsets keep matching the file on disk.
-    let text = await readUtf8(absPath);
+    let text = await readUtf8(absPath, expansion.texts);
     expansion.files += 1;
     expansion.chars += text.length;
     if (
@@ -322,15 +331,19 @@ const expandDslIncludes = async (
  * Model. The JSON walker lives in `./json.ts`; it mirrors the DSL
  * loader so both sources of one architecture give the same Model.
  */
-export const load = async (filePath: string): Promise<LoadResult> => {
+export const load = async (
+  filePath: string,
+  _options?: unknown,
+  texts?: PlannedTexts,
+): Promise<LoadResult> => {
   const filepath = path.resolve(filePath);
   // Dispatch on extension. `.dsl` (Structurizr DSL source) goes
   // through the chevrotain parser; anything else is read as the JSON
   // export (structurizr-cli / Structurizr workspace.json).
   if (filepath.toLowerCase().endsWith(".dsl")) {
-    return loadFromDsl(filepath);
+    return loadFromDsl(filepath, texts);
   }
-  return loadJson(filepath);
+  return loadJson(filepath, texts);
 };
 
 /**
@@ -340,9 +353,13 @@ export const load = async (filePath: string): Promise<LoadResult> => {
  * issues from the parser's own toModel pass propagate as
  * `LoadResult.issues` for the linter to render.
  */
-const loadFromDsl = async (filepath: string): Promise<LoadResult> => {
+const loadFromDsl = async (
+  filepath: string,
+  texts?: PlannedTexts,
+): Promise<LoadResult> => {
   const extended: ExtendedState = { parents: 0 };
   const pieces = await expandDslIncludes(filepath, {
+    texts,
     stack: new Set(),
     constants: new Map(),
     extended,

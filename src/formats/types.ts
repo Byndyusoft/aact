@@ -231,6 +231,13 @@ export interface SourceSpan {
 }
 
 /**
+ * What files would say, by resolved absolute path: `check --dry-run` loads
+ * its plan without writing it. A loader reads such a file from here instead
+ * of the disk; one that ignores this stays valid.
+ */
+export type PlannedTexts = Pick<ReadonlyMap<string, string>, "get">;
+
+/**
  * Format — единственный contract для всех C4-as-code форматов и IaC
  * artefactов. Capabilities опциональны:
  *  - PlantUML / Mermaid / Structurizr: load + generate + fix
@@ -271,7 +278,11 @@ export interface Format {
    *   - `load`     ← `AactConfig.source.options` (discriminated by `source.type`)
    *   - `generate` ← `AactConfig.generate.<format>` (соответствующий срез)
    */
-  load?(path: string, options?: unknown): Promise<LoadResult>;
+  load?(
+    path: string,
+    options?: unknown,
+    texts?: PlannedTexts,
+  ): Promise<LoadResult>;
   generate?(model: Model, options?: unknown): FormatOutput;
   fix?: FixCapability;
 }

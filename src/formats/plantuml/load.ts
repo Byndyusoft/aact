@@ -14,7 +14,7 @@ import {
   sourceSpans,
 } from "../_shared/includeMap";
 import { SourceParseError } from "../_shared/sourceParseError";
-import type { LoadResult } from "../types";
+import type { LoadResult, PlannedTexts } from "../types";
 import type { ChevrotainParseError, PreParseIssue } from "./parser";
 import { parseSource } from "./parser";
 import { stripBlockComments } from "./parser/preParse";
@@ -308,7 +308,11 @@ const MAX_EXPANDED_CHARS = 64 * 1024 * 1024;
 
 class IncludeCycleError extends Error {}
 
+const readText = async (file: string, texts?: PlannedTexts): Promise<string> =>
+  texts?.get(file) ?? fs.readFile(file, "utf8");
+
 interface ExpandContext {
+  readonly texts?: PlannedTexts;
   /** `!define` / `!$var` values an include path may start with. */
   readonly defines: PathBases;
   readonly stack: Set<string>;
@@ -408,7 +412,7 @@ const expandPlantumlIncludes = async (
   ctx.stack.add(key);
   try {
     const raw = await cached(ctx, `read:${absPath}`, () =>
-      fs.readFile(absPath, "utf8"),
+      readText(absPath, ctx.texts),
     );
     ctx.chars += raw.length;
     if (ctx.chars > MAX_EXPANDED_CHARS) {
@@ -614,13 +618,18 @@ const pendingIssues = (
  * relation with an unresolvable source surfaces as a
  * `dangling-relation` issue via `validateModel`.
  */
-export const load = async (filePath: string): Promise<LoadResult> => {
+export const load = async (
+  filePath: string,
+  _options?: unknown,
+  texts?: PlannedTexts,
+): Promise<LoadResult> => {
   const filepath = path.resolve(filePath);
   const entryStat = await fs.stat(filepath);
   if (!entryStat.isFile()) {
     throw new Error(`Not a regular file: ${filepath}`);
   }
   const ctx: ExpandContext = {
+    texts,
     stack: new Set(),
     expansions: 0,
     chars: 0,
