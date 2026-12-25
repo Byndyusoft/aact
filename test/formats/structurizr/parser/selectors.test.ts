@@ -329,4 +329,39 @@ describe("Structurizr statements — bare words", () => {
       properties: { name: "value", type: "container" },
     });
   });
+
+  it.each([
+    ["", "->s", ["p", "s"]],
+    ["", "p->", ["a", "p", "s"]],
+    ["", "->s->", ["p", "s", "t"]],
+    ["", "->t", ["a", "b", "s", "t"]],
+    ["", "b->", ["b", "t"]],
+    ["!impliedRelationships true", "->s", ["p", "s"]],
+    ["!impliedRelationships false", "->s", ["s"]],
+    ["!impliedRelationships false", "p->", ["a", "p"]],
+  ])(
+    "%s couples implied relationships in %s",
+    (directive, expression, names) => {
+      const { model } = parse(`
+    ${directive}
+    p = person "P"
+    t = softwareSystem "T"
+    s = softwareSystem "S" {
+      a = container "A"
+      b = container "B"
+    }
+    p -> a
+    a -> b
+    b -> t
+    a -> t
+    !elements "${expression}" {
+      tags "hit"
+    }`);
+      const hit = [
+        ...Object.values(model.elements),
+        ...Object.values(model.boundaries),
+      ].filter((e) => e.tags.includes("hit"));
+      expect(hit.map((e) => e.name).sort()).toEqual(names);
+    },
+  );
 });

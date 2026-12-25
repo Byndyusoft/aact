@@ -33,6 +33,8 @@ export interface SelectorScope {
   readonly group: (ref: string) => readonly string[] | undefined;
   /** The relation declared as `ref = a -> b`. */
   readonly relation: (ref: string) => readonly SelectableRelation[];
+  /** Whether `relation` implies relations between the parents of its ends. */
+  readonly implies: (relation: Relation) => boolean;
 }
 
 export interface Selection {
@@ -334,11 +336,42 @@ class Evaluator {
     const end = expression.length - (outgoing ? ARROW.length : 0);
     const center = this.endpoint(expression.slice(start, end).trim());
     const names = new Set(center);
-    for (const { from, relation } of this.scope.relations) {
-      if (incoming && center.has(relation.to)) names.add(from);
-      if (outgoing && center.has(from)) names.add(relation.to);
+    const parents = new Map(this.scope.elements.map((e) => [e.name, e.parent]));
+    for (const item of this.scope.relations) {
+      for (const [from, to] of this.connected(item, parents)) {
+        if (incoming && center.has(to)) names.add(from);
+        if (outgoing && center.has(from)) names.add(to);
+      }
     }
     return this.elements((e) => names.has(e.name));
+  }
+
+  /** The ends of a relation and of those it implies: every pair of the ends
+   *  and their parents, unless one is inside the other. */
+  private connected(
+    { from, relation }: SelectableRelation,
+    parents: ReadonlyMap<string, string | undefined>,
+  ): [string, string][] {
+    if (!this.scope.implies(relation)) return [[from, relation.to]];
+    const pathOf = (name: string): string[] => {
+      const path: string[] = [];
+      let at: string | undefined = name;
+      while (at !== undefined && !path.includes(at)) {
+        path.push(at);
+        at = parents.get(at);
+      }
+      return path;
+    };
+    const sources = pathOf(from);
+    const targets = pathOf(relation.to);
+    const implied = sources
+      .filter((source) => !targets.includes(source))
+      .flatMap((source) =>
+        targets
+          .filter((target) => !sources.includes(target))
+          .map((target): [string, string] => [source, target]),
+      );
+    return [[from, relation.to], ...implied];
   }
 
   private identifier(ref: string): Selection {

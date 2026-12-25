@@ -64,6 +64,10 @@ interface IdentifierContext {
   readonly relations: Map<string, RelationKey>;
   /** Names of custom elements, which the Model keeps as containers. */
   readonly custom: Set<string>;
+  /** Whether a relation declared now implies ones between the parents. */
+  implies: boolean;
+  /** Relations declared while it did not. */
+  readonly implyNothing: Set<SourceLocation>;
   /** Relations `!relationships` picked by their ends. */
   readonly selected: RelationEnds[];
   /** Lower-cased model names of the elements declared with an
@@ -117,6 +121,8 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
     groups: new Map(),
     relations: new Map(),
     custom: new Set(),
+    implies: true,
+    implyNothing: new Set(),
     selected: [],
     declared: new Set(declared.map((name) => name.toLowerCase())),
     taken: new Set([
@@ -147,10 +153,10 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
   };
 
   for (const node of workspace.body) {
-    if (node.kind === "identifiers") identifiers.scope = node.scope;
+    applyDirective(node, identifiers);
     if (node.kind !== "model") continue;
     for (const child of node.children) {
-      if (child.kind === "identifiers") identifiers.scope = child.scope;
+      applyDirective(child, identifiers);
       collectModelChild(child, state, undefined, {
         groupSeparator,
         ...MODEL_SCOPE,
@@ -171,6 +177,21 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
       ? { selectedRelations: identifiers.selected }
       : {}),
   };
+};
+
+/** Directives count from where they stand. */
+const applyDirective = (
+  node: WorkspaceNode["body"][number] | ModelChildNode,
+  identifiers: IdentifierContext,
+): void => {
+  if (node.kind === "identifiers") identifiers.scope = node.scope;
+  if (node.kind === "impliedRelationships") {
+    // Any other strategy than these two names a class that implies some.
+    identifiers.implies =
+      !/^(?:false|com\.structurizr\.model\.DefaultImpliedRelationshipsStrategy)$/i.test(
+        node.value.value,
+      );
+  }
 };
 
 /** Model names of everything declared with an identifier. */
@@ -1066,6 +1087,7 @@ const handleRelationship = (
     ...source,
     relations: [...(source.relations ?? []), relation],
   };
+  if (!identifiers.implies) identifiers.implyNothing.add(rel.range);
   if (rel.assignedIdentifier) {
     identifiers.relations.set(rel.assignedIdentifier.name.toLowerCase(), {
       from: sourceName,
@@ -1410,6 +1432,8 @@ const handleSelector = (
       resolve,
       group: (ref) => identifiers.groups.get(ref.toLowerCase()),
       relation: byId,
+      implies: ({ sourceLocation }) =>
+        !sourceLocation || !identifiers.implyNothing.has(sourceLocation),
     });
     if (node.selector === "relationships") {
       if (NAMES_ENDS_RE.test(expression)) {
