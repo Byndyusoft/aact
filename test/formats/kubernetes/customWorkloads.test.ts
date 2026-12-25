@@ -70,6 +70,13 @@ spec: { template: { spec: { containers: [{ image: "me/hello:1" }] } } }
     ["postgresql.cnpg.io/v1", "Cluster", "dep-rw", "ContainerDb", "PostgreSQL"],
     ["acid.zalan.do/v1", "postgresql", "dep", "ContainerDb", "PostgreSQL"],
     [
+      "acid.zalan.do/v1",
+      "postgresql",
+      "dep-pooler-repl",
+      "ContainerDb",
+      "PostgreSQL",
+    ],
+    [
       "elasticsearch.k8s.elastic.co/v1",
       "Elasticsearch",
       "dep-es-http",

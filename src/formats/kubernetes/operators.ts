@@ -30,6 +30,7 @@ const OPERATORS: Readonly<Record<string, Operator>> = {
     name,
     `${name}-repl`,
     `${name}-pooler`,
+    `${name}-pooler-repl`,
   ]),
   "elasticsearch.k8s.elastic.co/Elasticsearch": {
     kind: "ContainerDb",
