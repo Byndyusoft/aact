@@ -464,7 +464,8 @@ class StructurizrCstToAst extends BaseVisitor {
         const groupNode: GroupNode = {
           kind: "group",
           assignedIdentifier: assignedAst,
-          name: header.name,
+          // The reference trims it.
+          name: { ...header.name, value: header.name.value.trim() },
           members: body.filter(
             (b): b is ElementNode | RelationshipNode | SelectorNode =>
               b.kind === "person" ||

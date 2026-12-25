@@ -6,6 +6,6 @@ export const isPerspectiveDetail = (
   props: Readonly<Record<string, string>>,
   key: string,
 ): boolean => {
-  const owner = /^(perspective\..+)\.(?:value|url)$/.exec(key)?.[1];
+  const owner = /^(perspective\..+)\.(?:value|url)$/s.exec(key)?.[1];
   return owner !== undefined && owner in props;
 };

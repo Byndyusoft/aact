@@ -30,6 +30,8 @@ import {
   inferKindFromTechnology,
 } from "../_shared/kindHeuristics";
 import type { FormatOutput, GenerateIssue } from "../types";
+import type { FittedModel } from "./fitTexts";
+import { fitTexts } from "./fitTexts";
 import { escapeForQuotes } from "./parser/strings";
 import { isPerspectiveDetail } from "./perspectives";
 import { STRUCTURIZR_LOCATION_EXTERNAL } from "./types";
@@ -61,6 +63,11 @@ const AUTO_ELEMENT_TAGS = new Set([
 const AUTO_RELATION_TAGS = new Set(["Relationship"]);
 
 const quote = (s: string): string => `"${escapeForQuotes(s)}"`;
+
+/** Structurizr trims tags and group names, so a space that keeps `->` or a
+ *  backslash at the end from being syntax changes nothing. */
+const quoteTrimmed = (s: string): string =>
+  quote(/^(?:->|=|\{)$/.test(s) ? `${s} ` : s);
 
 /** `IdentifiersRegister.IDENTIFIER_PATTERN`, plus its no-leading-`-`
  *  check. */
@@ -268,7 +275,7 @@ const emitBodyLines = (
     lines.push(`${pad}technology ${quote(data.technology)}`);
   }
   if (data.tags.length > 0) {
-    lines.push(`${pad}tags ${quote(data.tags.join(","))}`);
+    lines.push(`${pad}tags ${quoteTrimmed(data.tags.join(","))}`);
   }
   if (data.link) {
     lines.push(`${pad}url ${quote(data.link)}`);
@@ -733,7 +740,7 @@ const emitMembers = (
     groups.set(name, list);
   }
   for (const [name, placed] of groups) {
-    lines.push(`${pad}group ${quote(name)} {`);
+    lines.push(`${pad}group ${quoteTrimmed(name)} {`);
     for (const m of placed) lines.push(...emitPlaced(m, depth + 1, ids));
     lines.push(`${pad}}`);
   }
@@ -780,7 +787,7 @@ const emitRelation = (
     ids.ref(relation.to),
     ...(description ? [quote(relation.description ?? "")] : []),
     ...(technology ? [quote(relation.technology ?? "")] : []),
-    ...(hasTags ? [quote(tags.join(","))] : []),
+    ...(hasTags ? [quoteTrimmed(tags.join(","))] : []),
   ];
   const head = `${pad}${parts.join(" ")}`;
   // `url`, `properties` and `perspectives` only exist as body
@@ -806,6 +813,18 @@ const issue = (
   message: `${message}: ${subjects.join(", ")}`,
   subjects,
 });
+
+const textsIssue = (changed: FittedModel["changed"]): GenerateIssue => {
+  const why = [...changed].map(
+    ([subject, reasons]) => `${subject} (${reasons.join("; ")})`,
+  );
+  return {
+    source: "structurizr",
+    code: "texts-changed",
+    message: `Structurizr DSL cannot hold some texts as they are; the nearest ones are written: ${why.join(", ")}`,
+    subjects: [...changed.keys()],
+  };
+};
 
 const placementIssues = (p: Placement): readonly GenerateIssue[] => [
   ...(p.flattened.length > 0
@@ -861,9 +880,10 @@ const withSplitTags = (model: Model): string[] => {
 };
 
 export const generate = (
-  model: Model,
+  source: Model,
   options?: StructurizrGenerateOptions,
 ): FormatOutput => {
+  const { model, changed } = fitTexts(source);
   const ws = model.workspace;
   // workspace header — name / description positionals + optional `extends`.
   // Positionals are positional: if description is set without name, emit
@@ -953,6 +973,7 @@ export const generate = (
           ),
         ]
       : []),
+    ...(changed.size > 0 ? [textsIssue(changed)] : []),
     ...(splitTags.length > 0
       ? [
           issue(

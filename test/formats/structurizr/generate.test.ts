@@ -1072,3 +1072,84 @@ describe("Structurizr generator — boundaries in boundaries", () => {
     expect(generate(model).files[0].content).not.toContain("groupSeparator");
   });
 });
+
+describe("Structurizr generator — texts the DSL has no spelling for", () => {
+  const written = (over: Partial<Element>) => {
+    const { files, issues } = generate(
+      makeModel({ elements: [{ name: "a", label: "A", ...over }] }),
+    );
+    const { model, parseErrors } = parseSource(files[0].content, "out.dsl");
+    expect(parseErrors).toEqual([]);
+    return {
+      element: model.elements.a,
+      changed: issues?.find((i) => i.code === "texts-changed")?.subjects ?? [],
+    };
+  };
+
+  it.each<[string, Partial<Element>, Partial<Element>]>([
+    ["a lone arrow", { label: "->" }, { label: "-> " }],
+    ["a lone brace", { label: "{" }, { label: "{ " }],
+    ["an empty label", { label: " " }, { label: "a" }],
+    ["a backslash and n", { label: String.raw`C:\new` }, { label: "C:\new" }],
+    ["a backslash at the end", { label: "C:\\" }, { label: String.raw`C:\ ` }],
+    ["a relative url", { link: "docs/a.md" }, { link: undefined }],
+    [
+      "names that start a comment or end a block",
+      { properties: { "}": "x", "/*": "y", "!include": "z" } },
+      { properties: { " }": "x", " /*": "y", " !include": "z" } },
+    ],
+    [
+      "an empty property",
+      { properties: { k: "", l: "v" } },
+      { properties: { l: "v" } },
+    ],
+    [
+      "a perspective",
+      {
+        properties: {
+          "perspective.p": "=",
+          "perspective.p.value": "v",
+          "perspective.p.url": "docs",
+        },
+      },
+      { properties: { "perspective.p": "= ", "perspective.p.value": "v" } },
+    ],
+  ])("writes the nearest one and says so: %s", (_, over, expected) => {
+    const { element, changed } = written(over);
+    expect(element).toMatchObject(expected);
+    expect(changed).toEqual(["a"]);
+  });
+
+  it.each<[string, Partial<Element>]>([
+    ["paths", { label: String.raw`\\host\dir`, description: String.raw`a\"b` }],
+    ["tags, which are trimmed", { tags: [String.raw`C:\ `.trim()] }],
+    ["a group, which is trimmed", { properties: { group: "->" } }],
+    ["a brace in the body", { description: "{", technology: "->" }],
+    ["urls", { link: "https://u@[::1]:80/a b?{x}" }],
+    ["a url into the workspace", { link: "{workspace}/diagrams#x" }],
+  ])("keeps %s", (_, over) => {
+    const { element, changed } = written(over);
+    expect(element).toMatchObject(over);
+    expect(changed).toEqual([]);
+  });
+
+  it("names a relation and the workspace", () => {
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "b", technology: "{" }] },
+        { name: "b" },
+      ],
+    });
+    const { issues } = generate({ ...model, workspace: { name: "=" } });
+    const issue = issues?.find((i) => i.code === "texts-changed");
+    expect(issue?.subjects).toEqual(["a -> b", "workspace"]);
+    expect(issue?.message).toContain("a -> b (");
+  });
+
+  it.each(["http://a:b/", "http://[1.2.3.4]/", "http://a b/", "ws://a", "x"])(
+    "leaves out %s, which Structurizr refuses",
+    (link) => {
+      expect(written({ link }).element.link).toBeUndefined();
+    },
+  );
+});

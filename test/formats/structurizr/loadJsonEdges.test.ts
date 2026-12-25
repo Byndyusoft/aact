@@ -296,7 +296,7 @@ describe("structurizr workspace.json — edge cases", () => {
     ["a list", [{ name: "Security" }]],
     ["an object", { Security: {} }],
   ])(
-    "reads and writes a perspective without a description: %s",
+    "reads a perspective without a description, writes one Structurizr accepts: %s",
     async (_, perspectives) => {
       const { model } = await loadJson({
         model: { softwareSystems: [{ id: "1", name: "S", perspectives }] },
@@ -305,7 +305,11 @@ describe("structurizr workspace.json — edge cases", () => {
         "perspective.Security": "",
         "perspective.Security.value": "",
       });
-      expect(generate(model).files[0].content).toContain('Security "" ""');
+      const { files, issues } = generate(model);
+      expect(files[0].content).toContain('Security "-" ""');
+      expect(issues).toEqual([
+        expect.objectContaining({ code: "texts-changed", subjects: ["1"] }),
+      ]);
     },
   );
 });
