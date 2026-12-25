@@ -98,14 +98,15 @@ export const TEXT_BUILTINS = new Set(["%breakline", "%n", "%newline"]);
 /** Every builtin of PlantUML 1.2026.6, for `%function_exists`. */
 export const BUILTINS: ReadonlySet<string> = new Set(
   (
-    "backslash boolval breakline call_user_func chr darken date dec2hex dirpath dollar eval false " +
-    "feature file_exists filedate filename function_exists get_all_stdlib get_all_theme " +
-    "get_current_theme get_stdlib get_variable_value getenv hex2dec hsl_color intval " +
-    "invoke_procedure is_dark is_light json_add json_key_exists json_merge json_remove json_set " +
-    "left_align lighten load_json lower mod n newline not now ord percent random " +
-    "retrieve_procedure reverse_color reverse_hsluv_color right_align set_variable_value size " +
-    "splitstr splitstr_regex str2json string strlen strpos substr tab true upper variable_exists " +
-    "version xargs"
+    "and backslash boolval breakline call_user_func chr darken date dec2hex dirpath dollar " +
+    "eval false feature file_exists filedate filename filename_no_extension function_exists " +
+    "get_all_stdlib get_all_theme get_current_theme get_json_keys get_json_type get_stdlib " +
+    "get_variable_value getenv hex2dec hsl_color intval invoke_procedure is_dark is_light " +
+    "json_add json_key_exists json_merge json_remove json_set left_align lighten load_json " +
+    "lower mod n nand newline nor not now nxor or ord percent random retrieve_procedure " +
+    "reverse_color reverse_hsluv_color right_align set_variable_value size splitstr " +
+    "splitstr_regex str2json string strlen strpos substr tab true upper variable_exists " +
+    "version xargs xor"
   )
     .split(" ")
     .map((name) => `%${name}`),

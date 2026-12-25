@@ -744,6 +744,10 @@ describe("PlantUML preprocessor — %function_exists", () => {
   it.each([
     ["%strlen", [], "yes"],
     ["%nosuch", [], "no"],
+    ["%get_json_keys", [], "yes"],
+    ["%get_json_type", [], "yes"],
+    ["%filename_no_extension", [], "yes"],
+    ["%xor", [], "yes"],
     ["Container", [], "no"],
     ["Container", [`${C4}Container.puml`], "yes"],
     ["Container", [`${C4}Context.puml`], "no"],
