@@ -88,6 +88,7 @@ const argString = (
 
 /** The calls that declare something. */
 type ModelMacro = ElementMacro | BoundaryMacro | RelationMacro;
+
 const boundArgs = (macro: ModelMacro): Map<string, ArgumentValue> => {
   const named = macro.namedArgs.map((a) => [a.name, a.value] as const);
   if (macro.kind === "relationMacro" && macro.indexPositional) {

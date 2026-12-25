@@ -1,4 +1,4 @@
-import { closingIndex, nameAt, skipSpace, splitArgs, stringEnd } from "./scan";
+import { closingIndex, nameAt, skipSpace, splitArgs } from "./scan";
 import type { Value } from "./values";
 import {
   ExpressionSyntaxError,
@@ -174,10 +174,10 @@ class Parser {
     const start = skipSpace(this.text, this.at);
     const ch = this.text[start];
     if (ch === '"' || ch === "'") {
-      const end = stringEnd(this.text, start);
+      const end = this.text.indexOf(ch, start + 1);
       if (end === -1) this.fail();
-      this.at = end;
-      const literal = this.text.slice(start + 1, end - 1);
+      this.at = end + 1;
+      const literal = this.text.slice(start + 1, end);
       return () => literal;
     }
     return this.reference(start);

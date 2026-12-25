@@ -729,3 +729,28 @@ describe("PUML toModel — generic Rel_ and calls without their ends", () => {
     expect(relationsOf(call)).toEqual({ issues: [message], relations: [] });
   });
 });
+
+describe("PUML toModel — a backslash before the closing quote", () => {
+  it.each([
+    // The first quote closes the string, as in PlantUML.
+    [String.raw`"C:\srv\"`, [String.raw`C:\srv` + "\\"]],
+    [String.raw`"C:\srv\", "Go"`, [String.raw`C:\srv` + "\\", "Go"]],
+    [String.raw`"a\", "b\"`, ["a\\", "b\\"]],
+    [String.raw`"a\", $techn="b"`, ["a\\", "b"]],
+    [String.raw`"a\", "", "d"`, ["a\\", "", "d"]],
+    [String.raw`"a\\", "b"`, ["a\\", "b"]],
+    // Written by older versions of aact.
+    [String.raw`"say \"hi\""`, ['say "hi"']],
+    [String.raw`"say \"hi\", ok", "Go"`, ['say "hi", ok', "Go"]],
+    [String.raw`"\"a\" (b) {", "\"c\""`, ['"a" (b) {', '"c"']],
+  ])("%s", (args, [label, technology, description = ""]) => {
+    const { model, parseErrors } = parseSource(
+      `@startuml\nSystem_Boundary(s, "S") {\nContainer(a, ${args})\n}\nContainer(z, "Z")\n@enduml\n`,
+      FILE,
+    );
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["a", "z"]);
+    expect(model.elements.a).toMatchObject({ label, description });
+    expect(model.elements.a.technology ?? undefined).toBe(technology);
+  });
+});

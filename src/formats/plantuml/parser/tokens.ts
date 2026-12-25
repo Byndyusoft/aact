@@ -17,6 +17,7 @@ import type { IToken } from "chevrotain";
 import { createToken, Lexer } from "chevrotain";
 
 import { skipGrammarValidations } from "../../_shared/grammarValidation";
+import { doubleQuotedEnd } from "../preprocess/scan";
 
 // ── Whitespace and comments ────────────────────────────────────────────
 
@@ -48,9 +49,23 @@ export const BlockComment = createToken({
 // ── Literals ───────────────────────────────────────────────────────────
 
 /** `"..."` — double-quoted string with backslash escapes. */
+const STRING_RE = /"[^"\\]*"/y;
+
+/** `"…"`; see `doubleQuotedEnd` for a backslash before the last quote. */
 export const StringLiteral = createToken({
   name: "StringLiteral",
-  pattern: /"(?:[^"\\]|\\.)*"/,
+  pattern: {
+    exec: (text: string, offset: number) => {
+      if (text[offset] !== '"') return null;
+      STRING_RE.lastIndex = offset;
+      const end = STRING_RE.test(text)
+        ? STRING_RE.lastIndex
+        : doubleQuotedEnd(text, offset);
+      return end === -1 ? null : [text.slice(offset, end)];
+    },
+  },
+  start_chars_hint: ['"'],
+  line_breaks: true,
 });
 
 /** `(`, `,` or `=` — the tokens after which a macro argument starts. */

@@ -13,10 +13,46 @@ export const skipSpace = (text: string, index: number): number => {
   return i;
 };
 
+/** Whether nothing of the argument is left at `index`. */
+const endsArgument = (text: string, index: number): boolean => {
+  let i = index;
+  while (text[i] === " " || text[i] === "\t") i++;
+  return i >= text.length || ",)\r\n".includes(text[i]);
+};
+
+/**
+ * Index just past the `"…"` opened at `index`, or `-1`. To PlantUML the
+ * first `"` closes it, `"C:\temp\"` included. Files written by older
+ * versions of aact have `\"` for a quote inside, so a string that is a whole
+ * argument when read that way is.
+ */
+export const doubleQuotedEnd = (text: string, index: number): number => {
+  let escaped = -1;
+  let i = index + 1;
+  while (i < text.length && text[i] !== '"') {
+    if (text[i] === "\\") {
+      i++;
+      if (text[i] === '"' && escaped === -1) escaped = i + 1;
+    }
+    i++;
+  }
+  const end = i < text.length ? i + 1 : -1;
+  if (escaped === -1) return end;
+  const isWhole =
+    end !== -1 &&
+    endsArgument(text, end) &&
+    !text.slice(escaped, end).includes("\n");
+  return isWhole || !endsArgument(text, escaped) ? end : escaped;
+};
+
 /** Index just past the string opened by the quote at `index`; `-1` when
  *  it is not closed on the same line. */
 export const stringEnd = (text: string, index: number): number => {
   const quote = text[index];
+  if (quote === '"') {
+    const end = doubleQuotedEnd(text, index);
+    return end !== -1 && text.slice(index, end).includes("\n") ? -1 : end;
+  }
   for (let i = index + 1; i < text.length && text[i] !== "\n"; i++) {
     if (text[i] === "\\") i++;
     else if (text[i] === quote) return i + 1;

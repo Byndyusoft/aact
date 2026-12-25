@@ -219,6 +219,28 @@ describe("plantumlSyntax.restyleRelation", () => {
   });
 });
 
+describe("plantumlSyntax.addTags — a backslash before the closing quote", () => {
+  it.each([
+    [
+      String.raw`Container(x, "C:\srv\", "Go")`,
+      String.raw`Container(x, "C:\srv\", "Go", $tags="repo")`,
+    ],
+    [
+      String.raw`Container(x, "X", "a\", "b\", "", "t\")`,
+      String.raw`Container(x, "X", "a\", "b\", "", "t\+repo")`,
+    ],
+  ])("%s", async (call, fixed) => {
+    const source = `@startuml\n${call}\n@enduml\n`;
+    const { model } = await loadPumlString(source);
+    const edits = plantumlSyntax.addTags!(model.elements.x, ["repo"], source)!;
+    const { content } = applyEdits(
+      source,
+      edits.map((e) => ({ kind: "replace" as const, ...e })),
+    );
+    expect(content).toContain(fixed);
+  });
+});
+
 describe("plantumlSyntax.addTags — a positional $CONST is not a named argument", () => {
   it("extends the positional tags slot after a constant label", async () => {
     const source = [

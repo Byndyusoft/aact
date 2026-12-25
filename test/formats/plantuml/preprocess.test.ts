@@ -315,6 +315,19 @@ describe("PlantUML preprocessor — JSON", () => {
     ).toEqual(["711", "11", "21", "zero is true", "so is not"]);
   });
 
+  it("ends a string at the first quote", () => {
+    expect(
+      expand(
+        String.raw`!$p = "C:\srv\" + "x"`,
+        "[$p]",
+        "!procedure P($a, $b)",
+        "[$a|$b]",
+        "!endprocedure",
+        String.raw`P("a\", "b\")`,
+      ),
+    ).toEqual([String.raw`[C:\srv\x]`, String.raw`[a\|b\]`]);
+  });
+
   it("says why a variable has no value", () => {
     const { issues } = preprocess(
       sourceOf("!$l = %get_all_theme()\n!foreach $i in $l\nx\n!endfor\n"),

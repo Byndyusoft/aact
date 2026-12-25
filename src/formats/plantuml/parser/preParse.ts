@@ -76,7 +76,7 @@ import {
   C4_RELATION_NAME,
   PROPERTY_PARAMS,
 } from "../macros";
-import { keywordArg, splitArgs } from "../preprocess/scan";
+import { doubleQuotedEnd, keywordArg, splitArgs } from "../preprocess/scan";
 import { decodePlantumlText } from "../strings";
 
 /**
@@ -246,11 +246,8 @@ export const singleQuotedArgEnd = (text: string, index: number): number => {
  */
 export const skipQuoted = (text: string, index: number): number => {
   if (text[index] === '"') {
-    for (let j = index + 1; j < text.length; j++) {
-      if (text[j] === "\\") j++;
-      else if (text[j] === '"') return j + 1;
-    }
-    return index + 1;
+    const end = doubleQuotedEnd(text, index);
+    return end === -1 ? index + 1 : end;
   }
   const end = singleQuotedArgEnd(text, index);
   if (end !== -1) return end + 1;
@@ -334,6 +331,12 @@ class StatementTracker {
         if (ch === "\\") k++;
         else if (ch === '"') this.inString = false;
         k++;
+        continue;
+      }
+      const closed = ch === '"' ? doubleQuotedEnd(line, k) : -1;
+      if (closed !== -1) {
+        k = closed;
+        this.previous = ch;
         continue;
       }
       if (ch === "'") {
@@ -1006,17 +1009,17 @@ const findBalancedBrace = (lines: readonly string[], from: number): number => {
 /** `{` / `}` outside strings, with their line index. */
 const unquotedBraces = (line: string): { char: "{" | "}"; index: number }[] => {
   const found: { char: "{" | "}"; index: number }[] = [];
-  let quoted = false;
   let k = 0;
   while (k < line.length) {
     const ch = line[k];
-    if (quoted && ch === "\\") k++;
-    else if (ch === '"') quoted = !quoted;
-    else if (!quoted && ch === "'") {
-      k = Math.max(k, singleQuotedArgEnd(line, k));
-    } else if (!quoted && (ch === "{" || ch === "}")) {
-      found.push({ char: ch, index: k });
+    if (ch === '"') {
+      const end = doubleQuotedEnd(line, k);
+      if (end === -1) break;
+      k = end;
+      continue;
     }
+    if (ch === "'") k = Math.max(k, singleQuotedArgEnd(line, k));
+    else if (ch === "{" || ch === "}") found.push({ char: ch, index: k });
     k++;
   }
   return found;
@@ -1333,36 +1336,16 @@ const arithmeticTailLength = (text: string, start: number): number => {
 export const stripArithmeticAfterFunctionCalls = (text: string): string => {
   let out = "";
   let i = 0;
-  let quote: '"' | "'" | undefined;
 
   while (i < text.length) {
     const ch = text[i];
-    if (quote) {
-      out += ch;
-      if (ch === "\\" && i + 1 < text.length) {
-        out += text[i + 1];
-        i += 2;
-        continue;
-      }
-      if (ch === quote) quote = undefined;
-      i++;
-      continue;
-    }
-
-    if (ch === "'") {
-      // A single-quoted argument, or else a line comment — copied
+    if (ch === '"' || ch === "'") {
+      // A string, a single-quoted argument or a line comment, copied
       // through untouched so an apostrophe in its prose (`' it's`)
       // does not open a phantom string spanning the following lines.
       const end = skipQuoted(text, i);
       out += text.slice(i, end);
       i = end;
-      continue;
-    }
-
-    if (ch === '"') {
-      quote = ch;
-      out += ch;
-      i++;
       continue;
     }
 
