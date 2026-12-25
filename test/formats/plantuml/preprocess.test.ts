@@ -871,6 +871,12 @@ describe("PlantUML preprocessor — helpers of the C4 library", () => {
     expect(helper(call)).toEqual([macro]);
   });
 
+  it("reads a call outside a macro, in a file without directives", () => {
+    expect(expand('$getRel("-->>", x, b, "l", "", "", "", "", "")')).toEqual([
+      'Rel($from="x", $to="b", $label="l")',
+    ]);
+  });
+
   it("keeps a macro of the same name", () => {
     expect(
       expand("!procedure $getRel($a)", "own $a", "!endprocedure", "$getRel(5)"),

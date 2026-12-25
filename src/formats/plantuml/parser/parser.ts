@@ -470,8 +470,9 @@ class C4PumlParser extends CstParser {
 
   /**
    * Whether an unquoted text goes on. A `(` is part of it, but not after a
-   * `$name` or a string that the argument starts with. A word with a `(` on a new line, no comma before
-   * it, is the next call: the `)` of this one is missing.
+   * `$name` or a string that the argument starts with. A word with a `(` on a
+   * new line, no comma before it, is the next call: the `)` of this one is
+   * missing.
    */
   private isSameText(): boolean {
     if (this.LA(1).tokenType === LParen) {

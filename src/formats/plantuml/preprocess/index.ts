@@ -23,9 +23,10 @@ import { closingIndex } from "./scan";
  * loop is marked `generated`, which keeps `--fix` off it.
  */
 
-/** Directives worth running; `!include` and `!theme` alone are not. */
+/** Directives worth running, `!include` and `!theme` alone are not; or a
+ *  call of a library helper. */
 const NEEDS_RUN_RE =
-  /^[ \t]*!\s*(?:(?!include|theme|import|pragma)[\p{L}_]|[$%])/mu;
+  /^[ \t]*(?:!\s*(?:(?!include|theme|import|pragma)[\p{L}_]|[$%])|\$get(?:Rel|ElementLine)\()/mu;
 
 const MAX_JOINED_LINES = 500;
 
