@@ -140,13 +140,14 @@ class StructurizrParser extends CstParser {
   private workspaceBlock = this.RULE("workspaceBlock", () => {
     this.CONSUME(Workspace);
     // `extends` is a word like any other to the lexer.
-    const notExtends = (): boolean => this.LA(1).tokenType !== Extends;
+    const isHeader = (): boolean =>
+      this.LA(1).tokenType !== Extends && this.positionalHere();
     this.OPTION1({
-      GATE: notExtends,
+      GATE: isHeader,
       DEF: () => this.CONSUME1(Value, { LABEL: "name" }),
     });
     this.OPTION2({
-      GATE: notExtends,
+      GATE: isHeader,
       DEF: () => this.CONSUME2(Value, { LABEL: "description" }),
     });
     this.OPTION3(() => {
@@ -156,7 +157,8 @@ class StructurizrParser extends CstParser {
         { ALT: () => this.CONSUME(BareWord, { LABEL: "extendsTarget" }) },
       ]);
     });
-    this.CONSUME(LBrace);
+    // The reference opens the block with or without the brace.
+    this.OPTION4(() => this.CONSUME(LBrace));
     // Workspace-scope body — directives, `properties { ... }`,
     // `model { ... }`, and `name "..."` / `description "..."`
     // overrides may appear in any order. Reference parser
@@ -193,7 +195,7 @@ class StructurizrParser extends CstParser {
 
   private modelBlock = this.RULE("modelBlock", () => {
     this.CONSUME(Model);
-    this.CONSUME(LBrace);
+    this.OPTION(() => this.CONSUME(LBrace));
     this.MANY(() => this.SUBRULE(this.modelBodyItem));
     this.CONSUME(RBrace);
   });

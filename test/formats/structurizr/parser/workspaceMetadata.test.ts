@@ -68,4 +68,33 @@ describe("Structurizr parser — workspace metadata", () => {
     expect(parseErrors).toEqual([]);
     expect(model.workspace?.name).toBe("Second");
   });
+
+  it("opens the workspace and the model without a brace", () => {
+    const { model, parseErrors } = parse(`workspace "W" Shop
+    !identifiers hierarchical
+    model
+        a = softwareSystem "A" {
+            b = container "B"
+        }
+    }
+    views {
+    }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.workspace).toEqual({ name: "W", description: "Shop" });
+    expect(Object.keys(model.elements)).toEqual(["a.b"]);
+
+    expect(parse("workspace\n  model {\n  }\n}").parseErrors).toEqual([]);
+  });
+
+  it("wants the brace of an element's block", () => {
+    const { parseErrors } = parse(`workspace {
+  model {
+    a = softwareSystem "A"
+      b = container "B"
+    }
+  }
+}`);
+    expect(parseErrors).not.toEqual([]);
+  });
 });
