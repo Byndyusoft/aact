@@ -9,19 +9,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **`check --dry-run` counts only what `--fix` really resolves.** A fix
-  that would be held back is no longer called fixable; `data.fixPlan` in
-  JSON says what happens to each violation.
+  that would be held back is no longer called fixable, one that has to wait
+  for a second run is counted apart; `data.fixPlan` in JSON says what
+  happens to each violation.
 - **`generate` says what its output cannot hold** in more cases: relation
   descriptions and technologies in Compose (`relation-details-dropped`),
   tags with the separator of the format in them (`tags-renamed`,
   `tags-split`), texts the Structurizr DSL has no spelling for
   (`texts-changed`), details of a PlantUML boundary
-  (`boundary-details-dropped`).
-- **Kubernetes variables in `env`**: `$(NAME)`, `fieldRef` and
-  `$(ORDERS_SERVICE_HOST)` are expanded and lead to relations.
+  (`boundary-details-dropped`), `$NAME` in the name of an AI model in
+  Compose (`model-dollar-ambiguous`, `model-default-applied`).
+- **Kubernetes variables in `env`**: `$(NAME)`, `fieldRef` and those of a
+  Service, such as `$(ORDERS_SERVICE_HOST)`, are expanded and lead to
+  relations.
 - **PlantUML `System(…) { … }`** and other elements with contents are read
   as boundaries, and `generate` writes a database with contents as
   `ContainerDb(…) { … }`.
+- **PlantUML macros built on `$getRel` and `$getElementLine`** of the C4
+  library are read as relations and elements. Calls of its other helpers
+  are reported instead of failing the file.
 
 - **`acyclic: { includeAsync: true }`** counts relations tagged `async` as
   dependencies, to catch services that ping-pong events at each other. Off
@@ -90,6 +96,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`C#`, `/orders/{id}`), and an unquoted `${NAME}` stays one value. A
   constant that holds a whole statement is an error now. A `${NAME}`
   nobody declares gives a warning.
+- **`#`, `//` and `/*` start a comment only where Structurizr sees one**: at
+  the start of a line, or behind the brace of a block. `color #ff0000`,
+  `tags #a` and `a -> b //cdn HTTPS` keep their values. A comment behind a
+  statement is read as values, as in Structurizr, with a
+  `comment-read-as-value` warning, or is an error when there are too many.
+- **`!element "Container://Shop.API"`** finds containers and components by
+  the canonical names Structurizr uses. The form with slashes, which
+  Structurizr rejects, no longer works.
 - **PlantUML macro arguments are bound the way PlantUML does it**: named
   ones take their places first, the others fill what is left in order.
 - **Tags with a `+`** are split in PlantUML only: `C++` stays one tag in the
@@ -292,7 +306,8 @@ Hierarchical` was read as flat.
   create a repo that `crud` reports, or tag one with a tag that is not in
   `repoTags`.
 - `--fix` on Structurizr could add an element under the name of a sibling
-  or the identifier of a group, relationship or deployment node.
+  or the identifier of a group, relationship or deployment node, also with
+  `!identifiers hierarchical`.
 - `--fix` broke files that start with a UTF-8 byte order mark.
 - `check --sarif` repeated related locations, and did not state the unit of
   its columns.
@@ -302,13 +317,15 @@ Hierarchical` was read as flat.
   as they are.
 - PlantUML: user macros named `Rel_…` were not expanded; fractions, absent
   keys and numbers taken out of JSON, `%splitstr`, `%mod` and
-  `%function_exists` differed from PlantUML.
+  `%function_exists` differed from PlantUML, and so did `\/` and `\u0041` in
+  JSON.
 - PlantUML: `[component]`, `() interface`, `:actor:`, `restore`, `==>` and
-  other arrows, parentheses in an unquoted text and an empty `$techn=`
-  were syntax errors. `/'` and `@enduml` inside a quoted text ended it.
+  other arrows, `(use case)`, `a "1" --> b`, parentheses, quotes and
+  apostrophes in an unquoted text and an empty `$techn=` were syntax errors.
+  An unquoted `getOrders()` was lost. `/'` and `@enduml` inside a quoted text ended it.
 - PlantUML: `AddProperty` rows before a boundary went to the boundary
   instead of the next element. `generate` lost the technology of people and
-  systems.
+  systems, and wrote a person with contents as a system.
 - PlantUML: `Rel_` with named arguments, a relation without both ends and an
   element without an alias disappeared without a word. The first is read,
   the others are reported.
@@ -320,19 +337,30 @@ Hierarchical` was read as flat.
   `!plugin` and `!script`.
 - Structurizr: archetypes lost unquoted and text-block values, and put their
   tags last. `!elements "->a"` now follows implied relationships, and a
-  `group` inside a component is read.
+  `group` inside a component is read. An arrow behind an attribute
+  (`element.type==Container->`) was taken for a part of the value.
+- Structurizr: a keyword as an unquoted value, such as the technology
+  `configuration` or the tag `enterprise`, dropped the block behind it or
+  stopped the file from loading. `=` and arrows may be values as well.
 - `generate --format structurizr` crashed on a perspective without a
   description, dropped a group named like the one around its system, and
   joined nested groups without declaring `structurizr.groupSeparator`.
 - Compose: `${NAME:-default}` and `$$` are resolved in every value, paths in
   `include` and `extends` are relative to the right directory, parts of a
   model declared in several files are merged, and a provider service keeps
-  its dependencies.
+  its dependencies. A default may contain braces, and a service extended
+  from a file that is also included gets the variables of its own project.
+- Compose and Kubernetes: a host whose port is a variable without a value
+  (`postgres://db:${DB_PORT}/app`) gave no relation.
+- `generate` for Compose and Kubernetes quotes names and texts that their
+  YAML readers take for a number, a boolean or a date (`1_000`, `on`,
+  `2024-01-01`).
 - `generate --format compose` wrote names Docker rejects and a `$` that
   Docker reads as a variable. Variables in `image` are kept.
 - Violations on a Compose `depends_on` list point at the item.
 - Kustomize: `tagSuffix`, `newTag` with `digest`, image names with a pattern
-  and the `allowNameChange` / `allowKindChange` options were ignored.
+  and the `allowNameChange` / `allowKindChange` options were ignored. A
+  pattern aact cannot read is reported (`kustomize-image-not-applied`).
 - Kubernetes: the replica pooler of a Zalando PostgreSQL was unknown.
 
 ## v3.2.0 — 2026-12-12
