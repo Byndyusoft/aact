@@ -372,6 +372,7 @@ Rel(orders_repo, orders_db, "SQL")`,
             planned,
             removed,
             (e) => isNameable(e, ctx),
+            ctx.otherRules,
           );
           if (!redirectTarget) return [];
           // Every edge to the DB moves, not just the first — otherwise the

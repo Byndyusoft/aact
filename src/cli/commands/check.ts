@@ -24,6 +24,7 @@ import { createPlannedRelations } from "../../rules/lib/boundaryUtils";
 import { createReadingOrder } from "../../rules/lib/sourceOrder";
 import type {
   FixResult,
+  OtherRuleOptions,
   RelatedLocation,
   RuleDefinition,
   SourceEdit,
@@ -228,6 +229,12 @@ const ruleOptions = (
     ? (value as Record<string, unknown>)
     : undefined;
 };
+
+/** Options of the enabled rules that a fix of another rule has to respect. */
+const otherRuleOptions = (rules: AactConfig["rules"]): OtherRuleOptions => ({
+  acyclic: ruleOptions(rules, "acyclic"),
+  acl: ruleOptions(rules, "acl"),
+});
 
 /** The error kind for a rule's broken contract: aact's bug or the config's. */
 const ruleErrorKind = (rule: RuleDefinition) =>
@@ -603,6 +610,7 @@ const generateFixes = (
             plannedRemovals,
             readSource,
             readingOrder,
+            otherRules: otherRuleOptions(rules),
           }),
         ),
       ),

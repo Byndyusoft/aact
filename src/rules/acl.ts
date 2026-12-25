@@ -23,7 +23,7 @@ import {
 import {
   containerOf,
   foreignTarget,
-  hasTag,
+  isAcl,
   isOwnSoftware,
   ownCallers,
   SERVICE_KINDS,
@@ -40,10 +40,6 @@ import {
   replaceRelation,
   saysMoreThan,
 } from "./lib/fixText";
-import {
-  DEFAULT_ACL_NAME_PATTERNS,
-  matchesAnyName,
-} from "./lib/namingPatterns";
 import {
   detectNamingConvention,
   joinName,
@@ -73,21 +69,6 @@ export interface AclOptions {
    */
   readonly namePatterns?: readonly string[];
 }
-
-/** Pick up explicit tag OR a name-convention match — covers legacy
- *  archives without explicit `acl` tags, agent-generated diagrams
- *  with naming conventions, and tagged-by-the-book modern projects. */
-const isAcl = (
-  element: Pick<Element, "name" | "tags">,
-  options: AclOptions | undefined,
-): boolean => {
-  const tag = options?.tag ?? "acl";
-  if (hasTag(element.tags, tag)) return true;
-  return matchesAnyName(
-    element.name,
-    options?.namePatterns ?? DEFAULT_ACL_NAME_PATTERNS,
-  );
-};
 
 /**
  * What an ACL wraps: an external system (or container, database…). An
@@ -364,9 +345,17 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
 
     const plannedRelations = ctx.plannedRelations ?? createPlannedRelations();
     const plannedRemovals = ctx.plannedRemovals ?? createPlannedRelations();
+    const includeAsync = ctx.otherRules?.acyclic?.includeAsync;
     const closesCycle = (consumer: Element, acl: string): boolean => {
       if (
-        !reaches(model, acl, consumer.name, plannedRelations, plannedRemovals)
+        !reaches(
+          model,
+          acl,
+          consumer.name,
+          plannedRelations,
+          plannedRemovals,
+          includeAsync,
+        )
       ) {
         planRelation(plannedRelations, consumer.name, acl);
         return false;
@@ -389,6 +378,7 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
         consumer.name,
         plannedRelations,
         plannedRemovals,
+        includeAsync,
       );
       if (parent === undefined) return false;
       consola.warn(

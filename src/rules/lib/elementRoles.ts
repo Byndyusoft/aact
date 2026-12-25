@@ -1,5 +1,7 @@
 import type { Boundary, Element, Model, Relation } from "../../model";
 import { boundaryEnd, isDatabaseElement, nestingOf } from "../../model";
+import type { AclOptions } from "../acl";
+import { DEFAULT_ACL_NAME_PATTERNS, matchesAnyName } from "./namingPatterns";
 
 /**
  * Role helpers shared by the rules: tag matching and "is this our own
@@ -20,6 +22,19 @@ export const hasAnyTag = (
   tags: readonly string[],
   wanted: readonly string[],
 ): boolean => wanted.some((w) => hasTag(tags, w));
+
+/** Pick up explicit tag OR a name-convention match — covers legacy
+ *  archives without explicit `acl` tags, agent-generated diagrams
+ *  with naming conventions, and tagged-by-the-book modern projects. */
+export const isAcl = (
+  element: Pick<Element, "name" | "tags">,
+  options: AclOptions | undefined,
+): boolean =>
+  hasTag(element.tags, options?.tag ?? "acl") ||
+  matchesAnyName(
+    element.name,
+    options?.namePatterns ?? DEFAULT_ACL_NAME_PATTERNS,
+  );
 
 /**
  * A relation explicitly tagged `async` — the same tag `aact analyze`

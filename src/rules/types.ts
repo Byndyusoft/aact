@@ -1,5 +1,7 @@
 import type { FormatSyntax } from "../formats/types";
 import type { Model, SourceLocation } from "../model";
+import type { AclOptions } from "./acl";
+import type { AcyclicOptions } from "./acyclic";
 import type { PlannedRelations } from "./lib/boundaryUtils";
 
 /**
@@ -131,6 +133,19 @@ export interface FixContext<O = unknown> {
    * fixes compare declarations of different files with it.
    */
   readonly readingOrder?: (file: string, offset: number) => number | undefined;
+  /**
+   * Options of other rules that are enabled, for a fix that must not trade
+   * its violation for one of theirs. A rule that is off, or has no options,
+   * is absent: its defaults apply.
+   */
+  readonly otherRules?: OtherRuleOptions;
+}
+
+export interface OtherRuleOptions {
+  /** What closes a cycle: with `includeAsync`, `async` relations too. */
+  readonly acyclic?: AcyclicOptions;
+  /** What an ACL looks like. */
+  readonly acl?: AclOptions;
 }
 
 /**

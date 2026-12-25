@@ -900,3 +900,79 @@ describe("--fix routes to our own services only", () => {
     expect(skipped).toEqual([expect.stringContaining("no public API")]);
   });
 });
+
+describe("--fix counts the relations acyclic counts", () => {
+  const asyncBack = 'Rel(api, leads, "order placed", "Kafka", $tags="async")';
+  const viaApi = sharedDatabase('Container(api, "API")', asyncBack);
+  const viaAcl = `@startuml
+Container(leads, "Leads")
+Container(pay_acl, "Payments", $tags="acl")
+System_Ext(bank, "Bank")
+Rel(leads, bank, "charges")
+Rel(pay_acl, bank, "charges")
+Rel(pay_acl, leads, "charged", "Kafka", $tags="async")
+@enduml
+`;
+
+  it.each([
+    ["crud", viaApi],
+    ["dbPerService", viaApi],
+    ["acl", viaAcl],
+  ])("%s, with includeAsync", async (rule, source) => {
+    const held = await fix(
+      { "w.puml": source },
+      { [rule]: true, acyclic: { includeAsync: true } },
+    );
+    expect(held.text).toBe(source);
+    expect(held.skipped).toEqual([expect.stringContaining("dependency cycle")]);
+    // By default an async relation closes no cycle.
+    for (const acyclic of [true, false]) {
+      const { applied } = await fix(
+        { "w.puml": source },
+        { [rule]: true, acyclic },
+      );
+      expect(applied).toMatchObject({ resolved: 1, introduced: 0 });
+    }
+  });
+
+  it("around the new ACL too", async () => {
+    const source = workspace(`    s1 = softwareSystem "S1" {
+      a = container "A"
+      a -> email "Pays"
+    }
+    s2 = softwareSystem "S2" {
+      b = container "B"
+      b -> email "Refunds"
+    }
+    s1 -> s2 "Tells" "" "async"`);
+    const rules = { acl: true, acyclic: { includeAsync: true } };
+    const { text, applied } = await fix({ "w.dsl": source }, rules);
+    expect(text).toContain('b -> email "Refunds"');
+    expect(applied).toMatchObject({ introduced: 0 });
+    const free = await fix({ "w.dsl": source }, { acl: true, acyclic: true });
+    expect(free.text).toContain('b -> email_acl "Refunds"');
+  });
+});
+
+describe("--fix knows an ACL by the options of the acl rule", () => {
+  it.each([
+    ["tag", 'Container(pay, "Pay", $tags="facade")', { tag: "facade" }],
+    ["name", 'Container(pay_ext, "Pay")', { namePatterns: ["*_ext"] }],
+  ])("a custom %s", async (_, inside, acl) => {
+    const source = sharedDatabase(inside);
+    const { text, skipped } = await fix(
+      { "w.puml": source },
+      { crud: true, acl },
+    );
+    expect(text).toBe(source);
+    expect(skipped).toEqual([expect.stringContaining("no public API")]);
+  });
+
+  it("not by the default names that the config replaced", async () => {
+    const { text } = await fix(
+      { "w.puml": sharedDatabase('Container(stripe_adapter, "Stripe")') },
+      { crud: true, acl: { namePatterns: ["*_ext"] } },
+    );
+    expect(text).toContain('Rel(leads, stripe_adapter, "reads orders")');
+  });
+});

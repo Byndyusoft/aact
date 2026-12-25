@@ -430,6 +430,7 @@ const fixNonRepoAccessesDb = (
         run.planned,
         run.removed,
         (e) => isNameable(e, run.ctx),
+        run.ctx.otherRules,
       );
       if (!redirectTarget) return [];
       if (!canRedirect("crud", located, accessor, redirectTarget, run.ctx))
@@ -489,6 +490,7 @@ const fixNonRepoAccessesDb = (
           run.planned,
           run.removed,
           (e) => isNameable(e, run.ctx),
+          run.ctx.otherRules,
         );
         if (!redirectTarget) return [];
         if (!canRedirect("crud", located, accessor, redirectTarget, run.ctx))

@@ -1,6 +1,6 @@
 import consola from "consola";
 
-import type { Boundary, Element, Model } from "../../model";
+import type { Boundary, Element, Model, Relation } from "../../model";
 import {
   allElements,
   boundaryEnd,
@@ -8,15 +8,15 @@ import {
   isDatabaseElement,
   nestingOf,
 } from "../../model";
+import type { OtherRuleOptions } from "../types";
 import {
   containerOf,
-  hasTag,
+  isAcl,
   isAsyncRelation,
   isOwnSoftware,
   isQueueElement,
 } from "./elementRoles";
 import { namelessWarning } from "./fixText";
-import { DEFAULT_ACL_NAME_PATTERNS, matchesAnyName } from "./namingPatterns";
 
 /**
  * Maps container name → boundary that contains it. Используется fix-функциями
@@ -83,18 +83,14 @@ export const buildElementContextMap = (model: Model): Map<string, Boundary> => {
  *  name, as the calling rule defines it. */
 export type OwnerPredicate = (element: Element) => boolean;
 
-const looksLikeAcl = (element: Element): boolean =>
-  hasTag(element.tags, "acl") ||
-  matchesAnyName(element.name, DEFAULT_ACL_NAME_PATTERNS);
-
 /**
  * Находит "public API" container в boundary — predicate for redirect target.
  * Candidates are the elements `elementBoundaryMap` places in
  * `targetBoundary` (nested boundaries included with a context map).
  * Prefers containers с highest in-degree (incoming relations from outside).
  * Excludes people and external elements, data stores (DBs, queues), owners
- * (repos / relays, by the rule's own tag + name logic) and ACLs, which face
- * an external system — none of them is an API another context should call instead of the
+ * (repos / relays, by the rule's own tag + name logic) and ACLs (as `acl` is
+ * configured), which face an external system — none of them is an API another context should call instead of the
  * database. `isEligible` leaves out what a fix can't point at.
  */
 export const findPublicApiCandidate = (
@@ -103,6 +99,7 @@ export const findPublicApiCandidate = (
   model: Model,
   elementBoundaryMap: Map<string, Boundary>,
   isEligible: (element: Element) => boolean = () => true,
+  otherRules: OtherRuleOptions = {},
 ): Element | undefined => {
   const candidates = [...elementBoundaryMap]
     .filter(([, boundary]) => boundary === targetBoundary)
@@ -115,7 +112,7 @@ export const findPublicApiCandidate = (
         !isQueueElement(c) &&
         !containerOf(model, c)?.role &&
         !isOwner(c) &&
-        !looksLikeAcl(c) &&
+        !isAcl(c, otherRules.acl) &&
         isEligible(c),
     );
 
@@ -177,8 +174,9 @@ const isOwnNode = (model: Model, name: string): boolean => {
  * `accessor → db` to `accessor → target` adds the edge accessor → target,
  * which is a cycle exactly when target already reaches accessor.
  *
- * Counts what `acyclic` counts by default: no people, no external systems
- * (a provider's webhook does not close a cycle), no `async` relations.
+ * Counts what `acyclic` counts: no people, no external systems (a provider's
+ * webhook does not close a cycle), and `async` relations only when the rule
+ * is set to `includeAsync`.
  */
 export const reaches = (
   model: Model,
@@ -186,7 +184,10 @@ export const reaches = (
   to: string,
   planned: PlannedRelations,
   removed: PlannedRelations,
+  includeAsync = false,
 ): boolean => {
+  const counts = (rel: Relation): boolean =>
+    includeAsync || !isAsyncRelation(rel);
   // Append-only queue, vertices marked when enqueued: linear in the
   // edges walked, no `shift()` re-indexing and no duplicate entries.
   const seen = new Set<string>([from]);
@@ -212,7 +213,7 @@ export const reaches = (
     const gone = removed.get(name);
     const node = getElement(model, name) ?? boundary;
     for (const rel of node?.relations ?? []) {
-      if (!gone?.has(rel.to) && !isAsyncRelation(rel)) visit(rel.to);
+      if (!gone?.has(rel.to) && counts(rel)) visit(rel.to);
     }
     for (const next of planned.get(name) ?? []) visit(next);
     for (const inner of boundary ? nesting.elementsIn(boundary) : []) {
@@ -221,7 +222,7 @@ export const reaches = (
     for (const parent of nesting.ancestorsOf(name)) {
       if (around.has(parent)) break;
       for (const rel of model.boundaries[parent]?.relations ?? []) {
-        if (!nesting.isDetailed(parent, rel) && !isAsyncRelation(rel)) {
+        if (!nesting.isDetailed(parent, rel) && counts(rel)) {
           visit(rel.to);
         }
       }
@@ -238,6 +239,7 @@ export const parentReaching = (
   to: string,
   planned: PlannedRelations,
   removed: PlannedRelations,
+  includeAsync = false,
 ): string | undefined => {
   const nesting = nestingOf(model);
   const around = new Set(nesting.ancestorsOf(to));
@@ -249,9 +251,9 @@ export const parentReaching = (
         model.boundaries[parent]?.relations?.some(
           (rel) =>
             !nesting.isDetailed(parent, rel) &&
-            !isAsyncRelation(rel) &&
+            (includeAsync || !isAsyncRelation(rel)) &&
             isOwnNode(model, rel.to) &&
-            reaches(model, rel.to, to, planned, removed),
+            reaches(model, rel.to, to, planned, removed, includeAsync),
         ),
     );
 };
@@ -280,6 +282,7 @@ export const resolveRedirectTarget = (
   planned: PlannedRelations,
   removed: PlannedRelations = new Map(),
   isEligible: (element: Element) => boolean = () => true,
+  otherRules: OtherRuleOptions = {},
 ): Element | undefined => {
   const accessorBoundary = elementBoundaryMap.get(accessor.name);
   const dbBoundary = elementBoundaryMap.get(db.name);
@@ -294,9 +297,17 @@ export const resolveRedirectTarget = (
       consola.warn(`fix ${ruleName}: ${namelessWarning(target.label)}`);
       return undefined;
     }
-    if (!reaches(model, target.name, accessor.name, planned, removed))
-      return target;
-    const why = reaches(model, target.name, accessor.name, new Map(), removed)
+    const isCycle = (routes: PlannedRelations): boolean =>
+      reaches(
+        model,
+        target.name,
+        accessor.name,
+        routes,
+        removed,
+        otherRules.acyclic?.includeAsync,
+      );
+    if (!isCycle(planned)) return target;
+    const why = isCycle(new Map())
       ? `"${target.name}" already reaches "${accessor.name}") — fix manually`
       : `another fix in this run already routes "${target.name}" towards "${accessor.name}") — re-run, or fix manually if it stays`;
     consola.warn(
@@ -313,6 +324,7 @@ export const resolveRedirectTarget = (
     model,
     elementBoundaryMap,
     isEligible,
+    otherRules,
   );
 
   if (!publicApi) {
