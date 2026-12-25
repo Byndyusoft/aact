@@ -106,6 +106,14 @@ describe("PUML preParse — content stripping", () => {
     );
   });
 
+  it("strips layout macros written without parentheses, several in a row", () => {
+    const src = `LAYOUT_TOP_DOWN\n  LAYOUT_WITH_LEGEND \r\nContainer(api, "API")\n`;
+    const { text } = preParse(src, FILE);
+    expect(text).not.toMatch(/LAYOUT/);
+    expect(text).toHaveLength(src.length);
+    expect(text).toContain('Container(api, "API")');
+  });
+
   it("strips LAYOUT_WITH_LEGEND() opaque call", () => {
     const src = `LAYOUT_WITH_LEGEND()\nContainer(api, "API")\n`;
     const { text } = preParse(src, FILE);

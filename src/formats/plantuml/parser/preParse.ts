@@ -1295,6 +1295,11 @@ const OPAQUE_MACRO_RE = new RegExp(
   String.raw`^[ \t]*(?:${OPAQUE_MACRO_NAMES.join("|")})\s*\(`,
 );
 
+/** One without parentheses: C4-PlantUML 1.0 has them as `!define`s. */
+const BARE_MACRO_RE = new RegExp(
+  String.raw`^[ \t]*(?:${OPAQUE_MACRO_NAMES.filter((name) => /^[A-Z_]+$/.test(name)).join("|")})[ \t\r]*$`,
+);
+
 /**
  * Strip lines opening with a known opaque macro call. The macro may
  * span multiple lines (multi-line `$arg=` list), so we balance the
@@ -1310,6 +1315,11 @@ export const stripOpaqueMacros = (text: string): string => {
     const eol = text.indexOf("\n", lineStart);
     const lineEnd = eol === -1 ? text.length : eol;
     const line = text.slice(lineStart, lineEnd);
+    if (BARE_MACRO_RE.test(line)) {
+      out = blankSpan(out, lineStart, lineEnd);
+      lineStart = lineEnd + 1;
+      continue;
+    }
     const match = OPAQUE_MACRO_RE.exec(line);
     if (!match) {
       lineStart = lineEnd + 1;
