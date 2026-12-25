@@ -128,6 +128,15 @@ describe("structurizrDslSyntax.addTags", () => {
     expect(repo.tags).toEqual(expect.arrayContaining(["legacy", "repo"]));
   });
 
+  it("tells a word in braces from a block", async () => {
+    const { content, element: repo } = await retag(
+      "workspace {\n  model {\n    repo = container /repo/{id} C# {id}\n  }\n}\n",
+      "repo",
+    );
+    expect(content).toContain('/repo/{id} C# {id} {\n        tags "repo"');
+    expect(repo).toMatchObject({ label: "/repo/{id}", tags: ["repo"] });
+  });
+
   it("indents into an empty block from the declaration's own indentation", async () => {
     const dsl =
       'workspace {\n  model {\n    repo = container "Repo" {\n    }\n  }\n}\n';
@@ -245,5 +254,27 @@ describe("structurizrDslSyntax.relationDecl — bidirectional", () => {
         bidirectional: true,
       }),
     ).toBe('a -> b "sync"\nb -> a "sync"');
+  });
+});
+
+describe("structurizrDslSyntax.canReference", () => {
+  it.each([
+    ['db = container "DB"', true],
+    ["db = container C#", true],
+    ['container "DB"', false],
+    ["container Склад", false],
+    ["container ${NAME}", false],
+    ["container {id}", false],
+    ["container {", true],
+  ])("%s: %s", (source, expected) => {
+    const at = (offset: number) => ({ offset, line: 1, col: offset + 1 });
+    expect(
+      structurizrDslSyntax.canReference!(
+        element({
+          sourceLocation: { file: "w", start: at(0), end: at(source.length) },
+        }),
+        source,
+      ),
+    ).toBe(expected);
   });
 });

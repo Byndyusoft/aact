@@ -45,7 +45,7 @@ import type {
   ArchetypedToken,
   SelectorToken,
 } from "./preParse";
-import { unwrapStringLiteral, unwrapTextBlock } from "./strings";
+import { tokenText } from "./strings";
 
 const sourcePosFromTokenStart = (token: IToken): SourcePosition => ({
   line: token.startLine!,
@@ -130,39 +130,13 @@ const collectTokens = (cst: CstNode): IToken[] => {
 const firstTokenIn = (cst: CstNode): IToken | undefined =>
   collectTokens(cst).at(0);
 
-/**
- * Build a string AST node from any token that could carry a textual
- * value: a `StringLiteral`, a `TextBlock`, or a bare `Identifier`
- * (used as a path in some directive slots). The wrapper / escape
- * rules differ per token type, so dispatch on `tokenType.name`.
- */
-const stringFromAnyToken = (token: IToken, file: string): AstStringLiteral => {
-  switch (token.tokenType.name) {
-    case "StringLiteral": {
-      return {
-        kind: "string",
-        value: unwrapStringLiteral(token.image),
-        range: rangeFromToken(token, file),
-      };
-    }
-    case "TextBlock": {
-      return {
-        kind: "string",
-        value: unwrapTextBlock(token.image)
-          .replaceAll(String.raw`\"`, '"')
-          .replaceAll(String.raw`\n`, "\n"),
-        range: rangeFromToken(token, file),
-      };
-    }
-    default: {
-      return {
-        kind: "string",
-        value: token.image,
-        range: rangeFromToken(token, file),
-      };
-    }
-  }
-};
+/** Build a string AST node from any token that could carry a textual
+ *  value: a quoted string, a text block or a bare word. */
+const stringFromAnyToken = (token: IToken, file: string): AstStringLiteral => ({
+  kind: "string",
+  value: tokenText(token),
+  range: rangeFromToken(token, file),
+});
 
 /**
  * `identifierName` subrule yields a CST node whose single child is
@@ -244,7 +218,6 @@ class StructurizrCstToAst extends BaseVisitor {
       ctx.name?.[0] ??
       ctx.description?.[0] ??
       ctx.extendsTarget?.[0] ??
-      ctx.extendsTargetUrl?.[0] ??
       ctx.LBrace?.[0] ??
       ctx.RBrace?.[0] ??
       fallbackToken;
@@ -256,10 +229,7 @@ class StructurizrCstToAst extends BaseVisitor {
     const description = ctx.description
       ? this.stringFromToken(ctx.description[0])
       : undefined;
-    const extendsTargetToken =
-      ctx.extendsTarget?.[0] ??
-      ctx.extendsTargetUrl?.[0] ??
-      ctx.extendsTargetPath?.[0];
+    const extendsTargetToken = ctx.extendsTarget?.[0];
     const extendsTarget = extendsTargetToken
       ? stringFromAnyToken(extendsTargetToken, this.file)
       : undefined;
@@ -801,14 +771,10 @@ class StructurizrCstToAst extends BaseVisitor {
   includeDirective(ctx: {
     BangInclude?: [IToken];
     BangIncludeUrl?: [IToken];
-    StringLiteral?: [IToken];
-    UrlLiteral?: [IToken];
-    Identifier?: [IToken];
+    target: [IToken];
   }) {
     const keyword = (ctx.BangInclude?.[0] ?? ctx.BangIncludeUrl?.[0])!;
-    const valueToken = (ctx.StringLiteral ??
-      ctx.UrlLiteral ??
-      ctx.Identifier)![0];
+    const valueToken = ctx.target[0];
     const targetValue = stringFromAnyToken(valueToken, this.file);
     return {
       kind: "include" as const,
@@ -1126,8 +1092,6 @@ interface WorkspaceBlockCtx {
   readonly name?: readonly [IToken];
   readonly description?: readonly [IToken];
   readonly extendsTarget?: readonly [IToken];
-  readonly extendsTargetUrl?: readonly [IToken];
-  readonly extendsTargetPath?: readonly [IToken];
   readonly modelBlock?: readonly CstNode[];
   readonly workspaceNameStmt?: readonly CstNode[];
   readonly workspaceDescriptionStmt?: readonly CstNode[];

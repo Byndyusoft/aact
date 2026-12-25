@@ -292,6 +292,7 @@ describe("structurizrFormat.load — .dsl edge cases", () => {
   });
 
   it("throws a truncated, readable summary when a .dsl has many parse errors", async () => {
+    // A no-break space is no whitespace and no word to the lexer.
     // More than five parse errors exercise the slice(0,5) summary plus
     // the "...and N more" tail and the thrown wrapper
     // (load.ts:488-496).
@@ -301,13 +302,13 @@ describe("structurizrFormat.load — .dsl edge cases", () => {
       main,
       `workspace {
   model {
-    a = @@@ "X"
-    b = !!! "Y"
-    c = ### "Z"
-    d = $$$ "W"
-    e = %%% "V"
-    f = ^^^ "U"
-    g = &&& "T"
+    a =\u00A0person "X"
+    b =\u00A0person "Y"
+    c =\u00A0person "Z"
+    d =\u00A0person "W"
+    e =\u00A0person "V"
+    f =\u00A0person "U"
+    g =\u00A0person "T"
   }
 }`,
       "utf8",

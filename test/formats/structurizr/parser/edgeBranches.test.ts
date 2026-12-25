@@ -149,10 +149,7 @@ describe("Structurizr parser — archetypes block recovery", () => {
     );
   });
 
-  it("skips a perspective whose description slot is not a string", () => {
-    // `Scalability horizontal` — the description is a bare identifier,
-    // not a quoted string, so that perspective is skipped while the
-    // well-formed one is kept.
+  it("reads a perspective whose description is not quoted", () => {
     const src = `workspace {
       model {
         archetypes {
@@ -172,7 +169,7 @@ describe("Structurizr parser — archetypes block recovery", () => {
     expect(parseErrors).toEqual([]);
     const props = model.elements["api"]?.properties ?? {};
     expect(props["perspective.Security"]).toBe("encrypted in transit");
-    expect(props["perspective.Scalability"]).toBeUndefined();
+    expect(props["perspective.Scalability"]).toBe("horizontal");
   });
 });
 

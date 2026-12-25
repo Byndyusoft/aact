@@ -129,17 +129,20 @@ describe("Structurizr parser — positions survive pre-lex rewrites", () => {
     expect(model.elements["a"].relations[0].sourceLocation?.start.line).toBe(6);
   });
 
-  it("covers the whole ${NAME} even when its value expands to several tokens", () => {
+  it("covers the whole ${NAME} when its value has several words", () => {
     const src = `workspace {
-  !const DECL "x = softwareSystem"
+  !const ORG "Acme Corp"
   model {
-    \${DECL} "X"
+    x = softwareSystem \${ORG}
     y = softwareSystem "Y"
   }
 }`;
     const { model, parseErrors } = parse(src);
     expect(parseErrors).toEqual([]);
-    expect(slice(src, model.elements["x"].sourceLocation)).toBe('${DECL} "X"');
+    expect(slice(src, model.elements["x"].sourceLocation)).toBe(
+      "x = softwareSystem ${ORG}",
+    );
+    expect(model.elements["x"].label).toBe("Acme Corp");
     expect(model.elements["y"].sourceLocation?.start.line).toBe(5);
   });
 

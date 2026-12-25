@@ -42,6 +42,8 @@ import {
   StructurizrLexer,
   UnterminatedBlockComment,
   UnterminatedTextBlock,
+  Word,
+  WORD_PART,
 } from "./tokens";
 import { toModel } from "./toModel";
 import { buildAst } from "./visitor";
@@ -348,7 +350,7 @@ const explainParserError = (
     .map((i) => [tokens.at(Math.max(i, 0)), tokens.at(i + 1)] as const)
     .find(
       ([word, text]) =>
-        word?.tokenType === Identifier &&
+        (word?.tokenType === Identifier || word?.tokenType === Word) &&
         text?.tokenType === StringLiteral &&
         word.startLine === text.startLine,
     );
@@ -377,9 +379,12 @@ const unterminatedMessage = (token: IToken): string =>
 const SUBSTITUTION = /\$\{([a-zA-Z0-9_.-]+)\}/g;
 const CONTINUATION = /\\\r?\n[ \t]*/g;
 const CONST_OR_VAR =
-  /!(?:const|var)\s+"?([a-zA-Z0-9_.-]+)"?\s+(?:"""([\s\S]*?)"""|"((?:[^"\\]|\\.)*)")/g;
+  /!(?:const|var)\s+"?([\w.-]+)"?\s+(?:"""([\s\S]*?)"""|"((?:[^"\\]|\\.)*)")/gi;
 /** `!const NAME value` with an unquoted value. */
-const CONST_OR_VAR_BARE = /!(?:const|var)[ \t]+"?([\w.-]+)"?[ \t]+([^\s"{}]+)/g;
+const CONST_OR_VAR_BARE = new RegExp(
+  String.raw`!(?:const|var)[ \t]+"?([\w.-]+)"?[ \t]+((?:${WORD_PART})+)`,
+  "gi",
+);
 /** A `//` or `#` comment line — the reference never continues one. */
 const COMMENT_LINE = /^[ \t]*(?:\/\/|#)/;
 
@@ -392,21 +397,22 @@ interface Declaration {
 }
 
 /** Comments, text blocks and `"…"`, which ends with its line. An unclosed
- *  one runs to the end: giving up on each would read the rest every time. */
+ *  one runs to the end: giving up on each would read the rest every time.
+ *  A comment does not start inside a word. */
 const QUOTED_OR_COMMENT = new RegExp(
   [
-    /^[ \t]*(?:\/\/|#)[^\n]*/,
-    /\/\*[\s\S]*?(?:\*\/|(?![\s\S]))/,
+    /(?<![^\s"{}])(?:\/\/|#)[^\n]*/,
+    /(?<![^\s"{}])\/\*[\s\S]*?(?:\*\/|(?![\s\S]))/,
     /"""[\s\S]*?(?:"""|(?![\s\S]))/,
-    /"(?:\\.|[^"\\\n])*/,
+    /"(?:\\.|[^"\\\n])*"?/,
   ]
     .map(({ source }) => `(?:${source})`)
     .join("|"),
   "gm",
 );
 
-/** Tells, for offsets asked in rising order, the `"…"` or `"""` block
- *  around each. One pass over the text, however many are asked. */
+/** Tells, for offsets asked in rising order, the comment, `"…"` or `"""`
+ *  block around each. One pass over the text, however many are asked. */
 const quoteFinder = (text: string): ((offset: number) => string) => {
   const spans = text.matchAll(QUOTED_OR_COMMENT);
   let span = spans.next();
@@ -416,6 +422,48 @@ const quoteFinder = (text: string): ((offset: number) => string) => {
     }
     return !span.done && span.value.index < offset ? span.value[0] : "";
   };
+};
+
+const isComment = (span: string): boolean => /^(?:\/\/|#|\/\*)/.test(span);
+
+const OPERATOR = /^(?:->|-\/>|--\w[\w-]*->|=)/;
+const REST_OF_WORD = /(?:\\(?!\r?\n)|[^\s"{}\\]|\{[^\s"{}]+\})*/y;
+
+/** Where the unquoted word around the `${NAME}` at `offset` starts and ends.
+ *  An arrow or `=` written against it is not part of it. */
+const wordAround = (
+  text: string,
+  offset: number,
+): { readonly start: number; readonly end: number } => {
+  let start = offset;
+  while (start > 0 && !/[\s"{]/u.test(text[start - 1])) {
+    if (text[start - 1] === "}") {
+      const open = text.lastIndexOf("{", start - 1);
+      if (open === -1 || !/^\{[^\s"{}]+$/u.test(text.slice(open, start - 1)))
+        break;
+      start = open;
+    } else start -= 1;
+  }
+  const operator = OPERATOR.exec(text.slice(start, offset));
+  REST_OF_WORD.lastIndex = offset;
+  REST_OF_WORD.exec(text);
+  return {
+    start: start + (operator?.[0].length ?? 0),
+    end: REST_OF_WORD.lastIndex,
+  };
+};
+
+const WHOLE_WORD = new RegExp(`^(?:${WORD_PART})+$`);
+
+/** Whether the lexer reads `text` as one token when it is not quoted, and
+ *  the same way as when it is. */
+const isOneToken = (text: string): boolean => {
+  const operator = OPERATOR.exec(text)?.[0];
+  if (operator !== undefined) return operator === text;
+  return (
+    /^[{}]$/.test(text) ||
+    (WHOLE_WORD.test(text) && !text.includes("\\") && !isComment(text))
+  );
 };
 
 /** More text than any workspace has: `!var A "${A}${A}"` repeated doubles
@@ -442,14 +490,17 @@ export const expandedText = (text: string): string => preLexRewrite(text).text;
  *  - every `${NAME}` with a known `!const` / `!var` value becomes that
  *    value. Values may reference other names and are resolved
  *    recursively; a cyclic or unknown reference stays verbatim, as in
- *    the reference parser, for the grammar to error on.
+ *    the reference parser. The reference substitutes within a token, so
+ *    an unquoted word stays one: it is quoted when its value needs that.
  *
  * A name has the value last given to it above the line, so a workspace
  * that extends another does not change what its parent says; one declared
  * only further down counts too. Declarations are read from the
  * continuation-joined text, so one split across lines still counts.
  */
-const preLexRewrite = (text: string): RewrittenSource => {
+const preLexRewrite = (
+  text: string,
+): RewrittenSource & { readonly undeclared: ReadonlySet<string> } => {
   const continued = continuations(text);
   const replacements = continued.map((m): Replacement => ({
     start: m.index,
@@ -525,28 +576,45 @@ const preLexRewrite = (text: string): RewrittenSource => {
   };
 
   const quotesAround = quoteFinder(text);
+  const undeclared = new Set<string>();
   let inserted = 0;
+  let wordEnd = 0;
   for (const m of text.matchAll(SUBSTITUTION)) {
     const at = joinedOffset(m.index);
-    const declaration = valueAt(m[1], at);
-    if (declaration === undefined) continue;
-    const { value, quoted } = resolve(declaration)!;
     const around = quotesAround(m.index);
-    let replacement = value;
-    if (around.startsWith('"""')) {
-      // The block loses this indentation again.
-      replacement = value.replaceAll("\n", `\n${blockIndent(around)}`);
-    } else if (around.startsWith('"')) replacement = quoted;
+    if (isComment(around)) continue;
+    const declaration = valueAt(m[1], at);
+    if (declaration === undefined) undeclared.add(m[1]);
+    if (m.index < wordEnd) continue;
+    let start = m.index;
+    let end = start + m[0].length;
+    let replacement: string;
+    if (around === "") {
+      ({ start, end } = wordAround(text, m.index));
+      wordEnd = end;
+      const word = text.slice(start, end);
+      const expand = (form: "value" | "quoted"): string =>
+        word.replaceAll(SUBSTITUTION, (raw, name: string) => {
+          const known = valueAt(name, at);
+          return known ? resolve(known)![form] : raw;
+        });
+      const plain = expand("value");
+      if (plain === word) continue;
+      replacement = isOneToken(plain) ? plain : `"${expand("quoted")}"`;
+    } else {
+      if (declaration === undefined) continue;
+      const { value, quoted } = resolve(declaration)!;
+      // A text block loses this indentation again.
+      replacement = around.startsWith('"""')
+        ? value.replaceAll("\n", `\n${blockIndent(around)}`)
+        : quoted;
+    }
     inserted += replacement.length;
     if (inserted > MAX_SUBSTITUTED) break;
-    replacements.push({
-      start: m.index,
-      end: m.index + m[0].length,
-      text: replacement,
-    });
+    replacements.push({ start, end, text: replacement });
   }
   replacements.sort((x, y) => x.start - y.start);
-  return rewrite(text, replacements);
+  return { ...rewrite(text, replacements), undeclared };
 };
 
 const hardRemovedToParseError = (

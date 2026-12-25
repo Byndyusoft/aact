@@ -1,3 +1,5 @@
+import type { IToken } from "chevrotain";
+
 const linesOf = (image: string): string[] => {
   const lines = image.slice(3, -3).split(/\r?\n/u);
   if (lines.length === 1) return lines;
@@ -62,4 +64,21 @@ export const unwrapStringLiteral = (image: string): string => {
       }
     }
   });
+};
+
+/** What a value token says: quoted string, text block or bare word. */
+export const tokenText = ({ tokenType, image }: IToken): string => {
+  switch (tokenType.name) {
+    case "StringLiteral": {
+      return unwrapStringLiteral(image);
+    }
+    case "TextBlock": {
+      return unwrapTextBlock(image)
+        .replaceAll(String.raw`\"`, '"')
+        .replaceAll(String.raw`\n`, "\n");
+    }
+    default: {
+      return image;
+    }
+  }
 };

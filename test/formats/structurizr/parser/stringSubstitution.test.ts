@@ -60,4 +60,62 @@ workspace {
     const { parseErrors } = parse(src);
     expect(parseErrors).toEqual([]);
   });
+
+  it("keeps an unquoted ${NAME} one value, whatever is in it", () => {
+    const { model, parseErrors } = parse(`workspace {
+  !const ORG "Acme Corp"
+  !const QUOTED "Say \\"hi\\""
+  !const EMPTY ""
+  !const HASH "# x"
+  model {
+    a = softwareSystem \${ORG} "Sells things"
+    b = softwareSystem \${QUOTED} \${EMPTY} \${ORG},x
+    c = softwareSystem \${HASH} pre-\${ORG}/\${ORG}{
+      tags \${ORG}
+    }
+    a -> b \${ORG} HTTPS
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a).toMatchObject({
+      label: "Acme Corp",
+      description: "Sells things",
+      relations: [{ description: "Acme Corp", technology: "HTTPS" }],
+    });
+    expect(model.elements.b).toMatchObject({
+      label: 'Say "hi"',
+      description: "",
+      tags: ["Acme Corp", "x"],
+    });
+    expect(model.elements.c).toMatchObject({
+      label: "# x",
+      description: "pre-Acme Corp/Acme Corp",
+      tags: ["Acme Corp"],
+    });
+  });
+
+  it("substitutes identifiers and keywords", () => {
+    const { model, parseErrors } = parse(`workspace {
+  !const KIND softwareSystem
+  !const ID b
+  model {
+    a = \${KIND} A
+    \${ID} = \${KIND} B
+    a -> \${ID}
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a?.relations[0]?.to).toBe("b");
+  });
+
+  it("rejects a statement made by a value of several words", () => {
+    // As the reference does: a token stays a token.
+    const { parseErrors } = parse(`workspace {
+  !const DECL "x = softwareSystem"
+  model {
+    \${DECL} "X"
+  }
+}`);
+    expect(parseErrors[0]).toMatchObject({ line: 4, column: 5 });
+  });
 });

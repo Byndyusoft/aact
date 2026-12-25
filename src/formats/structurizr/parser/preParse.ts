@@ -28,7 +28,7 @@ import type { TokenType } from "chevrotain";
 import { tokenMatcher } from "chevrotain";
 
 import type { SourceLocation } from "../../../model";
-import { unwrapStringLiteral } from "./strings";
+import { tokenText } from "./strings";
 import {
   ArchetypeRelationship,
   Archetypes,
@@ -58,12 +58,16 @@ import {
   Element,
   EnterpriseHardError,
   Equals,
+  Extends,
   Group,
   HealthCheck,
   Identifier,
+  ImpliedRelationships,
   InfrastructureNode,
   InstanceOf,
   LBrace,
+  Model,
+  Name,
   Person,
   Perspectives,
   Properties,
@@ -72,15 +76,22 @@ import {
   SoftwareSystem,
   SoftwareSystemInstance,
   StringLiteral,
+  StructurizrLexer,
   Styles,
   Tag,
   Tags,
   Technology,
   Terminology,
+  TextBlock,
   Theme,
   Themes,
+  This,
+  Url,
+  UrlLiteral,
   Value,
   Views,
+  Word,
+  Workspace,
 } from "./tokens";
 
 export interface OpaqueBlock {
@@ -233,7 +244,7 @@ const isDeploymentKeyword = (token: IToken): boolean =>
  *   deploymentEnvironment "Production" {
  *   views "Some Name" {
  *
- * Skip ahead over `StringLiteral` and `Identifier` tokens. Returns the
+ * Skip ahead over strings and plain words. Returns the
  * index of the `{` token, or -1 if no opening brace is found before
  * any other significant token.
  */
@@ -244,7 +255,11 @@ const findOpeningBrace = (
   for (let k = keywordIdx + 1; k < tokens.length; k++) {
     const tk = tokens[k];
     if (tokenMatcher(tk, LBrace)) return k;
-    if (tokenMatcher(tk, StringLiteral) || tokenMatcher(tk, Identifier)) {
+    if (
+      tokenMatcher(tk, StringLiteral) ||
+      tokenMatcher(tk, Identifier) ||
+      tokenMatcher(tk, Word)
+    ) {
       continue;
     }
     return -1;
@@ -804,21 +819,16 @@ const stepArchetypeBody = (
   cb: ArchetypeBodyCallbacks,
 ): number | undefined => {
   const t = tokens[i];
-  if (tokenMatcher(t, Description) && i + 1 < end) {
-    const v = tokens[i + 1];
-    if (tokenMatcher(v, StringLiteral)) {
-      cb.onDescription(unwrapStringLiteral(v.image));
-      return i + 2;
-    }
+  const value = i + 1 < end ? valueText(tokens[i + 1], t) : undefined;
+  if (tokenMatcher(t, Description) && value !== undefined) {
+    cb.onDescription(value);
+    return i + 2;
   }
-  if (tokenMatcher(t, Technology) && i + 1 < end) {
-    const v = tokens[i + 1];
-    if (tokenMatcher(v, StringLiteral)) {
-      cb.onTechnology(unwrapStringLiteral(v.image));
-      return i + 2;
-    }
+  if (tokenMatcher(t, Technology) && value !== undefined) {
+    cb.onTechnology(value);
+    return i + 2;
   }
-  if ((tokenMatcher(t, Tag) || tokenMatcher(t, Tags)) && i + 1 < end) {
+  if (tokenMatcher(t, Tag) || tokenMatcher(t, Tags)) {
     return consumeTagsArgs(tokens, i + 1, end, cb.onTags);
   }
   if (
@@ -851,8 +861,16 @@ const stepArchetypeBody = (
   return undefined;
 };
 
+/** Text of an argument of the statement `head` is in. A quoted string is
+ *  one wherever it is, as in the grammar; anything else on its line only. */
+const valueText = (token: IToken, head: IToken): string | undefined =>
+  tokenMatcher(token, StringLiteral) ||
+  (tokenMatcher(token, Value) && token.startLine === head.startLine)
+    ? tokenText(token)
+    : undefined;
+
 /**
- * Consume `<StringLiteral> [StringLiteral …]` after `tag` / `tags`.
+ * Consume the values after `tag` / `tags`.
  * Each value may be a CSV list (`tags "a,b,c"` and `tags "a" "b" "c"`
  * are both valid per the reference).
  */
@@ -864,13 +882,13 @@ const consumeTagsArgs = (
 ): number => {
   let j = start;
   const collected: string[] = [];
-  while (j < end && tokenMatcher(tokens[j], StringLiteral)) {
-    const raw = unwrapStringLiteral(tokens[j].image);
+  for (; j < end; j++) {
+    const raw = valueText(tokens[j], tokens[start - 1]);
+    if (raw === undefined) break;
     for (const piece of raw.split(",")) {
       const trimmed = piece.trim();
       if (trimmed) collected.push(trimmed);
     }
-    j++;
   }
   onTags(collected);
   return j;
@@ -878,9 +896,7 @@ const consumeTagsArgs = (
 
 /**
  * Parse `<key> <value>` pairs inside `properties { … }`. Key + value
- * may each be a quoted `StringLiteral` or a bare `Identifier`
- * (`structurizr.groupSeparator /` and similar). Identifiers are
- * stored as-is.
+ * may each be quoted or a bare word.
  */
 const parsePropertiesIntoMap = (
   tokens: readonly IToken[],
@@ -891,14 +907,12 @@ const parsePropertiesIntoMap = (
   let i = start;
   while (i + 1 < end) {
     const keyTok = tokens[i];
-    const valTok = tokens[i + 1];
-    if (!isStringOrIdent(keyTok) || !isStringOrIdent(valTok)) {
+    const value = valueText(tokens[i + 1], keyTok);
+    if (!tokenMatcher(keyTok, Value) || value === undefined) {
       i++;
       continue;
     }
-    const key = unwrapMaybeString(keyTok);
-    const value = unwrapMaybeString(valTok);
-    out[key] = value;
+    out[tokenText(keyTok)] = value;
     i += 2;
   }
 };
@@ -919,7 +933,7 @@ const parsePerspectivesIntoMap = (
   let i = start;
   while (i + 1 < end) {
     const nameTok = tokens[i];
-    if (!isStringOrIdent(nameTok)) {
+    if (!tokenMatcher(nameTok, Value)) {
       i++;
       continue;
     }
@@ -931,16 +945,21 @@ const parsePerspectivesIntoMap = (
       i = parsePerspectiveBlockIntoMap(tokens, i + 1, end, out);
       continue;
     }
-    const descTok = tokens[i + 1];
-    if (!tokenMatcher(descTok, StringLiteral)) {
+    const description = valueText(tokens[i + 1], nameTok);
+    if (description === undefined) {
       i++;
       continue;
     }
-    const name = unwrapMaybeString(nameTok);
-    out[`perspective.${name}`] = unwrapStringLiteral(descTok.image);
+    const name = tokenText(nameTok);
+    out[`perspective.${name}`] = description;
+    // One entry per line.
     const valTok = i + 2 < end ? tokens[i + 2] : undefined;
-    if (valTok && tokenMatcher(valTok, StringLiteral)) {
-      out[`perspective.${name}.value`] = unwrapStringLiteral(valTok.image);
+    if (
+      valTok &&
+      tokenMatcher(valTok, Value) &&
+      valTok.startLine === nameTok.startLine
+    ) {
+      out[`perspective.${name}.value`] = tokenText(valTok);
       i += 3;
     } else {
       i += 2;
@@ -959,13 +978,13 @@ const parsePerspectiveBlockIntoMap = (
   end: number,
   out: Record<string, string>,
 ): number => {
-  const name = unwrapMaybeString(tokens[nameIndex]);
+  const name = tokenText(tokens[nameIndex]);
   const fields: Record<string, string> = {};
   let i = nameIndex + 2;
   while (i < end && tokens[i].tokenType.name !== "RBrace") {
     const value = tokens[i + 1] as IToken | undefined;
     if (value && i + 1 < end && value.tokenType.name !== "RBrace") {
-      fields[tokens[i].image.toLowerCase()] = unwrapMaybeString(value);
+      fields[tokens[i].image.toLowerCase()] = tokenText(value);
       i += 2;
     } else {
       i++;
@@ -976,14 +995,6 @@ const parsePerspectiveBlockIntoMap = (
   if ("url" in fields) out[`perspective.${name}.url`] = fields.url;
   return i + 1;
 };
-
-const isStringOrIdent = (token: IToken): boolean =>
-  tokenMatcher(token, StringLiteral) || token.tokenType.name === "Identifier";
-
-const unwrapMaybeString = (token: IToken): string =>
-  tokenMatcher(token, StringLiteral)
-    ? unwrapStringLiteral(token.image)
-    : token.image;
 
 const mergeArchetypeDefaults = (
   base: ArchetypeDefaults,
@@ -1016,65 +1027,209 @@ const withDefaults = (
  * sees orphan identifiers/strings after the directive and reports
  * grammar errors. The pass walks the token stream; when it spots an
  * inline-directive keyword, it skips ahead over up to two trailing
- * `StringLiteral`/`Identifier`/`TextBlock` tokens.
+ * values.
  */
 const INLINE_DIRECTIVES = [BangDocs, BangDecisions, BangAdrs];
 
 const isInlineDirective = (token: IToken): boolean =>
   INLINE_DIRECTIVES.some((k) => tokenMatcher(token, k));
 
-const isInlineDirectiveArg = (token: IToken): boolean => {
-  const name = token.tokenType.name;
-  return (
-    name === "StringLiteral" || name === "TextBlock" || name === "Identifier"
-  );
-};
+const isInlineDirectiveArg = (token: IToken): boolean =>
+  tokenMatcher(token, Value);
+
+/** Every keyword by its lower-case spelling. */
+const KEYWORDS: ReadonlyMap<string, TokenType> = new Map(
+  [
+    Workspace,
+    Model,
+    Archetypes,
+    Person,
+    SoftwareSystem,
+    Container,
+    Component,
+    Group,
+    Element,
+    Name,
+    Description,
+    Technology,
+    Tags,
+    Tag,
+    Url,
+    Properties,
+    Perspectives,
+    DeploymentEnvironment,
+    DeploymentNode,
+    DeploymentGroup,
+    InfrastructureNode,
+    SoftwareSystemInstance,
+    ContainerInstance,
+    InstanceOf,
+    HealthCheck,
+    Views,
+    Styles,
+    Configuration,
+    Branding,
+    Terminology,
+    Themes,
+    Theme,
+    EnterpriseHardError,
+    ImpliedRelationships,
+  ].map((type) => [
+    type === EnterpriseHardError ? "enterprise" : type.name.toLowerCase(),
+    type,
+  ]),
+);
+
+/** Keywords of what `id =` can declare. */
+const ASSIGNABLE = new Set<TokenType>([
+  Person,
+  SoftwareSystem,
+  Container,
+  Component,
+  Group,
+  Element,
+  ...DEPLOYMENT_KEYWORDS,
+]);
+
+/** These are read as keywords wherever they stand. */
+const ANYWHERE = new Set<TokenType>([
+  Person,
+  SoftwareSystem,
+  Container,
+  Component,
+  Group,
+]);
+
+/** Statements that never open a block: `Name {` reopens an element. */
+const WITHOUT_BLOCK = new Set<TokenType>([
+  Name,
+  Description,
+  Technology,
+  Tags,
+  Tag,
+  Url,
+  ImpliedRelationships,
+]);
+
+/** Whether `token` begins a statement, given the token in front of it. */
+const startsStatement = (token: IToken, prev: IToken | undefined): boolean =>
+  prev === undefined ||
+  prev.tokenType === LBrace ||
+  prev.tokenType === RBrace ||
+  (prev.endLine ?? 0) < (token.startLine ?? 0);
 
 /**
- * Reference DSL fixtures (big-bank-plc.dsl) mix camelCase and
- * lowercase keyword spellings: `softwareSystem` next to
- * `softwaresystem`, `softwareSystemInstance` next to
- * `softwaresysteminstance`, etc. The reference parser's tokeniser is
- * whitespace-only and dispatches on `equalsIgnoreCase`. Our
- * chevrotain lexer keeps keyword regexes case-sensitive (so uppercase
- * idiomatic constants like `NAME`/`FOO` don't accidentally match the
- * `name`/`foo` keywords), which means lowercase keyword spellings
- * fall through to `Identifier`.
- *
- * This pass walks the token stream once, and for every `Identifier`
- * whose lowercased image matches a known keyword spelling, rewrites
- * its `tokenType` to that keyword. The lookup table is built from
- * the keyword strings the parser cares about.
+ * The keyword a word in another case stands for. The reference compares
+ * keywords ignoring case, but only the first word of a statement (after
+ * `id =`), so `softwareSystem NAME` and `NAME = …` stay what they are.
  */
-const CASE_INSENSITIVE_KEYWORDS: ReadonlyMap<string, TokenType> = new Map([
-  ["person", Person],
-  ["softwaresystem", SoftwareSystem],
-  ["container", Container],
-  ["component", Component],
-  ["group", Group],
-]);
+const keywordFor = (
+  tokens: readonly IToken[],
+  i: number,
+  prev: IToken | undefined,
+): TokenType | undefined => {
+  const token = tokens[i];
+  const word = token.image.toLowerCase();
+  if (word === "this") {
+    return isArrow(prev) || isArrow(tokens.at(i + 1)) ? This : undefined;
+  }
+  if (word === "extends") {
+    return prev?.tokenType === Workspace ? Extends : undefined;
+  }
+  const keyword = KEYWORDS.get(word);
+  if (keyword === undefined || ANYWHERE.has(keyword)) return keyword;
+  if (prev?.tokenType === Equals) {
+    return ASSIGNABLE.has(keyword) ? keyword : undefined;
+  }
+  if (!startsStatement(token, prev)) return undefined;
+  return WITHOUT_BLOCK.has(keyword) && tokens[i + 1]?.tokenType === LBrace
+    ? undefined
+    : keyword;
+};
 
 /** `model = container "Model"`, `model -> views`: next to `=` or an arrow
  *  a keyword is an identifier. `this` keeps its meaning. */
 const isNameSlot = (tokens: readonly IToken[], i: number): boolean => {
   const { tokenType, image } = tokens[i];
   if (
-    tokenType.name === "This" ||
     !/^\w/u.test(image) ||
+    image.toLowerCase() === "this" ||
     !tokenType.CATEGORIES?.includes(BareWord)
   )
     return false;
-  const next = tokens[i + 1]?.tokenType;
+  const next = tokens.at(i + 1);
   return (
-    next === Equals ||
-    next === Relationship ||
-    tokens[i - 1]?.tokenType === Relationship
+    next?.tokenType === Equals ||
+    isArrow(next) ||
+    (i > 0 && isArrow(tokens[i - 1]))
   );
 };
 
 const isArrow = (token: IToken | undefined): boolean =>
   token?.tokenType === Relationship ||
   token?.tokenType === ArchetypeRelationship;
+
+/**
+ * Follows the braces of a token stream and tells, for each token in turn,
+ * whether it stands in a `properties` or `perspectives` block. Every word
+ * there is a plain key or value.
+ */
+const pairBlocks = (): ((
+  token: IToken,
+  prev: IToken | undefined,
+  beforePrev: IToken | undefined,
+) => boolean) => {
+  const blocks: boolean[] = [];
+  return (token, prev, beforePrev) => {
+    const isInside = blocks.at(-1) ?? false;
+    if (token.tokenType === LBrace) {
+      const opensPairs =
+        prev !== undefined &&
+        /^(?:properties|perspectives)$/iu.test(prev.image) &&
+        startsStatement(prev, beforePrev);
+      blocks.push(isInside || opensPairs);
+    } else if (token.tokenType === RBrace) blocks.pop();
+    return isInside;
+  };
+};
+
+/**
+ * `id=person "X"` and `id =person "X"`: the reference wants spaces around
+ * the `=`, aact also reads it without them.
+ */
+const splitAssignments = (tokens: readonly IToken[]): readonly IToken[] => {
+  if (!tokens.some((t) => t.tokenType === Word && t.image.includes("="))) {
+    return tokens;
+  }
+  const inPairs = pairBlocks();
+  return tokens.flatMap((token, i): readonly IToken[] => {
+    const prev = tokens.at(i - 1);
+    const first = i > 0 ? prev : undefined;
+    const second = i > 1 ? tokens[i - 2] : undefined;
+    if (inPairs(token, first, second) || token.tokenType !== Word)
+      return [token];
+    const parts = /^([\w.-]*)(=)(.*)$/su.exec(token.image);
+    if (!parts) return [token];
+    const isWhole = parts[1] !== "" && startsStatement(token, first);
+    const isRest =
+      parts[1] === "" && first !== undefined && startsStatement(first, second);
+    if (!isWhole && !isRest) return [token];
+    let at = 0;
+    return parts.slice(1).flatMap((part) => {
+      const shift = at;
+      at += part.length;
+      return StructurizrLexer.tokenize(part).tokens.map((t) => ({
+        ...t,
+        startOffset: token.startOffset + shift + t.startOffset,
+        endOffset: token.startOffset + shift + t.endOffset!,
+        startLine: token.startLine,
+        endLine: token.endLine,
+        startColumn: token.startColumn! + shift + t.startOffset,
+        endColumn: token.startColumn! + shift + t.endOffset!,
+      }));
+    });
+  });
+};
 
 /** `web -> "db"` is `web -> db`, and so is `"web" -> db` on its own line. */
 const isQuotedEnd = (tokens: readonly IToken[], i: number): boolean => {
@@ -1085,16 +1240,62 @@ const isQuotedEnd = (tokens: readonly IToken[], i: number): boolean => {
   return isArrow(tokens[i + 1]) && (i === 0 || before?.startLine !== startLine);
 };
 
-export const normalizeKeywordCase = (tokens: readonly IToken[]): IToken[] => {
-  return tokens.map((t, i) => {
-    if (isQuotedEnd(tokens, i))
-      return { ...retag(t, Identifier), image: t.image.slice(1, -1) };
-    if (isNameSlot(tokens, i))
-      return t.tokenType === Identifier ? t : retag(t, Identifier);
-    if (t.tokenType.name !== "Identifier") return t;
-    const keyword = CASE_INSENSITIVE_KEYWORDS.get(t.image.toLowerCase());
-    return keyword ? retag(t, keyword) : t;
-  });
+/** Give every word the token type it has where it stands. */
+export const normalizeKeywordCase = (source: readonly IToken[]): IToken[] => {
+  const tokens = splitAssignments(source);
+  const inPairs = pairBlocks();
+  const out: IToken[] = [];
+  for (const [i, token] of tokens.entries()) {
+    const prev = out.at(-1);
+    out.push(
+      inPairs(token, prev, out.at(-2))
+        ? asPairWord(tokens, i)
+        : normalized(tokens, i, prev),
+    );
+  }
+  return out;
+};
+
+const normalized = (
+  tokens: readonly IToken[],
+  i: number,
+  prev: IToken | undefined,
+): IToken => {
+  const token = tokens[i];
+  if (isQuotedEnd(tokens, i))
+    return { ...retag(token, Identifier), image: token.image.slice(1, -1) };
+  if (isNameSlot(tokens, i))
+    return token.tokenType === Identifier ? token : retag(token, Identifier);
+  if (token.tokenType !== Identifier) return token;
+  const keyword = keywordFor(tokens, i, prev);
+  return keyword ? retag(token, keyword) : token;
+};
+
+const PLAIN_WORDS = new Set<TokenType>([
+  StringLiteral,
+  TextBlock,
+  UrlLiteral,
+  Identifier,
+  Word,
+  LBrace,
+  RBrace,
+]);
+
+/** A keyword in `properties { … }` is a word like any other, and so is an
+ *  operator as the value: `separator ->`. */
+const asPairWord = (tokens: readonly IToken[], i: number): IToken => {
+  const token = tokens[i];
+  if (PLAIN_WORDS.has(token.tokenType)) return token;
+  if (tokenMatcher(token, BareWord)) return retag(token, Word);
+  const next = tokens.at(i + 1);
+  const isValue =
+    i > 1 &&
+    !startsStatement(token, tokens[i - 1]) &&
+    startsStatement(tokens[i - 1], tokens[i - 2]) &&
+    (next === undefined ||
+      next.tokenType === RBrace ||
+      startsStatement(next, token));
+  return isValue ? retag(token, Word) : token;
 };
 
 /**

@@ -65,6 +65,13 @@ const bodyLines = (element: Element): readonly string[] => [
     : []),
 ];
 
+/** `/orders/{id}` is one word, so not every `{` opens a block. */
+const BLOCK_START = /\{(?![^\s"{}]+\})/y;
+const opensBlock = (text: string, offset: number): boolean => {
+  BLOCK_START.lastIndex = offset;
+  return BLOCK_START.test(text);
+};
+
 /**
  * `tags` statements are additive in Structurizr DSL, so tagging an
  * existing element is one new `tags "…"` line at the top of its block —
@@ -81,7 +88,9 @@ const addTags = (
   const text = source.slice(loc.start.offset, loc.end.offset);
   const indent = lineIndent(source, loc.start.offset);
   const statement = `tags ${quote(tags.join(","))}`;
-  const open = offsetsOutsideQuotes(text, true).find((i) => text[i] === "{");
+  const open = offsetsOutsideQuotes(text, true).find((i) =>
+    opensBlock(text, i),
+  );
   if (open !== undefined) {
     // Match the indentation of the block's first statement, if any.
     const next = /^[ \t]*\r?\n(?:[ \t]*\r?\n)*([ \t]*)[^\s}]/.exec(
@@ -138,7 +147,7 @@ const TOKENS: readonly (readonly [Token["kind"] | "space", RegExp])[] = [
 const headTokens = (text: string): Token[] | undefined => {
   const tokens: Token[] = [];
   let start = 0;
-  while (start < text.length && text[start] !== "{") {
+  while (start < text.length && !opensBlock(text, start)) {
     let end: number | undefined;
     for (const [kind, pattern] of TOKENS) {
       pattern.lastIndex = start;
@@ -250,15 +259,24 @@ const canReference = (
   const loc = element.sourceLocation;
   if (!loc) return true;
   const head = source.slice(loc.start.offset, loc.end.offset);
-  return !/^\s*[\w.-]+\s+["\w]/.test(head);
+  return !/^\s*[\w.-]+\s+(?:[^\s={]|\{[^\s"{}]+\})/.test(head);
 };
+
+const STRING_OR_COMMENT = new RegExp(
+  [
+    /"(?:\\.|[^"\\\n])*"/,
+    /(?<![^\s"{}])\/\*[\s\S]*?\*\//,
+    /(?<![^\s"{}])(?:\/\/|#)[^\n]*/,
+  ]
+    .map(({ source }) => source)
+    .join("|"),
+  "g",
+);
 
 /** Comments blanked out, strings kept; every offset stays where it was. */
 const withoutComments = (source: string): string =>
-  source.replaceAll(
-    /"(?:\\.|[^"\\\n])*"|\/\*[\s\S]*?\*\/|(?<![^\s])(?:\/\/|#)[^\n]*/g,
-    (match) =>
-      match.startsWith('"') ? match : match.replaceAll(/[^\n]/g, " "),
+  source.replaceAll(STRING_OR_COMMENT, (match) =>
+    match.startsWith('"') ? match : match.replaceAll(/[^\n]/g, " "),
   );
 
 /** Steps of `dynamic` views. Views are not part of the Model, so they are

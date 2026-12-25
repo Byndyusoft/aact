@@ -189,4 +189,140 @@ describe("Structurizr DSL — forms found in public repositories", () => {
       Object.values(model.elements).find((e) => e.label === "Orders"),
     ).toMatchObject({ kind: "ContainerDb", technology: "PostgreSQL" });
   });
+
+  it.each([
+    "C#",
+    "C++",
+    "A#1",
+    "V//x",
+    "/api/*",
+    "/orders/{id}",
+    "team@acme.org",
+    "8.5%",
+    "a,b",
+    "Склад",
+    "d'Or",
+    "key=value",
+    "(internal)",
+    "http://localhost:8080/{id}",
+    "~5",
+  ])("reads %s as one word", (word) => {
+    const { model, parseErrors } = parse(`workspace {
+  model {
+    a = softwareSystem ${word} ${word} {
+      tags x${word}
+      properties {
+        k ${word}
+      }
+    }
+    b = softwareSystem B
+    a -> b ${word} ${word}
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a).toMatchObject({
+      label: word,
+      description: word,
+      properties: { k: word },
+      tags: `x${word}`.split(","),
+      relations: [{ to: "b", description: word, technology: word }],
+    });
+    expect(model.elements.b?.label).toBe("B");
+  });
+
+  it("still drops a comment behind a statement", () => {
+    const { model, parseErrors } = parse(`workspace {
+  model {
+    a = softwareSystem A # first
+    b = softwareSystem B{ // second
+      description C# # third
+    }
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a?.description).toBe("");
+    expect(model.elements.b).toMatchObject({ label: "B", description: "C#" });
+  });
+
+  it("reads assignments and braces written without spaces", () => {
+    const { model, parseErrors } = parse(`workspace{
+  model{
+    a=softwareSystem "A"
+    b =softwareSystem "B"{}
+    c= softwareSystem X{
+      d=container D}
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["a", "b", "d"]);
+    expect(model.boundaries.c?.label).toBe("X");
+  });
+
+  it("takes keywords and operators as property keys and values", () => {
+    const { model, parseErrors } = parse(`workspace {
+  model {
+    a = softwareSystem A {
+      properties {
+        enterprise model
+        Tags ->
+        separator =
+      }
+    }
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a?.properties).toEqual({
+      enterprise: "model",
+      Tags: "->",
+      separator: "=",
+    });
+  });
+
+  it("reads unquoted and text-block values in an archetype", () => {
+    const { model, parseErrors } = parse(`workspace {
+  model {
+    archetypes {
+      app = container {
+        technology Java
+        description """
+          Two
+          lines
+        """
+        tags one two,three
+        properties {
+          owner team@acme.org
+        }
+        perspectives {
+          Security none High
+          Cost low
+          "Scale" "wide"
+        }
+      }
+      https = -> {
+        technology HTTPS
+        tags secure
+      }
+    }
+    s = softwareSystem S {
+      x = app X
+      y = app Y
+      x --https-> y
+    }
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.x).toMatchObject({
+      technology: "Java",
+      description: "Two\nlines",
+      tags: ["one", "two", "three"],
+      properties: {
+        owner: "team@acme.org",
+        "perspective.Security": "none",
+        "perspective.Security.value": "High",
+        "perspective.Cost": "low",
+        "perspective.Scale": "wide",
+      },
+      relations: [{ to: "y", technology: "HTTPS", tags: ["secure"] }],
+    });
+  });
 });

@@ -48,6 +48,7 @@ import {
   BangRelationshipSelector,
   BangRelationshipsSelector,
   BangVar,
+  BareWord,
   Component,
   Container,
   Description,
@@ -66,7 +67,6 @@ import {
   Properties,
   RBrace,
   Relationship,
-  Slash,
   SoftwareSystem,
   StringLiteral,
   Tag,
@@ -74,7 +74,6 @@ import {
   Technology,
   This,
   Url,
-  UrlLiteral,
   Value,
   Workspace,
 } from "./tokens";
@@ -154,8 +153,7 @@ class StructurizrParser extends CstParser {
       this.CONSUME(Extends);
       this.OR1([
         { ALT: () => this.CONSUME3(StringLiteral, { LABEL: "extendsTarget" }) },
-        { ALT: () => this.CONSUME(UrlLiteral, { LABEL: "extendsTargetUrl" }) },
-        { ALT: () => this.CONSUME(Identifier, { LABEL: "extendsTargetPath" }) },
+        { ALT: () => this.CONSUME(BareWord, { LABEL: "extendsTarget" }) },
       ]);
     });
     this.CONSUME(LBrace);
@@ -392,13 +390,7 @@ class StructurizrParser extends CstParser {
   private propertyEntry = this.RULE("propertyEntry", () => {
     // Any word, quoted or not: `name value`, `type "x"`.
     this.CONSUME1(Value, { LABEL: "key" });
-    // Value can also be a bare `/` — reference fixtures use it for
-    // `structurizr.groupSeparator /`. Identifier covers letters,
-    // digits, `.`, `_`, `-`, `/` mid-token; Slash covers a lone `/`.
-    this.OR([
-      { ALT: () => this.CONSUME2(Value, { LABEL: "value" }) },
-      { ALT: () => this.CONSUME(Slash, { LABEL: "value" }) },
-    ]);
+    this.CONSUME2(Value, { LABEL: "value" });
   });
 
   /**
@@ -473,9 +465,8 @@ class StructurizrParser extends CstParser {
       { ALT: () => this.CONSUME(BangIncludeUrl) },
     ]);
     this.OR1([
-      { ALT: () => this.CONSUME(StringLiteral) },
-      { ALT: () => this.CONSUME(UrlLiteral) },
-      { ALT: () => this.CONSUME(Identifier) },
+      { ALT: () => this.CONSUME(StringLiteral, { LABEL: "target" }) },
+      { ALT: () => this.CONSUME(BareWord, { LABEL: "target" }) },
     ]);
   });
 
