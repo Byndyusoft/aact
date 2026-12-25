@@ -384,6 +384,8 @@ export class Preprocessor implements ExpressionHost {
     let items: readonly Value[];
     try {
       const list = this.evaluate(node.list);
+      // An absent key: PlantUML goes over nothing.
+      if (list === "") return "next";
       if (!isJson(list)) throw new NotComputable("not a list");
       items = Array.isArray(list)
         ? (list as readonly Value[])

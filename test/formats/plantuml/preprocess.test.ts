@@ -719,6 +719,27 @@ Rel(cdn_$env, orders, "x")
   });
 });
 
+describe("PlantUML preprocessor — !foreach over what is no list", () => {
+  const loop = (value: string) => {
+    const { source, issues } = preprocess(
+      sourceOf(`!$o = {"n": "x"}\n!foreach $d in ${value}\n$d\n!endfor\n`),
+      "x.puml",
+    );
+    return [source.text.trim(), issues.length];
+  };
+
+  it("goes over nothing when the value is empty", () => {
+    expect(loop("$o.deps")).toEqual(["", 0]);
+    expect(loop('""')).toEqual(["", 0]);
+  });
+
+  it("notes any other value", () => {
+    expect(loop("$o.n")).toEqual(["", 1]);
+    expect(loop("5")).toEqual(["", 1]);
+    expect(loop("$unset")).toEqual(["", 1]);
+  });
+});
+
 describe("PlantUML preprocessor — %splitstr", () => {
   it.each([
     ['"orders, billing;pay", ",; "', "orders billing pay"],
