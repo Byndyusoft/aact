@@ -147,6 +147,34 @@ Rel(news_repo, mail_db, "saves")`),
     expect((await fix()).fixesApplied?.resolved).toBe(2);
   });
 
+  it("a fix that has to wait for the next run is no manual work", async () => {
+    // The ACL and the repo both go after orders_db.
+    const { data, out, fix } = await planAndFix(
+      puml(`Container(web, "Web")
+Container(users_repo, "Users Repo", $tags="repo")
+ContainerDb(orders_db, "Orders DB")
+System_Ext(dwh, "Warehouse")
+Rel(web, orders_db, "reads")
+Rel(users_repo, web, "asks")
+Rel(orders_db, dwh, "replicates")`),
+      { acl: true, crud: true },
+    );
+    expect(data.fixPlan?.skipped).toHaveLength(1);
+    const [web, repo] = ["web: directly", "users_repo: repo"].map(
+      (v) => out.slice(out.indexOf(v)).split(/ {2}error {2}|╭/)[0],
+    );
+    expect(web).toContain("would be skipped: overlaps another edit");
+    expect(web).toContain("run --fix a second time for this one");
+    // Same rule, but no fix is about it.
+    expect(repo).toContain("no autofix");
+    expect(out).toContain(
+      "3 violations · 1 fixable · 1 on a second run · 1 manual",
+    );
+    await fix();
+    const second = (await fix()).fixesApplied;
+    expect(second).toMatchObject({ resolved: 1, remaining: 1 });
+  });
+
   it("what the fix causes, and rules without a fix of their own", async () => {
     const { data, out, fix } = await planAndFix(
       puml(`Container(web, "Web")

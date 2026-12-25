@@ -1899,6 +1899,16 @@ export const renderCheckText = (
   renderBoxSummary(data, fixableRules, sink);
 };
 
+/** Whether `range` is the place of the violation, or one it names. */
+const isAbout = (v: CheckViolation, range: SourceLocation): boolean =>
+  [
+    v.sourceLocation,
+    ...(v.relatedLocations ?? []).map((r) => r.sourceLocation),
+  ].some(
+    (loc) =>
+      loc?.file === range.file && loc.start.offset === range.start.offset,
+  );
+
 /**
  * Plan output for `aact check --dry-run`. For each violation: standard
  * row + inline annotation about whether an autofix exists, the rule's
@@ -1960,8 +1970,17 @@ const renderDryRunPlan = (
   };
   // Without a plan the outcome is not known: "may be".
   const verb = (known: string): string => (plan ? known : `may be ${known}`);
+  /** The violation's own fix is planned, but overlaps another one. */
+  const isPostponed = (v: CheckViolation): boolean =>
+    data.suggestedFixes.some(
+      (fix, i) =>
+        skipped.has(i) &&
+        fix.ruleId === v.ruleId &&
+        fix.edits.some((edit) => isAbout(v, editLocation(edit))),
+    );
   let fixableCount = 0;
   let changedCount = 0;
+  let postponedCount = 0;
   data.violations.forEach((v, i) => {
     renderViolationRow(v, sink);
     const own = fixesByRule.has(v.ruleId);
@@ -1989,6 +2008,11 @@ const renderDryRunPlan = (
         note("resolved by the fixes of other rules");
       }
       return;
+    } else if (isPostponed(v)) {
+      postponedCount += 1;
+      showFixes(v.ruleId);
+      note("overlaps another fix — run --fix a second time for this one");
+      return;
     }
     note("no autofix — manual review");
   });
@@ -2013,7 +2037,7 @@ const renderDryRunPlan = (
   const violationsWord = total === 1 ? "violation" : "violations";
   const counted = plan ?? data.suggestedFixes.length === 0;
   const fixes = data.suggestedFixes.length;
-  const manual = total - fixableCount;
+  const manual = total - fixableCount - postponedCount;
   renderDryRunBox(
     [
       colors.red(`${total} ${violationsWord}`),
@@ -2021,6 +2045,9 @@ const renderDryRunPlan = (
         ? [
             ...(fixableCount > 0
               ? [colors.green(`${fixableCount} fixable`)]
+              : []),
+            ...(postponedCount > 0
+              ? [colors.yellow(`${postponedCount} on a second run`)]
               : []),
             ...(manual > 0 ? [colors.yellow(`${manual} manual`)] : []),
           ]
