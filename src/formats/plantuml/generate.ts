@@ -169,12 +169,59 @@ const renderElement = (element: Element, aliasOf: AliasOf): string => {
   return `${macro}(${[...parts, ...named].join(", ")})`;
 };
 
-/** C4-PlantUML has no database with contents; a tag says what it is when
- *  the name does not. */
-const roleTags = ({ role, kind, label, name, tags }: Boundary): string[] => {
-  if (!role || kind !== "Container") return [];
-  if (boundaryRoleByName(label, name, tags) === role) return [];
-  return [role === "database" ? "Database" : "Queue"];
+/** A database or a queue whose name does not say so. */
+const hasOwnRole = ({ role, label, name, tags }: Boundary): boolean =>
+  role !== undefined && boundaryRoleByName(label, name, tags) !== role;
+
+/**
+ * The element whose macro, with a body, holds what the `*_Boundary` macros
+ * have no argument for: `ContainerDb(orders, "Orders", "PostgreSQL") {`.
+ * An empty body would make it a plain element again.
+ */
+const boundaryAsElement = (boundary: Boundary): Element | undefined => {
+  const { role, technology, kind, properties } = boundary;
+  const macro = properties?.[MACRO_PROPERTY];
+  const store = kind === "System" ? undefined : role;
+  const suffix = store === "database" ? "Db" : "Queue";
+  if (!technology && !macro && !(store && hasOwnRole(boundary)))
+    return undefined;
+  if (kind === "Enterprise") return undefined;
+  if (boundary.elementNames.length + boundary.boundaryNames.length === 0)
+    return undefined;
+  const { name, label, description = "", tags, link } = boundary;
+  return {
+    name,
+    label,
+    kind: store ? `${kind as "Container"}${suffix}` : kind,
+    external: macro?.endsWith("_Ext") ?? false,
+    description,
+    technology,
+    tags,
+    link,
+    relations: [],
+    properties,
+  };
+};
+
+/** Without a macro for its role, a container gets a tag that tells it. */
+const roleTags = (boundary: Boundary): string[] =>
+  boundary.kind === "Container" && hasOwnRole(boundary)
+    ? [boundary.role === "database" ? "Database" : "Queue"]
+    : [];
+
+/** What of a boundary neither form of it holds. */
+const lostDetails = (boundary: Boundary): string => {
+  const { role, technology, kind } = boundary;
+  const asElement = boundaryAsElement(boundary) !== undefined;
+  const [tag] = roleTags(boundary);
+  const instead = tag ? ` (the tag \`${tag}\` instead)` : "";
+  const roleHeld = asElement && kind !== "System";
+  return [
+    ...(technology && !asElement ? [`technology \`${technology}\``] : []),
+    ...(hasOwnRole(boundary) && !roleHeld
+      ? [`role \`${role}\`${instead}`]
+      : []),
+  ].join(", ");
 };
 
 const renderBoundary = (
@@ -200,6 +247,16 @@ const renderBoundary = (
       `${inner}${renderElement(c, aliasOf)}`,
     ]);
 
+  const content = [...childBoundaries, ...childContainers, `${indent}}`];
+  const element = boundaryAsElement(boundary);
+  if (element) {
+    return [
+      ...renderPropertyLines(boundary.properties).map((p) => `${indent}${p}`),
+      `${indent}${renderElement(element, aliasOf)} {`,
+      ...content,
+    ].join("\n");
+  }
+
   // Boundary signature: Boundary(alias, label, ?type, ?tags, ?link, ?descr)
   const parts: string[] = [
     aliasOf(boundary.name),
@@ -215,9 +272,7 @@ const renderBoundary = (
 
   return [
     `${indent}${macro}(${[...parts, ...named].join(", ")}) {`,
-    ...childBoundaries,
-    ...childContainers,
-    `${indent}}`,
+    ...content,
   ].join("\n");
 };
 
@@ -363,9 +418,17 @@ const stdlibFile = (model: Model): string => {
  *  under the next element instead. */
 const collectIssues = (model: Model): readonly GenerateIssue[] => {
   const withProperties = Object.values(model.boundaries)
-    .filter((b) => Object.keys(b.properties ?? {}).length > 0)
+    .filter(
+      (b) =>
+        Object.keys(b.properties ?? {}).length > 0 && !boundaryAsElement(b),
+    )
     .map((b) => b.name)
     .toSorted((a, b) => a.localeCompare(b));
+  const undescribed = Object.values(model.boundaries)
+    .map((b) => ({ subject: b.name, lost: lostDetails(b) }))
+    .filter(({ lost }) => lost !== "")
+    .toSorted((a, b) => a.subject.localeCompare(b.subject));
+  const lost = undescribed.map((b) => `${b.subject}: ${b.lost}`);
   const retagged = [
     ...[
       ...Object.values(model.elements),
@@ -396,6 +459,16 @@ const collectIssues = (model: Model): readonly GenerateIssue[] => {
             code: "boundary-properties-dropped",
             message: `C4-PlantUML boundaries have no property table; properties not emitted for: ${withProperties.join(", ")}`,
             subjects: withProperties,
+          },
+        ]
+      : []),
+    ...(undescribed.length > 0
+      ? [
+          {
+            source: "plantuml",
+            code: "boundary-details-dropped",
+            message: `C4-PlantUML has no place for these on the boundary, not emitted: ${lost.join("; ")}`,
+            subjects: undescribed.map(({ subject }) => subject),
           },
         ]
       : []),

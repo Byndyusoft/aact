@@ -651,3 +651,19 @@ describe("PUML syntax errors", () => {
     },
   );
 });
+
+describe("PUML toModel — external and shaped bodies", () => {
+  it.each([
+    ["System_Ext", "System_Ext"],
+    ["SystemDb", "SystemDb"],
+    ["ContainerQueue_Ext", "ContainerQueue_Ext"],
+    ["Container", undefined],
+  ])("%s keeps its macro", (macro, recorded) => {
+    const { model } = parseSource(
+      `@startuml\n${macro}(s, "S") {\nComponent(c, "C")\n}\n@enduml\n`,
+      FILE,
+    );
+    expect(model.boundaries.s.properties?.["plantuml.macro"]).toBe(recorded);
+    expect(model.elements.c.external).toBe(macro.endsWith("_Ext"));
+  });
+});

@@ -177,6 +177,7 @@ const buildElement = (
  *  Structurizr; what only a macro says goes to `role` and `technology`. */
 const elementAsBoundary = (
   element: Element,
+  macroName: string,
   range: SourceLocation,
   children: ChildNames,
 ): Boundary => {
@@ -194,6 +195,10 @@ const elementAsBoundary = (
     elementNames: children.elementNames,
     boundaryNames: children.boundaryNames,
     link,
+    // A boundary has no other place for these.
+    properties: macroName.endsWith("_Ext")
+      ? { "plantuml.macro": macroName }
+      : systemShapeProperties(macroName),
     sourceLocation: range,
   };
 };
@@ -392,7 +397,14 @@ const walkStatements = (
           if (!element) keepChildren(inside);
           else if (inside.elementNames.length + inside.boundaryNames.length) {
             hasWorkloads ||= !element.kind.startsWith("Component");
-            addBoundary(elementAsBoundary(element, stmt.body.range, inside));
+            addBoundary(
+              elementAsBoundary(
+                element,
+                stmt.macroName,
+                stmt.body.range,
+                inside,
+              ),
+            );
             break;
           }
         }
