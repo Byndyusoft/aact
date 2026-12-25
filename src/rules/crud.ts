@@ -174,6 +174,20 @@ const isRepo = (element: Named, options: CrudOptions | undefined): boolean =>
     options?.repoNamePatterns ?? DEFAULT_REPO_NAME_PATTERNS,
   );
 
+/** The tag that says "repo" under the configured options. A relay is no API
+ *  for others, so its tag is only for when there is no other. */
+const canonicalRepoTag = (
+  options: CrudOptions | undefined,
+): string | undefined => {
+  const tags = options?.repoTags ?? DEFAULT_REPO_TAGS;
+  return tags.find((tag) => tag.toLowerCase() !== RELAY_TAG) ?? tags.at(0);
+};
+
+/** Whether a new repo of this name, tagged as one, counts as a repo. */
+const canBeRepo = (name: string, options: CrudOptions | undefined): boolean =>
+  canonicalRepoTag(options) !== undefined ||
+  isRepo({ name, tags: [] }, options);
+
 /** A repo, or a component of one. */
 const isPartOfRepo = (
   model: Model,
@@ -372,6 +386,7 @@ const dbsGettingNewRepo = (
       if (findRepoBoundary(run.model, db, run.options)) continue;
       const repoName = deriveRepoName(db.name, run.convention);
       if (isNameTaken(run.model, repoName)) continue;
+      if (!canBeRepo(repoName, run.options)) continue;
       if (!isNameable(db, run.ctx)) continue;
       out.add(db.name);
     }
@@ -384,7 +399,7 @@ const fixNonRepoAccessesDb = (
   run: CrudFixRun,
 ): FixResult | undefined => {
   const { model, syntax, options, readSource } = run;
-  const ownerTags = options?.repoTags ?? DEFAULT_REPO_TAGS;
+  const repoTag = canonicalRepoTag(options);
   const isOwner = (e: Element): boolean => isPartOfRepo(model, e, options);
   const dbRels = accessor.relations.filter((r) => isPlainDatabase(model, r));
   for (const rel of accessor.relations) {
@@ -435,26 +450,20 @@ const fixNonRepoAccessesDb = (
       if (!redirectTarget) return [];
       if (!canRedirect("crud", located, accessor, redirectTarget, run.ctx))
         return [];
-      // If the existing repo was identified by name convention only
-      // (no explicit tag), the rewire alone isn't enough — re-running
-      // `check` would still flag the same accessor because
-      // `existingRepo.tags` lacks the repo tag. Add the canonical tag to
-      // the repo's declaration in place so the rule converges in one
-      // --fix pass. Regenerating the whole declaration instead would
-      // drop what the model doesn't carry (DSL nested relationships).
-      const repoNeedsTagging = !hasRepoTag(existingRepo, options);
-      const canonicalRepoTag = ownerTags[0] ?? "repo";
+      // A repo known only by its name gets the canonical tag as well, in
+      // place: regenerating the whole declaration would drop what the
+      // model doesn't carry (DSL nested relationships). The name is enough
+      // when the config has no tag for a repo that is not a relay.
+      const isTagMissing =
+        repoTag !== undefined &&
+        repoTag.toLowerCase() !== RELAY_TAG &&
+        !hasRepoTag(existingRepo, options);
       let tagEdits: SourceEdit[] = [];
-      if (repoNeedsTagging) {
-        const edits = tagInPlace(
-          existingRepo,
-          canonicalRepoTag,
-          syntax,
-          readSource,
-        );
+      if (isTagMissing) {
+        const edits = tagInPlace(existingRepo, repoTag, syntax, readSource);
         if (!edits) {
           consola.warn(
-            `fix crud: cannot tag "${existingRepo.name}" as ${canonicalRepoTag} in place — route ${accessor.name} through it manually`,
+            `fix crud: cannot tag "${existingRepo.name}" as ${repoTag} in place — route ${accessor.name} through it manually`,
           );
           return [];
         }
@@ -530,6 +539,13 @@ const fixNonRepoAccessesDb = (
       return [];
     }
 
+    if (!canBeRepo(repoName, options)) {
+      consola.warn(
+        `fix crud: cannot create repo for "${db.name}" — repoTags is empty and "${repoName}" matches none of repoNamePatterns, so it would not count as a repo; add one by hand`,
+      );
+      return [];
+    }
+
     if (!db.sourceLocation) return [];
     if (!isNameable(db, run.ctx)) {
       consola.warn(`fix crud: ${namelessWarning(db.label)}`);
@@ -547,7 +563,7 @@ const fixNonRepoAccessesDb = (
         kind: db.kind.startsWith("Component") ? "Component" : "Container",
         external: false,
         description: "",
-        tags: [ownerTags[0] ?? "repo"],
+        tags: [repoTag ?? "repo"],
         relations: [],
       }),
       // The DB protocol moves to repo → db; the label keeps saying what

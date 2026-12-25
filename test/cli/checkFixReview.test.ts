@@ -976,3 +976,57 @@ describe("--fix knows an ACL by the options of the acl rule", () => {
     expect(text).toContain('Rel(leads, stripe_adapter, "reads orders")');
   });
 });
+
+describe("crud --fix makes what its own options call a repo", () => {
+  const source = (more = ""): string => `@startuml
+Container(orders, "Orders")
+${more}ContainerDb(orders_db, "Orders DB", "PostgreSQL")
+Rel(orders, orders_db, "reads", "SQL")
+@enduml
+`;
+  const gateway = { repoTags: [], repoNamePatterns: ["*_gateway"] };
+
+  it("withholds a repo that would not count as one", async () => {
+    const { text, skipped } = await fix(
+      { "w.puml": source() },
+      { crud: gateway },
+    );
+    expect(text).toBe(source());
+    expect(skipped).toEqual([expect.stringContaining("repoTags is empty")]);
+  });
+
+  it("leaves an existing repo without a tag the config does not know", async () => {
+    const { text, applied } = await fix(
+      {
+        "w.puml": source(
+          'Container(orders_gateway, "Gateway")\nRel(orders_gateway, orders_db, "reads")\n',
+        ),
+      },
+      { crud: gateway },
+    );
+    expect(text).toContain('Rel(orders, orders_gateway, "reads")');
+    expect(text).toContain('Container(orders_gateway, "Gateway")\n');
+    expect(applied).toMatchObject({ introduced: 0, remaining: 0 });
+  });
+
+  it.each([
+    [{ repoTags: [] }, 'Container(orders_repo, "Orders Repo", $tags="repo")'],
+    [
+      { repoTags: ["dao"], repoNamePatterns: [] },
+      'Container(orders_repo, "Orders Repo", $tags="dao")',
+    ],
+    // A relay publishes events, it is not what others read through.
+    [
+      { repoTags: ["relay", "repo"] },
+      'Container(orders_repo, "Orders Repo", $tags="repo")',
+    ],
+    [
+      { repoTags: ["relay"], repoNamePatterns: [] },
+      'Container(orders_repo, "Orders Repo", $tags="relay")',
+    ],
+  ])("%j", async (crud, declaration) => {
+    const { text, applied } = await fix({ "w.puml": source() }, { crud });
+    expect(text).toContain(`${declaration}\n`);
+    expect(applied).toMatchObject({ introduced: 0, remaining: 0 });
+  });
+});
