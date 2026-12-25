@@ -1,0 +1,66 @@
+{
+  "model": {
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "description": "Takes orders",
+            "id": "2",
+            "name": "API",
+            "properties": {},
+            "tags": "Element,Container"
+          },
+          {
+            "id": "3",
+            "name": "DB",
+            "properties": {
+              "structurizr.dsl.identifier": "odb"
+            },
+            "tags": "Element,Container"
+          }
+        ],
+        "id": "1",
+        "name": "Orders",
+        "properties": {
+          "structurizr.dsl.identifier": "orders"
+        },
+        "tags": "Element,Software System"
+      },
+      {
+        "containers": [
+          {
+            "description": "Sends invoices",
+            "id": "5",
+            "name": "API",
+            "properties": {},
+            "tags": "Element,Container"
+          },
+          {
+            "id": "6",
+            "name": "Gateway",
+            "properties": {
+              "structurizr.dsl.identifier": "API"
+            },
+            "relationships": [
+              {
+                "description": "reads",
+                "destinationId": "3",
+                "id": "7",
+                "sourceId": "6",
+                "tags": "Relationship"
+              }
+            ],
+            "tags": "Element,Container"
+          }
+        ],
+        "id": "4",
+        "name": "Billing",
+        "properties": {
+          "structurizr.dsl.identifier": "billing"
+        },
+        "relationships": [],
+        "tags": "Element,Software System"
+      }
+    ]
+  }
+}

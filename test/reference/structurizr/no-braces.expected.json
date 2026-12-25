@@ -1,0 +1,33 @@
+{
+  "model": {
+    "people": [
+      {
+        "id": "1",
+        "name": "User",
+        "properties": {
+          "structurizr.dsl.identifier": "user"
+        },
+        "relationships": [
+          {
+            "description": "Uses",
+            "destinationId": "2",
+            "id": "3",
+            "sourceId": "1",
+            "tags": "Relationship"
+          }
+        ],
+        "tags": "Element,Person"
+      }
+    ],
+    "softwareSystems": [
+      {
+        "id": "2",
+        "name": "Shop",
+        "properties": {
+          "structurizr.dsl.identifier": "shop"
+        },
+        "tags": "Element,Software System"
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+Container(api, "API", $techn="Go", "Handles orders")
+Container($label="Web", $alias=web, "TypeScript", "Shows")
+Container(empty, "Empty", $techn=, $descr="kept")
+ContainerDb(db, "DB")
+Person(user, "User", $descr="Asks", $type="human")
+Rel(api, db, "reads", $techn="SQL", "nightly batch")
+Rel($from=web, api, "calls")
+Rel_U(user, web, "opens", $tags="a+b", $descr="daily")
+BiRel(web, user, "talks")
+@enduml

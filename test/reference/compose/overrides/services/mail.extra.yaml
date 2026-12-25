@@ -1,0 +1,4 @@
+services:
+  mail:
+    labels:
+      aact.label: Mailer

@@ -57,6 +57,7 @@
     "test:e2e": "vitest run --project e2e",
     "test:coverage": "vitest run --coverage",
     "test:mutation": "stryker run",
+    "reference:capture": "node --experimental-strip-types scripts/capture-reference.ts",
     "typecheck": "pnpm run typecheck:core && pnpm --filter @aact/view typecheck",
     "typecheck:core": "tsc --noEmit",
     "changelog": "changelogen",

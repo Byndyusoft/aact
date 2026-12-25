@@ -1,0 +1,28 @@
+resources: [../_base]
+namespace: shop
+patches:
+  - target: { kind: Deployment, name: api }
+    options: { allowNameChange: true }
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: orders
+        annotations:
+          aact.description: Takes orders
+  - target: { kind: Deployment, name: api }
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: { name: CACHE_HOST, value: cache }
+  - patch: |
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: db
+      spec:
+        template:
+          spec:
+            containers:
+              - name: db
+                image: mysql:8

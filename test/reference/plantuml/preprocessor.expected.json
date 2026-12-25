@@ -1,0 +1,63 @@
+{
+  "nodes": [
+    {
+      "name": "a",
+      "label": "Item a",
+      "technology": "Go",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "b",
+      "label": "Item b",
+      "technology": "Go",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "b_small",
+      "label": "Small",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "builtin",
+      "label": "Built in",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "one",
+      "label": "Part 1",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "two",
+      "label": "Part 2",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "three",
+      "label": "Part 3",
+      "tags": [
+        "container"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "from": "a",
+      "to": "b",
+      "label": "to",
+      "tags": []
+    }
+  ]
+}

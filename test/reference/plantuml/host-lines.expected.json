@@ -1,0 +1,26 @@
+{
+  "nodes": [
+    {
+      "name": "a",
+      "label": "A",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "b",
+      "label": "B",
+      "tags": [
+        "container"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "from": "a",
+      "to": "b",
+      "label": "real",
+      "tags": []
+    }
+  ]
+}

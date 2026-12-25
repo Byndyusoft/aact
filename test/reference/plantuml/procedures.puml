@@ -1,0 +1,12 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+!unquoted procedure Rel_Async($from, $to, $label, $techn="")
+Rel($from, $to, $label, $techn, $tags="async")
+!endprocedure
+!unquoted procedure $svc($name, $label, $tech="none")
+Container($name, $label, $tech)
+!endprocedure
+$svc($label="Orders", orders, "Go")
+$svc(mail, "Mail")
+Rel_Async(orders, mail, "sends", "Kafka")
+@enduml

@@ -1,0 +1,15 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+skinparam backgroundColor white
+Container(a, "A")
+Container(b, "B")
+note right of a : one line
+[plain]
+() "iface" as i
+:actor: as act
+legend
+  a --> b is only text here
+end legend
+a -[hidden]-> b
+Rel(a, b, "real")
+@enduml

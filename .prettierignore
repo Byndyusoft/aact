@@ -17,3 +17,7 @@ CLAUDE.md
 # Written by pnpm. Reformatting it makes every `pnpm install` produce a
 # quote-style diff against the committed file.
 pnpm-lock.yaml
+
+# Written by scripts/capture-reference.ts
+test/reference/**/*.expected.json
+test/reference/**/expected.yaml

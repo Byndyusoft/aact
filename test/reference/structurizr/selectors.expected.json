@@ -1,0 +1,78 @@
+{
+  "model": {
+    "people": [
+      {
+        "id": "1",
+        "name": "User",
+        "properties": {
+          "structurizr.dsl.identifier": "user"
+        },
+        "relationships": [
+          {
+            "description": "uses",
+            "destinationId": "3",
+            "id": "6",
+            "sourceId": "1",
+            "tags": "Relationship,all"
+          }
+        ],
+        "tags": "Element,Person,calls-shop"
+      }
+    ],
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "id": "3",
+            "name": "API",
+            "properties": {
+              "structurizr.dsl.identifier": "api"
+            },
+            "relationships": [
+              {
+                "description": "reads",
+                "destinationId": "4",
+                "id": "8",
+                "sourceId": "3",
+                "tags": "Relationship,all"
+              },
+              {
+                "description": "sends",
+                "destinationId": "5",
+                "id": "9",
+                "sourceId": "3",
+                "tags": "Relationship,all"
+              }
+            ],
+            "tags": "Element,Container,used-by-api"
+          },
+          {
+            "id": "4",
+            "name": "DB",
+            "properties": {
+              "structurizr.dsl.identifier": "db"
+            },
+            "tags": "Element,Container,used-by-api"
+          }
+        ],
+        "id": "2",
+        "name": "Shop",
+        "properties": {
+          "structurizr.dsl.identifier": "shop"
+        },
+        "relationships": [],
+        "tags": "Element,Software System,calls-shop"
+      },
+      {
+        "description": "Sends mail",
+        "id": "5",
+        "name": "Mail",
+        "properties": {
+          "structurizr.dsl.identifier": "mail",
+          "owner": "ops"
+        },
+        "tags": "Element,Software System,used-by-api"
+      }
+    ]
+  }
+}

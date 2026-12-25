@@ -1,0 +1,49 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: prod-db
+spec:
+  ports:
+  - port: 5432
+  selector:
+    app: db
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prod-api
+spec:
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+      - env:
+        - name: DB_HOST
+          value: db
+        - name: DB_URL
+          value: postgres://$(DB_HOST):5432/shop
+        image: registry.acme.org/api:2.0
+        name: api
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: prod-db
+spec:
+  selector:
+    matchLabels:
+      app: db
+  serviceName: prod-db
+  template:
+    metadata:
+      labels:
+        app: db
+    spec:
+      containers:
+      - image: postgres:17@sha256:24a0c4b4a4c0eb97a1aabb8e29f18e917d05abfe1b7a7c07857230879ce7d3d3
+        name: db

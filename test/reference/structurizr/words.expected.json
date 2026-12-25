@@ -1,0 +1,87 @@
+{
+  "model": {
+    "people": [
+      {
+        "description": "Asks, waits",
+        "id": "1",
+        "name": "Müller",
+        "properties": {
+          "structurizr.dsl.identifier": "u"
+        },
+        "relationships": [
+          {
+            "description": "Asks",
+            "destinationId": "3",
+            "id": "7",
+            "sourceId": "1",
+            "tags": "Relationship",
+            "technology": "HTTPS,JSON"
+          }
+        ],
+        "tags": "Element,Person,vip"
+      }
+    ],
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "description": "Handles orders",
+            "id": "3",
+            "name": "API",
+            "properties": {
+              "structurizr.dsl.identifier": "api"
+            },
+            "relationships": [
+              {
+                "description": "reads # rows",
+                "destinationId": "6",
+                "id": "9",
+                "sourceId": "3",
+                "tags": "Relationship,async",
+                "technology": "SQL"
+              }
+            ],
+            "tags": "Element,Container,a,b",
+            "technology": "C#"
+          },
+          {
+            "description": "Counts",
+            "id": "4",
+            "name": "Calc",
+            "properties": {
+              "structurizr.dsl.identifier": "calc"
+            },
+            "tags": "Element,Container,core+money",
+            "technology": "C++"
+          },
+          {
+            "description": "team@acme.org",
+            "id": "5",
+            "name": "/orders/{id}",
+            "properties": {
+              "structurizr.dsl.identifier": "docs"
+            },
+            "tags": "Element,Container",
+            "technology": ".NET"
+          },
+          {
+            "description": "50% // full",
+            "id": "6",
+            "name": "DB #1",
+            "properties": {
+              "structurizr.dsl.identifier": "db"
+            },
+            "tags": "Element,Container",
+            "technology": "SQL, mostly"
+          }
+        ],
+        "id": "2",
+        "name": "Shop",
+        "properties": {
+          "structurizr.dsl.identifier": "shop"
+        },
+        "tags": "Element,Software System"
+      }
+    ]
+  }
+}

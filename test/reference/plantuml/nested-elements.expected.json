@@ -1,0 +1,57 @@
+{
+  "nodes": [
+    {
+      "name": "shop",
+      "label": "Shop",
+      "description": "Sells",
+      "tags": [
+        "system"
+      ]
+    },
+    {
+      "name": "api",
+      "label": "API",
+      "technology": "Go",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "load",
+      "label": "Loader",
+      "technology": "Go",
+      "description": "Loads",
+      "tags": [
+        "component"
+      ]
+    },
+    {
+      "name": "db",
+      "label": "DB",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "web",
+      "label": "Web",
+      "tags": [
+        "container"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "from": "web",
+      "to": "api",
+      "label": "calls",
+      "tags": []
+    },
+    {
+      "from": "load",
+      "to": "db",
+      "label": "reads",
+      "tags": []
+    }
+  ]
+}

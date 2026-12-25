@@ -1,0 +1,45 @@
+{
+  "model": {
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "description": "Acme Corp, Ltd",
+            "id": "2",
+            "name": "Acme Corp, Ltd API",
+            "properties": {
+              "structurizr.dsl.identifier": "api"
+            },
+            "tags": "Element,Container,a,b",
+            "technology": "C#"
+          },
+          {
+            "id": "3",
+            "name": "web-C#",
+            "properties": {
+              "structurizr.dsl.identifier": "web"
+            },
+            "relationships": [
+              {
+                "description": "Acme Corp, Ltd",
+                "destinationId": "2",
+                "id": "4",
+                "sourceId": "3",
+                "tags": "Relationship",
+                "technology": "C#"
+              }
+            ],
+            "tags": "Element,Container"
+          }
+        ],
+        "description": "Sells things",
+        "id": "1",
+        "name": "Acme Corp, Ltd",
+        "properties": {
+          "structurizr.dsl.identifier": "org"
+        },
+        "tags": "Element,Software System"
+      }
+    ]
+  }
+}

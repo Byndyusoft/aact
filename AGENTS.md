@@ -154,6 +154,18 @@ that flips the default value and asserts behaviour changes. Hardcoded
 literals where the option should be read are the bug class these tests
 catch.
 
+Three kinds of tests catch what examples of our own miss. Extend them when
+you touch a parser, a generator or a fix:
+
+- `test/reference/` — the same input read by aact and by the real tool
+  (Structurizr, PlantUML, Docker Compose, Kustomize). Never write an
+  `expected` file by hand: add the input and run `pnpm reference:capture`,
+  which needs those tools installed. CI only reads the stored answers.
+- `test/formats/hardText.test.ts` — what `generate` writes, `load` reads
+  back, or a generate issue names what does not survive.
+- `test/cli/fixHardText.test.ts` — `--fix` keeps every text and has nothing
+  left to do the second time.
+
 For unit tests that need a Model without going through a parser, use
 `test/helpers/makeModel.ts` — it synthesises `SourceLocation`s so
 range-based rule code paths can be exercised.

@@ -1,0 +1,22 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+!$cfg = { "rate": 1.5, "items": [ { "id": "a", "size": 2.25 }, { "id": "b" } ] }
+!foreach $i in $cfg.items
+!$label = "Item " + $i.id
+Container($i.id, $label, "Go")
+!if ($i.size == "")
+!$name = $i.id + "_small"
+Container($name, "Small")
+!endif
+!endfor
+!if %function_exists("%strlen")
+Container(builtin, "Built in")
+!endif
+!$n = 0
+!foreach $part in %splitstr("one,two;three", ",;")
+!$n = $n + 1
+!$label = "Part " + $n
+Container($part, $label)
+!endfor
+Rel(a, b, "to")
+@enduml

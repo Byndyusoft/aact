@@ -13,6 +13,9 @@ import { load as loadStructurizr } from "../../src/formats/structurizr/load";
 import type { RuleDefinition } from "../../src/rules/types";
 import { stripAnsi } from "../helpers/stripAnsi";
 
+// Hundreds of files written and read: slow on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
+
 // `--dry-run` has to say what `--fix` then does.
 
 let dir: string;

@@ -1,0 +1,17 @@
+name: shop
+services:
+  api:
+    image: ghcr.io/acme/${NAME:-api}:${TAG:-1.0}
+    container_name: ${NAME:-api}
+    depends_on: [redis]
+    labels:
+      aact.label: "Costs $$5"
+      aact.technology: ${TECH:-Go}
+      aact.tags: "${TIER:-core},C++"
+    environment:
+      CACHE_URL: redis://${CACHE_HOST:-redis}:6379
+      DB_URL: postgres://${DB_HOST:-db}/shop
+  redis:
+    image: redis:7
+  db:
+    image: postgres:16

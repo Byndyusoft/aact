@@ -1,0 +1,48 @@
+{
+  "model": {
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "description": "Does\none thing",
+            "id": "2",
+            "name": "API",
+            "properties": {
+              "owner": "team-a",
+              "structurizr.dsl.identifier": "api"
+            },
+            "tags": "Element,Container,Service",
+            "technology": "Go"
+          },
+          {
+            "description": "Does\none thing",
+            "id": "3",
+            "name": "Web",
+            "properties": {
+              "owner": "team-a",
+              "structurizr.dsl.identifier": "web"
+            },
+            "relationships": [
+              {
+                "description": "calls",
+                "destinationId": "2",
+                "id": "4",
+                "sourceId": "3",
+                "tags": "Relationship,sync",
+                "technology": "HTTPS"
+              }
+            ],
+            "tags": "Element,Container,Service",
+            "technology": "TypeScript"
+          }
+        ],
+        "id": "1",
+        "name": "Shop",
+        "properties": {
+          "structurizr.dsl.identifier": "shop"
+        },
+        "tags": "Element,Software System"
+      }
+    ]
+  }
+}
