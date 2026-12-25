@@ -236,6 +236,35 @@ describe("resolveIncludes — YAML errors and merge keys", () => {
     expect(relation.sourceLocation?.file).toBe(file);
     expect(relation.sourceLocation?.start.line).toBe(4);
   });
+
+  it("locates the items of a depends_on list", async () => {
+    const file = join(await makeDir(), "compose.yml");
+    const source = [
+      "x-common: &common",
+      "  depends_on: [mq]",
+      "services:",
+      "  api:",
+      "    depends_on:",
+      "      - db # main",
+      '      - "web"',
+      "  web: { <<: *common }",
+      "  db: {}",
+      "  mq: {}",
+    ].join("\n");
+    await writeFile(file, source, "utf8");
+    const { model } = await load(file);
+    const written = (name: string) =>
+      model.elements[name].relations.map(({ to, sourceLocation: at }) => [
+        to,
+        at?.start.line,
+        at && source.slice(at.start.offset, at.end.offset),
+      ]);
+    expect(written("api")).toEqual([
+      ["db", 6, "db"],
+      ["web", 7, '"web"'],
+    ]);
+    expect(written("web")).toEqual([["mq", 2, "mq"]]);
+  });
 });
 
 describe("pathKey", () => {

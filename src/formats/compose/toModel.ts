@@ -14,6 +14,7 @@ import { parseCsvTags } from "../_shared/tags";
 import type { Document, OffsetTable } from "../_shared/yamlSourceMap";
 import {
   findKeyPair,
+  itemLocation,
   keyLocation,
   valueLocationFor,
 } from "../_shared/yamlSourceMap";
@@ -219,7 +220,9 @@ const dependencyLocation = (
       "depends_on",
       doc,
     )?.value;
-    const location = valueLocationFor(table, node as never, target, doc);
+    const location =
+      valueLocationFor(table, node as never, target, doc) ??
+      itemLocation(table, node, target, doc);
     if (location) return location;
   }
   return undefined;

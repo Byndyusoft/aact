@@ -171,6 +171,25 @@ export const valueLocationFor = (
   return undefined;
 };
 
+/** Where a scalar item of a list is written. */
+export const itemLocation = (
+  table: OffsetTable,
+  listNode: unknown,
+  value: string,
+  doc?: Document,
+): SourceLocation | undefined => {
+  const list = deref(listNode, doc);
+  if (!isSeq(list)) return undefined;
+  const item = list.items.find((node) => {
+    const scalar = deref(node, doc);
+    return isScalar(scalar) && scalar.value === value;
+  }) as Node | undefined;
+  // Without the trailing comment and line break, which `range[2]` includes.
+  return item?.range
+    ? rangeToLocation(table, [item.range[0], item.range[1], item.range[1]])
+    : undefined;
+};
+
 /**
  * Parse options shared by every YAML loader: merge keys (`<<: *anchor`)
  * are resolved — compose `x-` extension fragments and k8s anchors lean on
