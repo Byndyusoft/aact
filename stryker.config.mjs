@@ -25,7 +25,7 @@ export default {
   vitest: {
     // Slimmed config that only exposes the unit suite — integration loads
     // real fixtures and e2e spawns the built CLI, neither makes sense for
-    // mutation testing. @stryker-mutator/vitest-runner v9 has no option to
+    // mutation testing. @stryker-mutator/vitest-runner has no option to
     // pick a project from the main config, hence the dedicated file.
     configFile: "vitest.mutation.config.ts",
   },

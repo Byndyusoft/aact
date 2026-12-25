@@ -84,12 +84,12 @@
     "@aact/view": "workspace:*",
     "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
     "@eslint/js": "^10.0.1",
-    "@fast-check/vitest": "^0.4.1",
-    "@stryker-mutator/core": "^9.6.1",
-    "@stryker-mutator/vitest-runner": "^9.6.1",
+    "@fast-check/vitest": "^0.6.2",
+    "@stryker-mutator/core": "^10.2.0",
+    "@stryker-mutator/vitest-runner": "^10.2.0",
     "@types/node": "^22.20.8",
     "@types/picomatch": "^4.0.3",
-    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/coverage-v8": "^5.1.2",
     "@vitest/eslint-plugin": "1.6.28",
     "changelogen": "^0.6.2",
     "eslint": "^10.17.0",
@@ -110,10 +110,10 @@
     "prettier-plugin-packagejson": "3.1.0",
     "publint": "^0.3.25",
     "ts-json-schema-generator": "^3.0.0",
-    "typescript": "5.9.3",
+    "typescript": "6.0.3",
     "typescript-eslint": "^8.77.0",
     "unbuild": "^3.6.1",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=22"

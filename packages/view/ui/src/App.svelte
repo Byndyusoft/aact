@@ -2,7 +2,7 @@
   import { setContext, untrack, type Snippet } from "svelte";
 
   import { SvelteFlow, SvelteFlowProvider, type Node, type Edge } from "@xyflow/svelte";
-  import "@xyflow/svelte/dist/style.css";
+  import "@xyflow/svelte/style.css";
 
   import BoundaryNode from "./BoundaryNode.svelte";
   import C4Edge from "./C4Edge.svelte";
