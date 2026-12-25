@@ -149,7 +149,7 @@ class C4PumlParser extends CstParser {
   constructor() {
     super(allTokens, {
       recoveryEnabled: true,
-      maxLookahead: 4,
+      maxLookahead: 1,
       errorMessageProvider,
       skipValidations: skipGrammarValidations,
     });
