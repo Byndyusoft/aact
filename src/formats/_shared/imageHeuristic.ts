@@ -158,23 +158,20 @@ export interface CompiledPattern {
 const escapeRegex = (input: string): string =>
   input.replaceAll(/[.+?^${}()|[\]\\]/g, String.raw`\$&`);
 
-const compilePattern = (
-  pattern: string,
-  kind: ElementKind,
-): CompiledPattern => {
-  if (!pattern.includes("*")) {
-    return Object.freeze({ pattern, kind });
-  }
-  const regexSrc = `^${pattern
-    .split("*")
-    .map((segment) => escapeRegex(segment))
-    .join(".*")}$`;
-  return Object.freeze({
-    pattern,
-    kind,
-    regex: new RegExp(regexSrc),
-  });
-};
+const globRegex = (pattern: string): RegExp =>
+  new RegExp(
+    `^${pattern
+      .split("*")
+      .map((segment) => escapeRegex(segment))
+      .join(".*")}$`,
+  );
+
+const compilePattern = (pattern: string, kind: ElementKind): CompiledPattern =>
+  Object.freeze(
+    pattern.includes("*")
+      ? { pattern, kind, regex: globRegex(pattern) }
+      : { pattern, kind },
+  );
 
 /**
  * Объединяет user patterns с defaults. User patterns идут ПЕРВЫМИ —
@@ -231,16 +228,8 @@ export const inferKindFromImage = (
  * Glob pattern matcher для skip / других name-based filter'ов.
  * Шарит ту же `*` семантику что и imageHeuristic.
  */
-export const matchesGlob = (input: string, pattern: string): boolean => {
-  if (!pattern.includes("*")) return input === pattern;
-  const regex = new RegExp(
-    `^${pattern
-      .split("*")
-      .map((segment) => escapeRegex(segment))
-      .join(".*")}$`,
-  );
-  return regex.test(input);
-};
+export const matchesGlob = (input: string, pattern: string): boolean =>
+  pattern.includes("*") ? globRegex(pattern).test(input) : input === pattern;
 
 /* ------------------------------------------------------------------ */
 /*  Image string parsing                                              */
@@ -360,6 +349,11 @@ export const parseImage = (input: string): ParsedImage => {
     digest,
   });
 };
+
+/** A bare technology label (`PostgreSQL`, `Node.js`) isn't an image; only
+ *  treat it as one when it carries an image marker (`:tag` or `registry/`). */
+export const looksLikeImage = (tech: string): boolean =>
+  !tech.includes(" ") && (tech.includes(":") || tech.includes("/"));
 
 /**
  * Human-friendly technology string без digest:

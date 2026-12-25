@@ -261,13 +261,13 @@ const toRepoPath = (file: string, mirrorRoot: string): string =>
 const escapeRegExp = (text: string): string =>
   text.replaceAll(/[$()*+.?[\\\]^{|}]/g, String.raw`\$&`);
 
+const SEPARATOR = String.raw`[\\/]`;
+
 /**
- * Absolute paths under `treeRoot` mentioned in `text`. Either separator
+ * Absolute paths under `treeRoot` mentioned in a text. Either separator
  * matches: loaders report Windows paths with `/` as often as with `\`
  * (and Windows paths ignore case).
  */
-const SEPARATOR = String.raw`[\\/]`;
-
 const pathPattern = (treeRoot: string): RegExp => {
   const root = treeRoot.split(/[\\/]/).map(escapeRegExp).join(SEPARATOR);
   return new RegExp(
@@ -299,12 +299,8 @@ interface RefMirror {
 const rewriteScratchPaths = (text: string, mirror: RefMirror): string =>
   text.replace(pathPattern(mirror.treeRoot), (_match, rest?: string) => {
     const { path: rel, tail } = trimPathTail(rest ?? "");
-    const full = path.join(mirror.treeRoot, rel);
-    const repoPath = path
-      .relative(mirror.mirrorRoot, full)
-      .split(path.sep)
-      .join("/");
-    return `${mirror.ref}:${repoPath || "."}${tail}`;
+    const file = path.join(mirror.treeRoot, rel);
+    return `${mirror.ref}:${toRepoPath(file, mirror.mirrorRoot)}${tail}`;
   });
 
 const rewriteIssue = (issue: ModelIssue, mirror: RefMirror): ModelIssue =>

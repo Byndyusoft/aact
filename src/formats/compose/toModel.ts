@@ -90,33 +90,20 @@ const buildFileLookup = (
 };
 
 /**
- * Каждый service объявлен в каком-то included file (а не в логическом
+ * Каждый service (и model) объявлен в каком-то included file (а не в логическом
  * merge'е). Найти владельца чтобы выставить точный sourceLocation.
  * При коллизии (service переопределён в more-current file) — возвращаем
  * последнее объявление (last-write-wins).
  */
-const findServiceOrigin = (
+const findOrigin = (
   files: readonly IncludedFile[],
-  serviceName: string,
-): IncludedFile | undefined => {
-  for (let i = files.length - 1; i >= 0; i--) {
-    const file = files[i];
-    if (file.parsed.services && serviceName in file.parsed.services)
-      return file;
-  }
-  return undefined;
-};
-
-const findModelOrigin = (
-  files: readonly IncludedFile[],
-  modelName: string,
-): IncludedFile | undefined => {
-  for (let i = files.length - 1; i >= 0; i--) {
-    const file = files[i];
-    if (file.parsed.models && modelName in file.parsed.models) return file;
-  }
-  return undefined;
-};
+  section: "services" | "models",
+  name: string,
+): IncludedFile | undefined =>
+  files.findLast(({ parsed }) => {
+    const declared = parsed[section];
+    return declared && name in declared;
+  });
 
 const DEFAULT_PROVIDER_TAGS: readonly string[] = Object.freeze(["provider"]);
 const DEFAULT_MODEL_TAGS: readonly string[] = Object.freeze(["ai", "model"]);
@@ -202,7 +189,7 @@ const findServiceContext = (
   rawName: string,
   service: ParsedService,
 ): ServiceContext => {
-  const origin = findServiceOrigin(input.files, rawName);
+  const origin = findOrigin(input.files, "services", rawName);
   const layers = origin
     ? (input.services?.get(origin)?.get(rawName)?.layers ?? [
         { file: origin, name: rawName },
@@ -473,7 +460,7 @@ const processModel = (
   modelDef: ParsedAiModel,
   resolved: ResolvedOptions,
 ): Element => {
-  const origin = findModelOrigin(files, modelName);
+  const origin = findOrigin(files, "models", modelName);
   const table = origin ? lookup.tableByFile.get(origin.file) : undefined;
   const doc = origin ? lookup.docByFile.get(origin.file) : undefined;
   const modelsMap = doc?.contents
@@ -527,16 +514,14 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
     issues.push(...result.issues);
   }
 
-  for (const [modelName, modelDef] of Object.entries(merged.models ?? {})) {
+  for (const [modelName, modelDef] of Object.entries(merged.models)) {
     elements.push(
       processModel(input.files, lookup, modelName, modelDef, resolved),
     );
   }
 
   const workspaceName =
-    merged.name ??
-    path.basename(path.dirname(path.resolve(input.entryFile))) ??
-    "compose";
+    merged.name ?? path.basename(path.dirname(path.resolve(input.entryFile)));
 
   const built = buildModel({
     elements,

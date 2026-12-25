@@ -1,5 +1,5 @@
 import type { ElementKind } from "../../model";
-import type { CompiledPattern } from "../_shared/imageHeuristic";
+import type { CompiledPattern, ParsedImage } from "../_shared/imageHeuristic";
 import {
   inferKindFromImage,
   parseImage,
@@ -8,6 +8,12 @@ import {
 import { getPrimaryContainer } from "./classify";
 import { operatorOf } from "./operators";
 import type { ParsedManifest } from "./types";
+
+/** Image of the primary container; every field is empty without one. */
+const primaryImage = (manifest: ParsedManifest): ParsedImage => {
+  const image = getPrimaryContainer(manifest)?.image;
+  return parseImage(typeof image === "string" ? image : "");
+};
 
 /**
  * Container-image из k8s podSpec → ElementKind через `_shared`
@@ -28,28 +34,18 @@ export const inferElementKindFromManifest = (
 ): ElementKind => {
   const operator = operatorOf(manifest);
   if (operator) return operator.kind;
-  const container = getPrimaryContainer(manifest);
-  if (!container) return "Container";
-  const image = container.image;
-  if (typeof image !== "string" || image.length === 0) return "Container";
-  const parsed = parseImage(image);
-  return inferKindFromImage(parsed.baseName, parsed.repo, compiled);
+  const { baseName, repo } = primaryImage(manifest);
+  return inferKindFromImage(baseName, repo, compiled);
 };
 
 /**
  * Human-readable technology string из manifest'а — primary container's
- * image без digest. Пустая строка если image отсутствует.
+ * image без digest. `undefined` если image отсутствует.
  */
 export const technologyFromManifest = (
   manifest: ParsedManifest,
 ): string | undefined => {
   const operator = operatorOf(manifest);
   if (operator) return operator.technology;
-  const container = getPrimaryContainer(manifest);
-  if (!container) return undefined;
-  const image = container.image;
-  if (typeof image !== "string" || image.length === 0) return undefined;
-  const parsed = parseImage(image);
-  const label = technologyLabel(parsed);
-  return label.length > 0 ? label : undefined;
+  return technologyLabel(primaryImage(manifest)) || undefined;
 };

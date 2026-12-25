@@ -4,6 +4,7 @@ import type { Element, Model, Relation } from "../../model";
 import { allRelations, getBoundary, isDatabaseKind } from "../../model";
 import { foldContainers, isDeployable } from "../_shared/foldContainers";
 import { humanizeName } from "../_shared/humanize";
+import { looksLikeImage } from "../_shared/imageHeuristic";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { FormatGenerationError } from "../types";
 
@@ -72,11 +73,6 @@ const workloadKind = (kind: Element["kind"]): "Deployment" | "StatefulSet" =>
   kind === "ContainerDb" || kind === "ContainerQueue"
     ? "StatefulSet"
     : "Deployment";
-
-/** A bare technology label (`PostgreSQL`, `Node.js`) isn't an image; only
- *  treat it as one when it carries an image marker (`:tag` or `registry/`). */
-const looksLikeImage = (tech: string): boolean =>
-  !tech.includes(" ") && (tech.includes(":") || tech.includes("/"));
 
 const imageFor = (e: Element): string => {
   const tech = e.technology?.trim();

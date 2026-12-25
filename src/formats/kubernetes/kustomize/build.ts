@@ -77,13 +77,6 @@ export interface KustomizeHost {
   readonly issues: ModelIssue[];
 }
 
-const warn = (code: string, message: string): ModelIssue => ({
-  kind: "loader-warning",
-  source: "kubernetes",
-  code,
-  message,
-});
-
 export const findKustomization = async (
   directory: string,
 ): Promise<string | undefined> => {
@@ -398,10 +391,9 @@ class KustomizeBuild {
     from: string,
     resources: Resource[],
   ): void {
-    const named = target == null ? findResource(resources, patch) : undefined;
     const matched =
       target == null
-        ? [...(named ? [named] : [])]
+        ? [findResource(resources, patch)].filter((r) => r !== undefined)
         : resources.filter((r) => matchesTarget(r, target));
     if (matched.length === 0 && target == null && !this.incomplete) {
       this.warn(
@@ -461,7 +453,12 @@ class KustomizeBuild {
   }
 
   private warn(code: string, message: string): void {
-    this.host.issues.push(warn(code, message));
+    this.host.issues.push({
+      kind: "loader-warning",
+      source: "kubernetes",
+      code,
+      message,
+    });
   }
 }
 

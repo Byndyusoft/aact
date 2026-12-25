@@ -320,12 +320,6 @@ const pushListItems = (
 };
 
 /**
- * Validate minimal k8s manifest shape + extract typed slots.
- * Возвращает `undefined` если manifest нерас распознаваемый
- * (missing apiVersion / kind / metadata.name) — caller'у issue
- * выставлять.
- */
-/**
  * Where a manifest is declared: the `metadata.name` value (the line a reader
  * looks for), falling back to the start of the document. Node ranges from
  * `parseAllDocuments` are offsets into the whole file, so multi-document
@@ -349,6 +343,12 @@ const manifestLocation = (
     : undefined;
 };
 
+/**
+ * Validate minimal k8s manifest shape + extract typed slots.
+ * Возвращает `undefined` если manifest не распознаваемый
+ * (missing apiVersion / kind / metadata.name) — caller'у issue
+ * выставлять.
+ */
 const toManifest = (
   filePath: string,
   docIndex: number,

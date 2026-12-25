@@ -1,8 +1,6 @@
 /**
  * Hungarian / Kuhn-Munkres assignment for rectangular bipartite
- * matching. Globally-optimal replacement for the greedy
- * sort-by-score-take-first pattern previously used in
- * `detectRenames`.
+ * matching.
  *
  * For rename detection at aact's scale (V ≤ 300, typical unmatched
  * sets ≤ 30 on each side), O(N³) is trivial — sub-millisecond. The
@@ -11,9 +9,8 @@
  * good but globally suboptimal assignment.
  *
  * Implementation: Jonker-Volgenant / shortest-augmenting-path Hungarian
- * for rectangular cost matrices. Rows are minimised; if rows > cols
- * the caller transposes (`hungarianMin` handles square + rows ≤ cols
- * directly).
+ * for rectangular cost matrices with rows ≤ cols; `hungarian`
+ * transposes a matrix with more rows than columns.
  *
  * Cost convention: `cost[r][c]` is the price of assigning row r to
  * column c. Lower is better. Use `Number.POSITIVE_INFINITY` to
@@ -55,9 +52,7 @@ export const hungarian = (
   }
 
   // The JV algorithm wants rows ≤ cols. If we have more rows than
-  // columns, transpose, solve, untranspose. We pad either way to a
-  // square if needed via virtual columns with cost = +Infinity, which
-  // the algorithm treats as "no real match here".
+  // columns, transpose, solve, untranspose.
   if (n > m) {
     return hungarianTransposed(cost, n, m);
   }

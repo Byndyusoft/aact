@@ -315,20 +315,16 @@ const isExcluded = (
 ): boolean => {
   const tags = options?.exclude?.tags;
   if (tags?.some((t) => el.tags.includes(t))) return true;
-  const patterns = options?.exclude?.namePatterns;
-  if (patterns && patterns.length > 0 && matchesAnyName(el.name, patterns)) {
-    return true;
-  }
-  return false;
+  return matchesAnyName(el.name, options?.exclude?.namePatterns ?? []);
 };
 
 const topN = <T extends { count: number }>(
   items: readonly T[],
   n: number,
 ): T[] =>
-  [...items]
+  items
     .filter((it) => it.count > 0)
-    .sort((a, b) => b.count - a.count || 0)
+    .sort((a, b) => b.count - a.count)
     // Library callers bypass config validation: a negative `n` would
     // make `slice` drop items from the end instead of returning none.
     .slice(0, Math.max(0, n));
@@ -339,22 +335,15 @@ const analyzeHotspots = (
   options: AnalyzeOptions | undefined,
 ): { fanIn: ElementCoupling[]; fanOut: ElementCoupling[] } => {
   const elements = allElements(model);
-  const elementNames = new Set(elements.map((e) => e.name));
   const inCounts = new Map<string, number>();
   const outCounts = new Map<string, number>();
-  for (const el of elements) {
-    outCounts.set(el.name, 0);
-    inCounts.set(el.name, 0);
-  }
   for (const { from, relation } of relations) {
     // Edges to dangling targets still count as outgoing — the relation
     // exists in source; validateModel surfaces the danglingness
-    // separately. We just don't credit a non-existent element with
-    // an incoming edge. Boundaries are not ranked.
+    // separately. Only elements are ranked below: neither a
+    // non-existent target nor a boundary is.
     outCounts.set(from.name, (outCounts.get(from.name) ?? 0) + 1);
-    if (elementNames.has(relation.to)) {
-      inCounts.set(relation.to, (inCounts.get(relation.to) ?? 0) + 1);
-    }
+    inCounts.set(relation.to, (inCounts.get(relation.to) ?? 0) + 1);
   }
   const limit = options?.topN ?? DEFAULT_TOP_N;
   const eligible = elements.filter((e) => !isExcluded(e, options));

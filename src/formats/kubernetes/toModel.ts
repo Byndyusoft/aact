@@ -5,6 +5,7 @@ import type {
   ElementKind,
   Model,
   ModelIssue,
+  Relation,
 } from "../../model";
 import { buildModel } from "../../model";
 import { humanizeName } from "../_shared/humanize";
@@ -171,7 +172,7 @@ const ownServices = (manifest: ParsedManifest): readonly string[] => {
 const buildElement = (
   manifest: ParsedManifest,
   resolved: ResolvedOptions,
-  relations: readonly import("../../model").Relation[],
+  relations: readonly Relation[],
 ): Element => {
   const annot = manifest.metadata.annotations;
   const keys = resolved.annotations;
@@ -270,7 +271,6 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
   // serviceMap резолвил selector → element name (не raw metadata.name).
   // Это нужно потому что aact.element annotation может переименовать.
   const workloadElementNames = new Map<ParsedManifest, string>();
-  const dedupedManifests: ParsedManifest[] = [];
   const seenNames = new Set<string>();
   for (const manifest of visible) {
     const name = deriveElementName(manifest, resolved);
@@ -286,7 +286,6 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
     }
     seenNames.add(name);
     workloadElementNames.set(manifest, name);
-    dedupedManifests.push(manifest);
   }
 
   const workloadMap = buildServiceMap(input.manifests, workloadElementNames);
@@ -302,9 +301,7 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
   const elements: Element[] = [];
   const namespaceMembers = new Map<string, string[]>();
 
-  for (const manifest of dedupedManifests) {
-    const name = workloadElementNames.get(manifest);
-    if (name === undefined) continue;
+  for (const [manifest, name] of workloadElementNames) {
     const relations = buildRelationsFor(
       manifest,
       name,

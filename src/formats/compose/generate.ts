@@ -8,6 +8,7 @@ import { humanizeName } from "../_shared/humanize";
 import {
   compileImageHeuristic,
   inferKindFromImage,
+  looksLikeImage,
   parseImage,
   technologyLabel,
 } from "../_shared/imageHeuristic";
@@ -168,50 +169,30 @@ const collectIssues = (
   const cyclic = servicesOnCycles(services);
 
   return [
-    ...(persons.length > 0
-      ? [issue("persons-dropped", "persons", persons)]
-      : []),
-    ...(externals.length > 0
-      ? [
-          issue(
-            "external-elements-dropped",
-            "external systems (other than AI models)",
-            externals,
-          ),
-        ]
-      : []),
-    ...(components.length > 0
-      ? [
-          issue(
-            "components-folded",
-            "components (their container is the service)",
-            components,
-          ),
-        ]
-      : []),
-    ...(relations.length > 0
-      ? [
-          issue(
-            "relations-dropped",
-            "relations to or from elements it does not emit",
-            relations,
-          ),
-        ]
-      : []),
-    ...(boundaries.length > 0
-      ? [issue("boundaries-dropped", "boundaries", boundaries)]
-      : []),
-    ...(cyclic.length > 0
-      ? [
-          {
-            source: "compose",
-            code: "dependency-cycle",
-            message: `Compose does not start services with circular depends_on; break the cycle among: ${cyclic.join(", ")}`,
-            subjects: cyclic,
-          },
-        ]
-      : []),
-  ];
+    issue("persons-dropped", "persons", persons),
+    issue(
+      "external-elements-dropped",
+      "external systems (other than AI models)",
+      externals,
+    ),
+    issue(
+      "components-folded",
+      "components (their container is the service)",
+      components,
+    ),
+    issue(
+      "relations-dropped",
+      "relations to or from elements it does not emit",
+      relations,
+    ),
+    issue("boundaries-dropped", "boundaries", boundaries),
+    {
+      source: "compose",
+      code: "dependency-cycle",
+      message: `Compose does not start services with circular depends_on; break the cycle among: ${cyclic.join(", ")}`,
+      subjects: cyclic,
+    },
+  ].filter(({ subjects }) => subjects.length > 0);
 };
 
 /* ------------------------------------------------------------------ */
@@ -320,9 +301,6 @@ const buildModelsBlock = (
  * guessed image (`image: react`) would not exist; such services get
  * `build: { context: . }` and keep the technology in a label.
  */
-const looksLikeImage = (tech: string): boolean =>
-  !tech.includes(" ") && (tech.includes(":") || tech.includes("/"));
-
 const inferImage = (el: Element): string | undefined => {
   const tech = el.technology?.trim();
   return tech && looksLikeImage(tech) ? tech.toLowerCase() : undefined;

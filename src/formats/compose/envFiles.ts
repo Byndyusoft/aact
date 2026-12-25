@@ -7,6 +7,7 @@ import { parseDotenv, parseRawDotenv } from "../_shared/dotenv";
 import { substitute } from "../_shared/interpolate";
 import { normalizeEnvironment } from "./environment";
 import type { ResolvedService, ResolvedServices } from "./extends";
+import type { IncludedFile } from "./include";
 
 /** Variables for `${NAME}` in compose files: `.env`, never the shell —
  *  a model must not depend on who loads it. */
@@ -184,10 +185,7 @@ export const resolveEnvFiles = async (
     return { ...resolved, service };
   };
 
-  const out = new Map<
-    ResolvedServices extends ReadonlyMap<infer File, unknown> ? File : never,
-    ReadonlyMap<string, ResolvedService>
-  >();
+  const out = new Map<IncludedFile, ReadonlyMap<string, ResolvedService>>();
   for (const [file, byName] of services) {
     const loaded = new Map<string, ResolvedService>();
     for (const [name, resolved] of byName) {
