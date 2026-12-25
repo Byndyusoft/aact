@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import type { ModelIssue } from "../../model";
 import { buildModel } from "../../model";
 import type { LoadResult } from "../types";
-import { validateModelInput } from "./schema";
+import { isRecord, validateModelInput } from "./schema";
 
 /**
  * `model-json` loader. Reads a JSON file and normalises three input
@@ -84,7 +84,7 @@ const filterLoaderOnlyIssues = (issues: unknown): readonly ModelIssue[] =>
   Array.isArray(issues)
     ? issues.filter(
         (i): i is ModelIssue =>
-          isObject(i) &&
+          isRecord(i) &&
           LOADER_ONLY_ISSUE_KINDS.has(i.kind as ModelIssue["kind"]) &&
           typeof i.identifier === "string",
       )
@@ -100,14 +100,11 @@ interface ExtractedShape {
   readonly preIssues: readonly ModelIssue[];
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
 const hasRawModelKeys = (v: Record<string, unknown>): boolean =>
   "elements" in v && "boundaries" in v && "rootBoundaryNames" in v;
 
 const extractShape = (parsed: unknown, source: string): ExtractedShape => {
-  if (!isObject(parsed)) {
+  if (!isRecord(parsed)) {
     throw new SyntaxError(
       `${source}: top-level JSON must be an object, got ${Array.isArray(parsed) ? "an array" : typeof parsed}`,
     );
@@ -125,7 +122,7 @@ const extractShape = (parsed: unknown, source: string): ExtractedShape => {
           `(supported: ${[...SUPPORTED_SCHEMA_VERSIONS].join(", ")})`,
       );
     }
-    if (!isObject(parsed.model) || !hasRawModelKeys(parsed.model)) {
+    if (!isRecord(parsed.model) || !hasRawModelKeys(parsed.model)) {
       throw new SyntaxError(
         `${source}: canonical model-json requires "model" with ` +
           `"elements" / "boundaries" / "rootBoundaryNames"`,
@@ -137,9 +134,9 @@ const extractShape = (parsed: unknown, source: string): ExtractedShape => {
   // Shape 2 — CliEnvelope<ModelData> from `aact model --json`
   if (
     "data" in parsed &&
-    isObject(parsed.data) &&
+    isRecord(parsed.data) &&
     "model" in parsed.data &&
-    isObject(parsed.data.model)
+    isRecord(parsed.data.model)
   ) {
     const inner = parsed.data.model;
     if (!hasRawModelKeys(inner)) {

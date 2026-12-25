@@ -15,10 +15,8 @@
  *   3. Lower it in `visitor.ts` → AST node from `ast.ts`.
  *   4. Map the AST → Model in `toModel.ts`.
  *
- * Recovery: chevrotain in-built error recovery is enabled. The
- * visitor checks each CST node for `recoveredNode === true` and
- * marks the resulting AST node `recovered: true` so toModel can
- * surface a parse-issue without bringing the whole file down.
+ * Recovery: chevrotain in-built error recovery is enabled, so one
+ * pass can report several errors, not only the first.
  */
 
 import { CstParser } from "chevrotain";

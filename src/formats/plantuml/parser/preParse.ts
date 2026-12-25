@@ -612,30 +612,8 @@ const collectIgnoredLocalIncludes = (
   return issues;
 };
 
-const isAsciiWhitespace = (char: string): boolean =>
-  char === " " || char === "\t" || char === "\r" || char === "\n";
-
-const isIdentifierStart = (char: string): boolean => {
-  const code = char.codePointAt(0);
-  if (code === undefined) return false;
-  return (
-    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || char === "_"
-  );
-};
-
-const isIdentifierPart = (char: string): boolean => {
-  const code = char.codePointAt(0);
-  if (code === undefined) return false;
-  return isIdentifierStart(char) || (code >= 48 && code <= 57);
-};
-
-const isSimpleIdentifier = (value: string): boolean => {
-  if (value.length === 0 || !isIdentifierStart(value[0])) return false;
-  for (const char of value.slice(1)) {
-    if (!isIdentifierPart(char)) return false;
-  }
-  return true;
-};
+const isSimpleIdentifier = (value: string): boolean =>
+  /^[A-Za-z_]\w*$/u.test(value);
 
 /** `!$name = value` / `!$name ?= value` (assign unless already set). */
 const parseSimpleVariableConstant = (
@@ -659,25 +637,16 @@ const parseSimpleVariableConstant = (
   };
 };
 
-const firstWhitespaceIndex = (value: string): number => {
-  let index = 0;
-  for (const char of value) {
-    if (isAsciiWhitespace(char)) return index;
-    index += char.length;
-  }
-  return -1;
-};
-
 const parseSimpleDefineConstant = (
   line: string,
 ): readonly [string, string] | undefined => {
   const trimmed = line.trimStart();
   if (!trimmed.startsWith("!define")) return undefined;
   const rest = trimmed.slice("!define".length);
-  if (rest.length === 0 || !isAsciiWhitespace(rest[0])) return undefined;
+  if (!/^[ \t\r\n]/u.test(rest)) return undefined;
 
   const body = rest.trimStart();
-  const nameEnd = firstWhitespaceIndex(body);
+  const nameEnd = body.search(/[ \t\r\n]/u);
   if (nameEnd === -1) return undefined;
 
   const name = body.slice(0, nameEnd);
@@ -1097,7 +1066,9 @@ export const stripPlantumlNative = (text: string): string => {
   const braces: boolean[] = [];
   const tracker = new StatementTracker();
   let i = 0;
-  const blankThrough = (end: number): void => {
+  /** Blank the lines up to `closer`; the current one alone when it is -1. */
+  const blankThrough = (closer: number): void => {
+    const end = Math.max(i, closer);
     for (let j = i; j <= end; j++) out.push(blank(lines[j]));
     i = end + 1;
   };
@@ -1121,32 +1092,32 @@ export const stripPlantumlNative = (text: string): string => {
     }
 
     if (NOTE_OPEN_RE.test(line) && !isInlineNote(line)) {
-      blankThrough(Math.max(i, findCloser(lines, i + 1, NOTE_CLOSE_RE)));
+      blankThrough(findCloser(lines, i + 1, NOTE_CLOSE_RE));
       continue;
     }
     if (LEGEND_OPEN_RE.test(line)) {
-      blankThrough(Math.max(i, findCloser(lines, i + 1, LEGEND_CLOSE_RE)));
+      blankThrough(findCloser(lines, i + 1, LEGEND_CLOSE_RE));
       continue;
     }
     if (REF_OPEN_RE.test(line)) {
-      blankThrough(Math.max(i, findCloser(lines, i + 1, REF_CLOSE_RE)));
+      blankThrough(findCloser(lines, i + 1, REF_CLOSE_RE));
       continue;
     }
     if (STYLE_OPEN_RE.test(line)) {
       const end = STYLE_CLOSE_RE.test(line)
         ? i
         : findCloser(lines, i + 1, STYLE_CLOSE_RE);
-      blankThrough(Math.max(i, end));
+      blankThrough(end);
       continue;
     }
     const textBlock = TEXT_BLOCK_OPEN_RE.exec(line);
     if (textBlock) {
       const closer = textBlockCloseRe(textBlock[1]);
-      blankThrough(Math.max(i, findCloser(lines, i + 1, closer)));
+      blankThrough(findCloser(lines, i + 1, closer));
       continue;
     }
     if (UML_BODY_OPEN_RE.test(line)) {
-      blankThrough(Math.max(i, findBalancedBrace(lines, i)));
+      blankThrough(findBalancedBrace(lines, i));
       continue;
     }
     if (GROUPING_OPEN_RE.test(line)) {
@@ -1163,7 +1134,7 @@ export const stripPlantumlNative = (text: string): string => {
       // `skinparam rectangle {`, `sprite $x [8x4/16] {`: the body up to
       // the balancing `}` is host syntax too.
       const end = openBraceDepth(line) > 0 ? findBalancedBrace(lines, i) : i;
-      blankThrough(Math.max(i, end));
+      blankThrough(end);
       continue;
     }
     const kept = blankGroupingClosers(raw, braces);
@@ -1682,10 +1653,6 @@ const unwrapArg = (raw: string): string => {
   return unescapePlantumlText(target);
 };
 
-interface PendingProps {
-  rows: string[][];
-}
-
 const buildPropertiesObject = (
   rows: readonly (readonly string[])[],
 ): Readonly<Record<string, string>> => {
@@ -1708,7 +1675,7 @@ export const extractAttachedProperties = (
 ): AttachedPropertiesByLine => {
   const lines = text.split("\n");
   const map = new Map<number, Readonly<Record<string, string>>>();
-  let pending: PendingProps = { rows: [] };
+  let pending: string[][] = [];
 
   for (const [i, line] of lines.entries()) {
     // SetPropertyHeader / WithoutPropertyHeader are render-time
@@ -1719,24 +1686,24 @@ export const extractAttachedProperties = (
       SET_PROPERTY_HEADER_RE.test(line) ||
       WITHOUT_PROPERTY_HEADER_RE.test(line)
     ) {
-      pending = { rows: [] };
+      pending = [];
       continue;
     }
 
     const addMatch = ADD_PROPERTY_RE.exec(line);
     if (addMatch) {
       const args = splitTopLevelArgs(addMatch[1]).map((a) => unwrapArg(a));
-      pending.rows.push(args);
+      pending.push(args);
       continue;
     }
 
-    if (IN_SCOPE_MACRO_RE.test(line) && pending.rows.length > 0) {
-      const props = buildPropertiesObject(pending.rows);
+    if (IN_SCOPE_MACRO_RE.test(line) && pending.length > 0) {
+      const props = buildPropertiesObject(pending);
       if (Object.keys(props).length > 0) {
         // 1-based line index — matches `SourceLocation.start.line`.
         map.set(i + 1, props);
       }
-      pending = { rows: [] };
+      pending = [];
     }
   }
 

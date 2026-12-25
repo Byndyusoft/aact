@@ -1,15 +1,12 @@
 import type { Element } from "../../model";
+import { c4MacroName } from "../_shared/c4Mapping";
 import { offsetsOutsideQuotes, textEdit } from "../_shared/textEdit";
 import type { FormatSyntax, RelationState, TextEdit } from "../types";
 import { quotePlantumlArg, quotePlantumlText } from "./strings";
 
 /** Person / System macros have no technology slot: `(alias, label, descr, …)`. */
-const isContextKind = (kind: Element["kind"]): boolean =>
+export const isContextKind = (kind: Element["kind"]): boolean =>
   kind === "Person" || kind === "System";
-
-/** C4-PUML macro for a kind: `ComponentDb` + external → `ComponentDb_Ext`. */
-const macroFor = (element: Element): string =>
-  element.external ? `${element.kind}_Ext` : element.kind;
 
 interface MacroArg {
   /** Offsets of the argument text, relative to the macro text. */
@@ -301,7 +298,7 @@ export const plantumlSyntax: FormatSyntax = {
     if (element.link) parts.push(`$link=${quotePlantumlArg(element.link)}`);
     if (context && element.technology)
       parts.push(`$type=${quotePlantumlText(element.technology)}`);
-    return `${macroFor(element)}(${parts.join(", ")})`;
+    return `${c4MacroName(element.kind, element.external)}(${parts.join(", ")})`;
   },
   // C4-PUML stdlib Rel signature: Rel(from, to, label, ?techn, ?descr,
   // ?sprite, ?tags, ?link). We emit position 3 (label) from

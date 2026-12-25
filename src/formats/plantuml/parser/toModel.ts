@@ -25,8 +25,7 @@
  *       * `RelIndex*` first positional → `Relation.order`
  *       * `$index=` named arg on plain `Rel` → `Relation.order`
  *       * `$tags` / `$link` / `$sprite` named args
- *   - Layout macros → ignored (no Model effect; AST captures them
- *     only for round-trip via `LoadResult.raw` once we expose that).
+ *   - Layout macros → ignored (no Model effect).
  *   - Multiple diagrams → only the first reaches us (preParse stripped
  *     the rest and emitted an info-issue).
  *
@@ -42,7 +41,6 @@ import type {
   Boundary,
   BoundaryKind,
   Element,
-  ElementKind,
   ModelIssue,
   Relation,
   SourceLocation,
@@ -74,14 +72,14 @@ import { evaluateConcat } from "./preParse";
  */
 const argString = (
   value: ArgumentValue | undefined,
-  constants?: SimpleConstants,
+  constants: SimpleConstants,
 ): string | undefined => {
   if (!value) return undefined;
   if (value.kind === "string") return value.value;
   if (value.kind === "bareToken") {
     return (
-      constants?.get(value.value) ??
-      evaluateConcat(value.value, constants ?? new Map()) ??
+      constants.get(value.value) ??
+      evaluateConcat(value.value, constants) ??
       value.value
     );
   }
@@ -96,12 +94,10 @@ const namedValue = (
 
 /** First defined string among the candidates. */
 const coalesceString = (
-  constants: SimpleConstants | undefined,
-  ...candidates: (ArgumentValue | string | undefined)[]
+  constants: SimpleConstants,
+  ...candidates: (ArgumentValue | undefined)[]
 ): string | undefined => {
   for (const c of candidates) {
-    if (c === undefined) continue;
-    if (typeof c === "string") return c;
     const s = argString(c, constants);
     if (s !== undefined) return s;
   }
@@ -121,7 +117,7 @@ const coalesceString = (
  */
 const coerceOrder = (
   value: ArgumentValue | undefined,
-  constants?: SimpleConstants,
+  constants: SimpleConstants,
 ): number | undefined => {
   if (!value) return undefined;
   if (value.kind === "functionCallValue") return undefined; // `Index()`
@@ -190,8 +186,8 @@ const slotsFor = (macroName: string): ElementSlots => {
 
 const buildElement = (
   macro: ElementMacro,
-  constants?: SimpleConstants,
-): { element: Element; kind: ElementKind } | undefined => {
+  constants: SimpleConstants,
+): Element | undefined => {
   const kindInfo = parseC4MacroKind(macro.macroName);
   if (!kindInfo) return undefined;
   const slots = slotsFor(macro.macroName);
@@ -208,7 +204,7 @@ const buildElement = (
       macro.positionals[1],
       namedValue(macro.namedArgs, "label"),
     ) ?? "";
-  if (!alias) return undefined; // malformed — visitor's `recovered` would catch this
+  if (!alias) return undefined; // malformed
 
   const technology = coalesceString(
     constants,
@@ -237,7 +233,7 @@ const buildElement = (
     macro.positionals[slots.linkIndex],
   );
 
-  const element: Element = {
+  return {
     name: alias,
     label,
     kind: kindInfo.kind,
@@ -251,7 +247,6 @@ const buildElement = (
     properties: systemShapeProperties(macro.macroName),
     sourceLocation: macro.range,
   };
-  return { element, kind: kindInfo.kind };
 };
 
 const systemShapeProperties = (
@@ -268,19 +263,13 @@ const systemShapeProperties = (
   return undefined;
 };
 
-interface BoundaryBuildResult {
-  readonly boundary: Boundary;
-  readonly elementNames: readonly string[];
-  readonly childBoundaryNames: readonly string[];
-}
-
 const buildBoundary = (
   macro: BoundaryMacro,
   childContainerNames: readonly string[],
   childBoundaryNames: readonly string[],
   isGrouping: boolean,
-  constants?: SimpleConstants,
-): BoundaryBuildResult | undefined => {
+  constants: SimpleConstants,
+): Boundary | undefined => {
   const alias = coalesceString(
     constants,
     macro.positionals[0],
@@ -297,7 +286,6 @@ const buildBoundary = (
   // Generic `Boundary` has an extra `$type` slot at index 2 before
   // tags/link/descr; named boundaries push everything one slot left.
   const isGeneric = macro.macroName === "Boundary";
-  const typeIdx = isGeneric ? 2 : -1;
   const tagsIdx = isGeneric ? 3 : 2;
   const linkIdx = isGeneric ? 4 : 3;
   const descrIdx = isGeneric ? 5 : 4;
@@ -310,7 +298,7 @@ const buildBoundary = (
       coalesceString(
         constants,
         namedValue(macro.namedArgs, "type"),
-        typeIdx >= 0 ? macro.positionals[typeIdx] : undefined,
+        macro.positionals[2],
       ) ?? "";
     switch (typeStr) {
       case "Enterprise": {
@@ -354,7 +342,7 @@ const buildBoundary = (
     kind === "Container" && !isGrouping
       ? boundaryRoleByName(label, alias, tags)
       : undefined;
-  const boundary: Boundary = {
+  return {
     name: alias,
     label,
     kind,
@@ -365,11 +353,6 @@ const buildBoundary = (
     boundaryNames: childBoundaryNames,
     link,
     sourceLocation: macro.range,
-  };
-  return {
-    boundary,
-    elementNames: childContainerNames,
-    childBoundaryNames,
   };
 };
 
@@ -386,7 +369,7 @@ interface RelationEmit {
  */
 const buildRelations = (
   macro: RelationMacro,
-  constants?: SimpleConstants,
+  constants: SimpleConstants,
 ): RelationEmit[] => {
   // `$from=` / `$to=` / `$label=` may name the mandatory slots too.
   const from0 = coalesceString(
@@ -485,7 +468,7 @@ interface WalkAcc {
   readonly rootBoundaryNames: string[];
   readonly pendingRelations: RelationEmit[];
   readonly issues: ModelIssue[];
-  readonly constants?: SimpleConstants;
+  readonly constants: SimpleConstants;
 }
 
 /**
@@ -511,17 +494,17 @@ const walkStatements = (
   for (const stmt of statements) {
     switch (stmt.kind) {
       case "elementMacro": {
-        const built = buildElement(stmt, acc.constants);
-        if (built) {
-          hasWorkloads ||= !built.kind.startsWith("Component");
+        const element = buildElement(stmt, acc.constants);
+        if (element) {
+          hasWorkloads ||= !element.kind.startsWith("Component");
           // Collision detection happens in buildModel: keep the first
           // declaration here and pass re-declarations through so the
           // build layer reports duplicate-element-name.
-          if (acc.elements.has(built.element.name)) {
-            acc.duplicateElements.push(built.element);
+          if (acc.elements.has(element.name)) {
+            acc.duplicateElements.push(element);
           } else {
-            acc.elements.set(built.element.name, built.element);
-            elementNames.push(built.element.name);
+            acc.elements.set(element.name, element);
+            elementNames.push(element.name);
           }
         }
         break;
@@ -531,18 +514,18 @@ const walkStatements = (
         // with their names.
         const childResult = walkStatements(stmt.children, acc, stmt);
         hasWorkloads ||= childResult.hasWorkloads;
-        const built = buildBoundary(
+        const boundary = buildBoundary(
           stmt,
           childResult.elementNames,
           childResult.boundaryNames,
           childResult.hasWorkloads,
           acc.constants,
         );
-        if (built) {
-          acc.boundaries.push(built.boundary);
-          boundaryNames.push(built.boundary.name);
+        if (boundary) {
+          acc.boundaries.push(boundary);
+          boundaryNames.push(boundary.name);
           if (!parentBoundary) {
-            acc.rootBoundaryNames.push(built.boundary.name);
+            acc.rootBoundaryNames.push(boundary.name);
           }
         }
         break;
@@ -551,11 +534,7 @@ const walkStatements = (
         acc.pendingRelations.push(...buildRelations(stmt, acc.constants));
         break;
       }
-      case "layoutMacro":
-      case "opaqueMacroCall":
-      case "infoIssueMacroCall":
-      case "include":
-      case "preprocessorTokenIgnore": {
+      case "layoutMacro": {
         // No Model effect.
         break;
       }
@@ -566,12 +545,6 @@ const walkStatements = (
 };
 
 // ── Public entry ────────────────────────────────────────────────────
-
-export interface PumlToModelResult extends LoadResult {
-  /** Workspace metadata is always undefined for PUML — the format
-   *  has no workspace concept; included for API symmetry. */
-  readonly workspaceLocation?: SourceLocation;
-}
 
 export interface PumlToModelOptions {
   /** Properties extracted from `SetPropertyHeader` / `AddProperty`
@@ -654,7 +627,7 @@ const attachPropertiesToModel = (
 export const toModel = (
   file: FileNode,
   options: PumlToModelOptions = {},
-): PumlToModelResult => {
+): LoadResult => {
   const acc: WalkAcc = {
     elements: new Map(),
     duplicateElements: [],
@@ -662,7 +635,7 @@ export const toModel = (
     rootBoundaryNames: [],
     pendingRelations: [],
     issues: [],
-    constants: options.simpleConstants,
+    constants: options.simpleConstants ?? new Map(),
   };
   const diagram = file.diagrams[0];
   if (diagram) {

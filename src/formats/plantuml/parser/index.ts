@@ -19,10 +19,9 @@
  *     PlantUML native syntax, and deployment blocks BEFORE lex — that
  *     way the chevrotain lexer never sees `!include https://...` or
  *     `LAYOUT_WITH_LEGEND()` and doesn't need a token for them.
- *   - preParse emits `PreParseIssue`s with `info` severity for
- *     deployment-block strip and multi-diagram trim; they surface
- *     here as `ChevrotainParseError`s with `severity: "info"`-style
- *     framing so the CLI can show "N deployment blocks ignored".
+ *   - preParse emits `PreParseIssue`s for what it skipped (deployment
+ *     blocks, further diagrams); they are returned as
+ *     `preParseIssues`, apart from `parseErrors`.
  */
 
 import { buildModel } from "../../../model";

@@ -15,18 +15,17 @@ import {
 } from "../_shared/includeMap";
 import { SourceParseError } from "../_shared/sourceParseError";
 import type { LoadResult } from "../types";
-import type { PreParseIssue } from "./parser";
-import type { ChevrotainParseError } from "./parser";
+import type { ChevrotainParseError, PreParseIssue } from "./parser";
 import { parseSource } from "./parser";
 import { stripBlockComments } from "./parser/preParse";
 import type { PreprocessResult } from "./preprocess";
 import { preprocess } from "./preprocess";
 
-const preParseIssueToModelIssue = (issue: PreParseIssue): ModelIssue => ({
+const loaderWarning = (message: string, code: string): ModelIssue => ({
   kind: "loader-warning",
   source: "plantuml",
-  code: "preparse-info",
-  message: issue.message,
+  code,
+  message,
 });
 
 const HTTP_URL_RE = /^https?:\/\//iu;
@@ -344,18 +343,11 @@ const cached = <T>(
 const realpathOf = (ctx: ExpandContext, p: string): Promise<string> =>
   cached(ctx, `realpath:${p}`, () => fs.realpath(p));
 
-const includeWarning = (message: string, code: string): ModelIssue => ({
-  kind: "loader-warning",
-  source: "plantuml",
-  code,
-  message,
-});
-
 const remoteIncludeIssues = (url: string, at: string): readonly ModelIssue[] =>
   REMOTE_LIBRARY_RE.test(url)
     ? []
     : [
-        includeWarning(
+        loaderWarning(
           `!include "${url}" at ${at} was not loaded: aact does not fetch URLs. Elements declared there are missing from the model.`,
           "include-not-expanded",
         ),
@@ -366,6 +358,12 @@ const lineEnding = (line: string): string => {
   if (line.endsWith("\n")) return "\n";
   return "";
 };
+
+/** The piece with its text blanked, line break kept. */
+const blankPiece = (piece: IncludePiece): IncludePiece => ({
+  ...piece,
+  text: piece.text.replaceAll(/[^\r\n]/gu, " "),
+});
 
 /**
  * What to report instead of failing when an include inside an `!if` could
@@ -384,7 +382,7 @@ const skippedInclude = (
     return undefined;
   }
   return [
-    includeWarning(
+    loaderWarning(
       `Included file not found: ${site.missingPath} (referenced as "${site.target}" inside an !if block at ${site.includedFrom}:${site.line}); it was skipped.`,
       "include-not-found",
     ),
@@ -422,15 +420,14 @@ const expandPlantumlIncludes = async (
     // Directives are read from a copy with block comments blanked —
     // same length, same line breaks — so a commented-out `!include`
     // is never resolved.
-    const masked = stripBlockComments(raw).split(/(?<=\n)/u);
-    const plan = selectLines(
-      masked.map((l) => l.slice(0, l.length - lineEnding(l).length)),
-      include,
-    );
+    const masked = stripBlockComments(raw)
+      .split(/(?<=\n)/u)
+      .map((l) => l.slice(0, l.length - lineEnding(l).length));
+    const plan = selectLines(masked, include);
     if (plan === undefined) {
       const what = include?.kind === "includesub" ? "!startsub" : "diagram";
       ctx.issues.push(
-        includeWarning(
+        loaderWarning(
           `!${include?.kind} "${include?.target}!${include?.selector}" names no ${what} in ${absPath}; nothing was included.`,
           "include-not-expanded",
         ),
@@ -451,18 +448,15 @@ const expandPlantumlIncludes = async (
       const action = plan[index];
       if (action === "skip") continue;
       if (action === "blank") {
-        out.push({ ...piece, text: line.replaceAll(/[^\r\n]/gu, " ") });
+        out.push(blankPiece(piece));
         continue;
       }
       const newline = lineEnding(line);
-      const content = masked[index].slice(
-        0,
-        masked[index].length - newline.length,
-      );
+      const content = masked[index];
 
       conditionals = conditionalDepth(conditionals, content);
       const skipLine = (issues: readonly ModelIssue[]): void => {
-        const blanked = { ...piece, text: line.replaceAll(/[^\r\n]/gu, " ") };
+        const blanked = blankPiece(piece);
         out.push(blanked);
         if (conditionals > 0) ctx.pending.set(blanked, issues);
         else ctx.issues.push(...issues);
@@ -480,11 +474,11 @@ const expandPlantumlIncludes = async (
       }
 
       if (computed !== undefined) {
-        const blanked = { ...piece, text: line.replaceAll(/[^\r\n]/gu, " ") };
+        const blanked = blankPiece(piece);
         out.push(blanked);
         if (!REMOTE_LIBRARY_RE.test(computed)) {
           ctx.pending.set(blanked, [
-            includeWarning(
+            loaderWarning(
               `!include ${computed} at ${absPath}:${index + 1} was not loaded: aact does not compute include paths. Write the path out; elements declared there are missing from the model.`,
               "include-not-expanded",
             ),
@@ -581,19 +575,19 @@ const foldIncludedPreprocessorIssues = (
         ? remapIncludedLocations(issue.range, expanded)?.file
         : undefined;
     if (file === undefined || file === entry) {
-      out.push(preParseIssueToModelIssue(issue));
+      out.push(loaderWarning(issue.message, "preparse-info"));
       continue;
     }
     if (C4_STDLIB_FILE_RE.test(path.basename(file))) continue;
     perFile.set(file, (perFile.get(file) ?? 0) + 1);
   }
   for (const [file, count] of perFile) {
-    out.push({
-      kind: "loader-warning",
-      source: "plantuml",
-      code: "preparse-info",
-      message: `${count} preprocessor block(s) in included ${file} (\`!procedure\` bodies, \`!if\` branches, loops, macro calls) were not expanded.`,
-    });
+    out.push(
+      loaderWarning(
+        `${count} preprocessor block(s) in included ${file} (\`!procedure\` bodies, \`!if\` branches, loops, macro calls) were not expanded.`,
+        "preparse-info",
+      ),
+    );
   }
   return out;
 };

@@ -282,8 +282,6 @@ Same approach as the Structurizr parser:
    boundaries.
 2. On parse error: record `ModelIssue` with full range, skip to the
    next sync token, continue.
-3. AST nodes whose body contained errors carry `recovered: true`;
-   `toModel` skips recovered nodes when building Model.
 
 ## 6. Multi-diagram files
 

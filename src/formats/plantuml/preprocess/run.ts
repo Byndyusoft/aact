@@ -67,9 +67,6 @@ interface Frame {
   result?: Value;
 }
 
-const reasonOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 const collector = (): { sink: Sink; text: () => string } => {
   const parts: string[] = [];
   const push = (text: string): void => {
@@ -279,7 +276,7 @@ export class Preprocessor implements ExpressionHost {
       } catch (error) {
         if (!(error instanceof NotComputable)) throw error;
         this.options.note(
-          `The condition \`${condition}\` was not evaluated (${reasonOf(error)}) — its branch is linted, the other \`!else\` / \`!elseif\` branches were ignored.`,
+          `The condition \`${condition}\` was not evaluated (${error.message}) — its branch is linted, the other \`!else\` / \`!elseif\` branches were ignored.`,
           node.statement,
         );
         return body;

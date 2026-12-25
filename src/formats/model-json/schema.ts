@@ -124,7 +124,7 @@ const describe = (value: unknown): string => {
   return typeof value === "object" ? "an object" : typeof value;
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** `a.b` for identifier-like keys, `a["x y"]` otherwise. */

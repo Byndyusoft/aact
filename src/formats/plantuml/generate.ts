@@ -5,25 +5,12 @@ import { boundaryRoleByName } from "../_shared/kindHeuristics";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { IDENTIFIER_PART_CHARS, IDENTIFIER_START_CHARS } from "./parser/tokens";
 import { quotePlantumlArg, quotePlantumlText } from "./strings";
+import { isContextKind } from "./syntax";
 
 export interface PlantumlGenerateOptions {
   /** Если задано — все root boundaries оборачиваются в outer Boundary с этим label. */
   readonly boundaryLabel?: string;
 }
-
-/**
- * C4-PlantUML stdlib container/component signature:
- *   Container(alias, label, ?techn, ?descr, ?sprite, ?tags, ?link)
- *
- * Context (Person/System) variants:
- *   System(alias, label, ?descr, ?sprite, ?tags, ?link)   // no techn slot
- *
- * Generator выдает positional args для core (alias/label/techn/descr) и
- * named args ($tags=, $sprite=, $link=) для optional metadata — meta
- * сохраняется через loader без потерь.
- */
-const isContextKind = (kind: Element["kind"]): boolean =>
-  kind === "Person" || kind === "System";
 
 const IDENTIFIER_RE = new RegExp(
   `^[${IDENTIFIER_START_CHARS}][${IDENTIFIER_PART_CHARS}]*$`,
@@ -138,6 +125,17 @@ const macroFor = (element: Element): string => {
   return c4MacroName(element.kind, element.external);
 };
 
+/**
+ * C4-PlantUML stdlib container/component signature:
+ *   Container(alias, label, ?techn, ?descr, ?sprite, ?tags, ?link)
+ *
+ * Context (Person/System) variants:
+ *   System(alias, label, ?descr, ?sprite, ?tags, ?link)   // no techn slot
+ *
+ * Generator выдает positional args для core (alias/label/techn/descr) и
+ * named args ($tags=, $sprite=, $link=) для optional metadata — meta
+ * сохраняется через loader без потерь.
+ */
 const renderElement = (element: Element, aliasOf: AliasOf): string => {
   const macro = macroFor(element);
   const parts: string[] = [

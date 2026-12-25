@@ -42,7 +42,7 @@ const PAIRS: Readonly<Partial<Record<string, string>>> = {
 
 /**
  * Index of the bracket closing the one at `open`, strings skipped, or
- * `-1`. `openers` lists the bracket kinds that nest.
+ * `-1`. Only brackets of that same kind nest.
  */
 export const closingIndex = (text: string, open: number): number => {
   const close = PAIRS[text[open]];

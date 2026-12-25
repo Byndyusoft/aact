@@ -145,12 +145,6 @@ const unwrapStringLiteral = (image: string): string => {
         case "r": {
           return "\r";
         }
-        case '"': {
-          return '"';
-        }
-        case "\\": {
-          return "\\";
-        }
         default: {
           return char;
         }
@@ -259,442 +253,54 @@ const BOUNDARY_TOKEN_TO_MACRO_NAME: ReadonlyMap<string, BoundaryMacroName> =
     ["Boundary", "Boundary"],
   ]);
 
-/**
- * Decode a relation keyword token name into the AST flags it
- * represents: macroName, bidirectional, back, neighbor, direction.
- * The macroName is the stdlib spelling (so toModel can recognise
- * `RelIndex_Back_Neighbor` etc. without re-decoding the token).
- */
-interface RelationFlags {
-  readonly macroName: string;
-  readonly bidirectional: boolean;
-  readonly back: boolean;
-  readonly neighbor: boolean;
-  readonly direction?: "D" | "U" | "L" | "R";
-  /** True if this is a `RelIndex*` variant (mandatory `$e_index`). */
-  readonly indexed: boolean;
-}
-
-const RELATION_FLAGS: ReadonlyMap<string, RelationFlags> = new Map([
-  [
-    "RelGeneric",
-    {
-      macroName: "Rel_",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      indexed: false,
-    },
-  ],
-  [
-    "Rel",
-    {
-      macroName: "Rel",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      indexed: false,
-    },
-  ],
-  [
-    "RelDown",
-    {
-      macroName: "Rel_D",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: false,
-    },
-  ],
-  [
-    "RelUp",
-    {
-      macroName: "Rel_U",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: false,
-    },
-  ],
-  [
-    "RelLeft",
-    {
-      macroName: "Rel_L",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: false,
-    },
-  ],
-  [
-    "RelRight",
-    {
-      macroName: "Rel_R",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: false,
-    },
-  ],
-  [
-    "RelDownLong",
-    {
-      macroName: "Rel_Down",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: false,
-    },
-  ],
-  [
-    "RelUpLong",
-    {
-      macroName: "Rel_Up",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: false,
-    },
-  ],
-  [
-    "RelLeftLong",
-    {
-      macroName: "Rel_Left",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: false,
-    },
-  ],
-  [
-    "RelRightLong",
-    {
-      macroName: "Rel_Right",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: false,
-    },
-  ],
-  [
-    "RelBack",
-    {
-      macroName: "Rel_Back",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      indexed: false,
-    },
-  ],
-  [
-    "RelBackDown",
-    {
-      macroName: "Rel_Back_D",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      direction: "D",
-      indexed: false,
-    },
-  ],
-  [
-    "RelBackUp",
-    {
-      macroName: "Rel_Back_U",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      direction: "U",
-      indexed: false,
-    },
-  ],
-  [
-    "RelBackLeft",
-    {
-      macroName: "Rel_Back_L",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      direction: "L",
-      indexed: false,
-    },
-  ],
-  [
-    "RelBackRight",
-    {
-      macroName: "Rel_Back_R",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      direction: "R",
-      indexed: false,
-    },
-  ],
-  [
-    "RelNeighbor",
-    {
-      macroName: "Rel_Neighbor",
-      bidirectional: false,
-      back: false,
-      neighbor: true,
-      indexed: false,
-    },
-  ],
-  [
-    "RelBackNeighbor",
-    {
-      macroName: "Rel_Back_Neighbor",
-      bidirectional: false,
-      back: true,
-      neighbor: true,
-      indexed: false,
-    },
-  ],
-  [
-    "BiRel",
-    {
-      macroName: "BiRel",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelDown",
-    {
-      macroName: "BiRel_D",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelUp",
-    {
-      macroName: "BiRel_U",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelLeft",
-    {
-      macroName: "BiRel_L",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelRight",
-    {
-      macroName: "BiRel_R",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelDownLong",
-    {
-      macroName: "BiRel_Down",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelUpLong",
-    {
-      macroName: "BiRel_Up",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelLeftLong",
-    {
-      macroName: "BiRel_Left",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelRightLong",
-    {
-      macroName: "BiRel_Right",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelNeighbor",
-    {
-      macroName: "BiRel_Neighbor",
-      bidirectional: true,
-      back: false,
-      neighbor: true,
-      indexed: false,
-    },
-  ],
-  [
-    "RelIndex",
-    {
-      macroName: "RelIndex",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexBack",
-    {
-      macroName: "RelIndex_Back",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexNeighbor",
-    {
-      macroName: "RelIndex_Neighbor",
-      bidirectional: false,
-      back: false,
-      neighbor: true,
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexBackNeighbor",
-    {
-      macroName: "RelIndex_Back_Neighbor",
-      bidirectional: false,
-      back: true,
-      neighbor: true,
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexDown",
-    {
-      macroName: "RelIndex_D",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexUp",
-    {
-      macroName: "RelIndex_U",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexLeft",
-    {
-      macroName: "RelIndex_L",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexRight",
-    {
-      macroName: "RelIndex_R",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexDownLong",
-    {
-      macroName: "RelIndex_Down",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexUpLong",
-    {
-      macroName: "RelIndex_Up",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexLeftLong",
-    {
-      macroName: "RelIndex_Left",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexRightLong",
-    {
-      macroName: "RelIndex_Right",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: true,
-    },
-  ],
+const RELATION_TOKEN_TO_MACRO_NAME: ReadonlyMap<string, string> = new Map([
+  ["RelGeneric", "Rel_"],
+  ["Rel", "Rel"],
+  ["RelDown", "Rel_D"],
+  ["RelUp", "Rel_U"],
+  ["RelLeft", "Rel_L"],
+  ["RelRight", "Rel_R"],
+  ["RelDownLong", "Rel_Down"],
+  ["RelUpLong", "Rel_Up"],
+  ["RelLeftLong", "Rel_Left"],
+  ["RelRightLong", "Rel_Right"],
+  ["RelBack", "Rel_Back"],
+  ["RelBackDown", "Rel_Back_D"],
+  ["RelBackUp", "Rel_Back_U"],
+  ["RelBackLeft", "Rel_Back_L"],
+  ["RelBackRight", "Rel_Back_R"],
+  ["RelNeighbor", "Rel_Neighbor"],
+  ["RelBackNeighbor", "Rel_Back_Neighbor"],
+  ["BiRel", "BiRel"],
+  ["BiRelDown", "BiRel_D"],
+  ["BiRelUp", "BiRel_U"],
+  ["BiRelLeft", "BiRel_L"],
+  ["BiRelRight", "BiRel_R"],
+  ["BiRelDownLong", "BiRel_Down"],
+  ["BiRelUpLong", "BiRel_Up"],
+  ["BiRelLeftLong", "BiRel_Left"],
+  ["BiRelRightLong", "BiRel_Right"],
+  ["BiRelNeighbor", "BiRel_Neighbor"],
+  ["RelIndex", "RelIndex"],
+  ["RelIndexBack", "RelIndex_Back"],
+  ["RelIndexNeighbor", "RelIndex_Neighbor"],
+  ["RelIndexBackNeighbor", "RelIndex_Back_Neighbor"],
+  ["RelIndexDown", "RelIndex_D"],
+  ["RelIndexUp", "RelIndex_U"],
+  ["RelIndexLeft", "RelIndex_L"],
+  ["RelIndexRight", "RelIndex_R"],
+  ["RelIndexDownLong", "RelIndex_Down"],
+  ["RelIndexUpLong", "RelIndex_Up"],
+  ["RelIndexLeftLong", "RelIndex_Left"],
+  ["RelIndexRightLong", "RelIndex_Right"],
 ]);
+
+type Direction = "D" | "U" | "L" | "R";
+
+/** `Rel_Back_L` / `BiRel_Left` → `L`. */
+const directionOf = (macroName: string): Direction | undefined =>
+  /_([DULR])(?:own|p|eft|ight)?$/u.exec(macroName)?.[1] as
+    Direction | undefined;
 
 /** The single token an `argAtom` CST node holds. */
 const atomToken = (cst: CstNode): IToken => {
@@ -724,8 +330,6 @@ const isIndexArgument = (value: ArgumentValue): boolean =>
   value.kind !== "bareToken" ||
   /^-?\d+$/u.test(value.value) ||
   value.value.startsWith("$");
-
-type Direction = "D" | "U" | "L" | "R";
 
 const ARROW_DIRECTIONS: Readonly<Record<string, Direction>> = {
   d: "D",
@@ -953,8 +557,10 @@ class C4PumlAstBuilder extends BaseVisitor {
       argList: CstNode[];
     };
     const keywordToken = firstChildToken(children.relationKeyword[0]);
-    const flags = RELATION_FLAGS.get(keywordToken.tokenType.name);
-    if (!flags) {
+    const macroName = RELATION_TOKEN_TO_MACRO_NAME.get(
+      keywordToken.tokenType.name,
+    );
+    if (!macroName) {
       throw new Error(
         `Unknown relation keyword token "${keywordToken.tokenType.name}"`,
       );
@@ -962,24 +568,23 @@ class C4PumlAstBuilder extends BaseVisitor {
     const args = this.argList(children.argList[0]);
     // `RelIndex*` first positional is `$e_index` — split it out so
     // toModel doesn't have to re-derive variant flavour.
+    const indexed = macroName.startsWith("RelIndex");
     const generic =
-      flags.macroName === "Rel_"
-        ? splitGenericRel(args.positionals)
-        : undefined;
+      macroName === "Rel_" ? splitGenericRel(args.positionals) : undefined;
     const indexPositional =
-      generic?.index ?? (flags.indexed ? args.positionals[0] : undefined);
+      generic?.index ?? (indexed ? args.positionals[0] : undefined);
     const restPositionals =
       generic?.positionals ??
-      (flags.indexed ? args.positionals.slice(1) : args.positionals);
+      (indexed ? args.positionals.slice(1) : args.positionals);
     const endToken = children.RParen?.[0] ?? lastTokenIn(cst, keywordToken);
     return {
       kind: "relationMacro",
       range: rangeOf(keywordToken, endToken, file),
-      macroName: flags.macroName,
-      bidirectional: flags.bidirectional,
-      back: flags.back,
-      neighbor: flags.neighbor,
-      direction: generic ? generic.direction : flags.direction,
+      macroName,
+      bidirectional: macroName.startsWith("BiRel"),
+      back: macroName.includes("_Back"),
+      neighbor: macroName.includes("_Neighbor"),
+      direction: generic ? generic.direction : directionOf(macroName),
       indexPositional,
       positionals: restPositionals,
       namedArgs: args.knownNamed,
