@@ -19,6 +19,7 @@ import type { PlannedRelations } from "./lib/boundaryUtils";
 import {
   buildElementContextMap,
   createPlannedRelations,
+  planRelation,
   resolveRedirectTarget,
 } from "./lib/boundaryUtils";
 import type { Caller } from "./lib/elementRoles";
@@ -458,6 +459,7 @@ const fixNonRepoAccessesDb = (
         }
         tagEdits = edits;
       }
+      planRelation(run.planned, accessor.name, redirectTarget.name);
       routes.push(`${db.name} via ${redirectTarget.name}`);
       return [...tagEdits, ...reroute(located, redirectTarget)];
     }
@@ -491,6 +493,7 @@ const fixNonRepoAccessesDb = (
         if (!redirectTarget) return [];
         if (!canRedirect("crud", located, accessor, redirectTarget, run.ctx))
           return [];
+        planRelation(run.planned, accessor.name, redirectTarget.name);
         routes.push(`${db.name} via ${redirectTarget.name}`);
         return reroute(located, redirectTarget);
       }

@@ -5,6 +5,7 @@ import { plantumlSyntax } from "../../src/formats/plantuml/syntax";
 import { structurizrDslSyntax } from "../../src/formats/structurizr/syntax";
 import { dbPerServiceRule } from "../../src/rules";
 import { applyEdits } from "../../src/rules/lib/applyEdits";
+import { loadDslString } from "../helpers/loadDslString";
 import { loadPumlString } from "../helpers/loadPumlString";
 import type { ElementSpec } from "../helpers/makeModel";
 import { makeModel } from "../helpers/makeModel";
@@ -765,5 +766,46 @@ describe("dbPerServiceRule — only our own software and databases", () => {
       "Redirect access to orders_db through main",
     );
     expect(content).toContain('Rel(billing, main, "")');
+  });
+});
+
+describe("dbPerServiceRule.fix — a redirect that is held back", () => {
+  it("does not count towards a cycle for the next one", async () => {
+    const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
+    // q can't leave d1: s2 around it has the relation too.
+    const model = await loadDslString(`workspace {
+  !identifiers hierarchical
+  model {
+    s1 = softwareSystem "S1" {
+      p = container "P"
+      d1 = container "D1" "" "PostgreSQL" "Database"
+    }
+    s2 = softwareSystem "S2" {
+      q = container "Q"
+      d2 = container "D2" "" "PostgreSQL" "Database"
+    }
+    s1.p -> s1.d1 "own"
+    s2.q -> s2.d2 "own"
+    s2.q -> s1.d1 "reads"
+    s2 -> s1.d1 "reads all"
+    s1.p -> s2.d2 "reads"
+  }
+}`);
+    const fixes = dbPerServiceRule.fix!({
+      model,
+      violations: ["s1.d1", "s2.d2"].map((target) => ({
+        target,
+        targetKind: "element" as const,
+        message: "",
+      })),
+      syntax: structurizrDslSyntax,
+      options: undefined,
+    });
+    const said = warn.mock.calls.map(([message]) => String(message));
+    warn.mockRestore();
+    expect(said).toEqual([expect.stringContaining('"s2", which contains')]);
+    expect(fixes.flatMap((f) => f.edits)).toEqual([
+      expect.objectContaining({ content: 's1.p -> s2.q "reads"' }),
+    ]);
   });
 });

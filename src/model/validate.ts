@@ -181,52 +181,37 @@ const reportNotDetailed = (model: Model, issues: ModelIssue[]): void => {
   }
 };
 
+/** One issue per cycle; a boundary that only contains one is not on it. */
 const detectBoundaryCycles = (model: Model, issues: ModelIssue[]): void => {
-  const WHITE = 0;
-  const GRAY = 1;
-  const BLACK = 2;
-  const color = new Map<string, number>();
-  const parent = new Map<string, string>();
+  const done = new Set<string>();
+  /** From the root of the walk down to the current boundary. */
+  const path: string[] = [];
+  const onPath = new Set<string>();
+  const seenCycles = new Set<string>();
 
-  const visit = (name: string): readonly string[] | undefined => {
-    color.set(name, GRAY);
-    const b = model.boundaries[name];
-    if (b) {
-      for (const child of b.boundaryNames) {
-        const c = color.get(child) ?? WHITE;
-        if (c === GRAY) {
-          // Found cycle — reconstruct path from `name` back to `child`
-          const path: string[] = [child];
-          let cursor: string | undefined = name;
-          while (cursor !== undefined && cursor !== child) {
-            path.unshift(cursor);
-            cursor = parent.get(cursor);
-          }
-          if (cursor === child) path.unshift(child);
-          return path;
-        }
-        if (c === WHITE) {
-          parent.set(child, name);
-          const cyclePath = visit(child);
-          if (cyclePath) return cyclePath;
-        }
+  const visit = (name: string): void => {
+    path.push(name);
+    onPath.add(name);
+    for (const child of model.boundaries[name]?.boundaryNames ?? []) {
+      if (onPath.has(child)) {
+        const cycle = path.slice(path.indexOf(child));
+        const signature = cycle
+          .toSorted((a, b) => a.localeCompare(b))
+          .join(",");
+        if (seenCycles.has(signature)) continue;
+        seenCycles.add(signature);
+        issues.push({ kind: "boundary-cycle", path: [...cycle, child] });
+      } else if (!done.has(child)) {
+        visit(child);
       }
     }
-    color.set(name, BLACK);
-    return undefined;
+    path.pop();
+    onPath.delete(name);
+    done.add(name);
   };
 
-  const seenCycles = new Set<string>();
   for (const root of Object.keys(model.boundaries)) {
-    if ((color.get(root) ?? WHITE) !== WHITE) continue;
-    const cyclePath = visit(root);
-    if (cyclePath) {
-      const sig = cyclePath.toSorted((a, b) => a.localeCompare(b)).join(",");
-      if (!seenCycles.has(sig)) {
-        seenCycles.add(sig);
-        issues.push({ kind: "boundary-cycle", path: cyclePath });
-      }
-    }
+    if (!done.has(root)) visit(root);
   }
 };
 

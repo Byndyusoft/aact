@@ -6,6 +6,7 @@ import {
   buildBoundaryChains,
   buildElementContextMap,
   createPlannedRelations,
+  planRelation,
   resolveRedirectTarget,
 } from "./lib/boundaryUtils";
 import {
@@ -373,8 +374,6 @@ Rel(orders_repo, orders_db, "SQL")`,
             (e) => isNameable(e, ctx),
           );
           if (!redirectTarget) return [];
-          targets.add(redirectTarget.name);
-
           // Every edge to the DB moves, not just the first — otherwise the
           // accessor still reaches the DB and the violation stays.
           const located = rels.map(({ rel, range }) => ({
@@ -385,6 +384,8 @@ Rel(orders_repo, orders_db, "SQL")`,
             canRedirect("dbPerService", rel, accessor, redirectTarget, ctx),
           );
           if (!isWritable) return [];
+          planRelation(planned, accessor.name, redirectTarget.name);
+          targets.add(redirectTarget.name);
           return located.flatMap((rel) =>
             redirectRelation(rel, accessor, redirectTarget, rewired, ctx),
           );

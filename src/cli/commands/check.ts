@@ -1537,6 +1537,13 @@ const githubLevel = (severity: CheckViolation["severity"]): string => {
   }
 };
 
+/** As `escapeData` / `escapeProperty` of `@actions/core` do it: a line
+ *  break would end the command, `,` and `:` a property. */
+const escapeAnnotation = (text: string): string =>
+  text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+const escapeAnnotationProperty = (text: string): string =>
+  escapeAnnotation(text).replaceAll(":", "%3A").replaceAll(",", "%2C");
+
 const renderGithubAnnotations = (
   data: CheckData,
   sink: NodeJS.WritableStream,
@@ -1549,10 +1556,11 @@ const renderGithubAnnotations = (
     // anchored to the offending position (`SourceLocation` from Model).
     const loc = v.sourceLocation;
     const locAttrs = loc
-      ? `file=${loc.file},line=${loc.start.line},col=${loc.start.col},`
+      ? `file=${escapeAnnotationProperty(loc.file)},line=${loc.start.line},col=${loc.start.col},`
       : "";
+    const message = escapeAnnotation(`${v.target}: ${v.message}`);
     sink.write(
-      `::${githubLevel(v.severity)} ${locAttrs}title=${v.ruleId}::${v.target}: ${v.message}\n`,
+      `::${githubLevel(v.severity)} ${locAttrs}title=${escapeAnnotationProperty(v.ruleId)}::${message}\n`,
     );
   }
 };

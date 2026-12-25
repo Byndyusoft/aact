@@ -161,10 +161,12 @@ type PackageManager = "pnpm" | "yarn" | "bun" | "npm";
  *  to. Lockfile-first so a repo that ships pnpm-lock.yaml doesn't
  *  accidentally splice an `npm install` against it. Falls back to
  *  npm — universally available. */
-const detectPackageManager = (cwd: string): PackageManager => {
+export const detectPackageManager = (cwd: string): PackageManager => {
   if (existsSync(path.join(cwd, "pnpm-lock.yaml"))) return "pnpm";
   if (existsSync(path.join(cwd, "yarn.lock"))) return "yarn";
-  if (existsSync(path.join(cwd, "bun.lockb"))) return "bun";
+  // `bun.lock` since Bun 1.2, the binary `bun.lockb` before.
+  if (["bun.lock", "bun.lockb"].some((f) => existsSync(path.join(cwd, f))))
+    return "bun";
   return "npm";
 };
 

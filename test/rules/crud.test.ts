@@ -1090,3 +1090,48 @@ describe("crudRule.fix — which existing repo", () => {
     expect(content).toContain('Container(a_store, "Store", $tags="repo")');
   });
 });
+
+describe("crudRule.fix — a redirect that is held back", () => {
+  it("does not count towards a cycle for the next one", async () => {
+    const warn = vi.spyOn(consola, "warn").mockImplementation(() => {});
+    // q can't leave d1: s2 around it has the relation too.
+    const model = await loadDslString(`workspace {
+  !identifiers hierarchical
+  model {
+    s1 = softwareSystem "S1" {
+      p = container "P"
+      r1 = container "R1" "" "" "repo"
+      d1 = container "D1" "" "PostgreSQL" "Database"
+    }
+    s2 = softwareSystem "S2" {
+      q = container "Q"
+      r2 = container "R2" "" "" "repo"
+      d2 = container "D2" "" "PostgreSQL" "Database"
+    }
+    s1.r1 -> s1.d1 "own"
+    s2.r2 -> s2.d2 "own"
+    s1.p -> s1.r1 "calls"
+    s2.q -> s2.r2 "calls"
+    s2.q -> s1.d1 "reads"
+    s2 -> s1.d1 "reads all"
+    s1.p -> s2.d2 "reads"
+  }
+}`);
+    const fixes = crudRule.fix!({
+      model,
+      violations: ["s2.q", "s1.p"].map((target) => ({
+        target,
+        targetKind: "element" as const,
+        message: "",
+      })),
+      syntax: structurizrDslSyntax,
+      options: undefined,
+    });
+    const said = warn.mock.calls.map(([message]) => String(message));
+    warn.mockRestore();
+    expect(said).toEqual([expect.stringContaining('"s2", which contains')]);
+    expect(fixes.flatMap((f) => f.edits)).toEqual([
+      expect.objectContaining({ content: 's1.p -> s2.q "reads"' }),
+    ]);
+  });
+});

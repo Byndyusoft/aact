@@ -910,6 +910,41 @@ describe("renderCheckText", () => {
     );
   });
 
+  it("escapes what would end an annotation or its properties", () => {
+    const { sink, output } = captureSink();
+    renderGha(
+      buildEnvelope({
+        command: "check",
+        exitCode: 1,
+        data: {
+          mode: "check",
+          violations: [
+            {
+              ruleId: "my:rule",
+              target: "svc",
+              targetKind: "element" as const,
+              message: "50% done\nsecond, line",
+              severity: "error",
+              sourceLocation: {
+                file: String.raw`C:\a,b.puml`,
+                start: { line: 1, col: 1, offset: 0 },
+                end: { line: 1, col: 2, offset: 1 },
+              },
+            },
+          ],
+          suggestedFixes: [],
+          summary: { failed: 1, passed: 0, violations: 1 },
+          rules: [],
+        },
+        meta: { durationMs: 1, configPath: null, source: null },
+      }),
+      sink,
+    );
+    expect(output()).toContain(
+      "::error file=C%3A\\a%2Cb.puml,line=1,col=1,title=my%3Arule::svc: 50%25 done%0Asecond, line\n",
+    );
+  });
+
   // severity is reserved as "error" | "warning" | "info" — every rule emits
   // "error" today, but the renderers must already map all three levels.
   it("maps severity to github annotation level (warning → ::warning, info → ::notice)", () => {

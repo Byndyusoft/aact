@@ -259,9 +259,10 @@ export const parentReaching = (
  * Picks where to send `accessor` instead of `db`, or `undefined` when no
  * safe target exists (the caller then leaves the violation for a human).
  * Same boundary → the owner (repo); cross-boundary → the public API of the
- * DB's boundary. A returned target is recorded in `planned`, so later
- * redirects in the same run see the new edge; edges in `removed` (other
- * fixes of this run delete them) don't count towards a cycle.
+ * DB's boundary. The caller records the target with `planRelation` once it
+ * writes the redirect, so later ones in the same run see the new edge;
+ * edges in `removed` (other fixes of this run delete them) don't count
+ * towards a cycle.
  *
  * `owner` may be `undefined` when the DB's owner doesn't exist in the
  * model yet (a repo this run creates): only a cross-boundary redirect is
@@ -292,10 +293,8 @@ export const resolveRedirectTarget = (
       consola.warn(`fix ${ruleName}: ${namelessWarning(target.label)}`);
       return undefined;
     }
-    if (!reaches(model, target.name, accessor.name, planned, removed)) {
-      planRelation(planned, accessor.name, target.name);
+    if (!reaches(model, target.name, accessor.name, planned, removed))
       return target;
-    }
     const why = reaches(model, target.name, accessor.name, new Map(), removed)
       ? `"${target.name}" already reaches "${accessor.name}") — fix manually`
       : `another fix in this run already routes "${target.name}" towards "${accessor.name}") — re-run, or fix manually if it stays`;
