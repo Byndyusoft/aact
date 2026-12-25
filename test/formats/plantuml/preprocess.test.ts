@@ -257,6 +257,64 @@ describe("PlantUML preprocessor — JSON", () => {
     expect(expand('!$o = {"l": [1]}', "!$v = $o.l[4]", "$v")).toEqual(["$v"]);
   });
 
+  // What plantuml 1.2026.6 prints.
+  it.each([
+    ["$o.i + 1", "71"],
+    ["1 + $o.i", "17"],
+    ["$o.i - 1", "71"],
+    ["$o.i * 2", "7*2"],
+    ["$o.i / 2", "7/2"],
+    ["$o.i + $o.i", "77"],
+    ["$o.a[2] + 1", "101"],
+    ["$o.b + 1", "true1"],
+    ["%intval($o.i) + 1", "8"],
+    ["$o.i == 7", "1"],
+    ["$o.i > 10", "1"],
+    ["$o.a[2] > 9", "0"],
+    ["$o.z && 1", "1"],
+    ["%mod($o.i, 4)", "0"],
+    ['%substr("abc", $o.i)', "abc"],
+    ["$o", '{"i":7,"z":0,"b":true,"a":[1,2,10]}'],
+    ["$l + 1", "6"],
+    ["$l - 1", "4"],
+    ["$l < 10", "1"],
+    ['$l - "1"', "51"],
+    ['"7" * 2', "7*2"],
+    ['%size("abc")', "3"],
+    ["%size($l)", "0"],
+  ])("numbers out of JSON are text: %s → %s", (expression, printed) => {
+    const setup = [
+      '!$o = {"i": 7, "z": 0, "b": true, "a": [1, 2, 10]}',
+      "!$l = 5",
+    ];
+    expect(expand(...setup, `!$v = ${expression}`, "$v")).toEqual([printed]);
+    expect(expand(...setup, `!$n = ${expression}`, "!$v = $n", "$v")).toEqual([
+      printed,
+    ]);
+  });
+
+  it("keeps them text in variables, loops and conditions", () => {
+    expect(
+      expand(
+        '!$o = {"i": 7, "z": 0}',
+        "!$n = $o.i",
+        "!$n = $n - 1",
+        "!$n = $n + 1",
+        "$n",
+        "!foreach $x in [1, 2]",
+        "!$y = $x + 1",
+        "$y",
+        "!endfor",
+        "!if ($o.z)",
+        "zero is true",
+        "!endif",
+        "!if (!$o.i)",
+        "so is not",
+        "!endif",
+      ),
+    ).toEqual(["711", "11", "21", "zero is true", "so is not"]);
+  });
+
   it("says why a variable has no value", () => {
     const { issues } = preprocess(
       sourceOf("!$l = %get_all_theme()\n!foreach $i in $l\nx\n!endfor\n"),

@@ -43,5 +43,10 @@ export const member = (value: Value, key: Value): Value => {
     if (!Array.isArray(value)) return "";
     throw new NotComputable(`no "${stringify(key)}" in the JSON value`);
   }
-  return found;
+  return item(found);
 };
+
+/** A value taken out of JSON: PlantUML does not calculate with its numbers,
+ *  they are text from there on, and so are `true`, `false` and `null`. */
+export const item = (value: Value): Value =>
+  isJson(value) ? value : String(value);

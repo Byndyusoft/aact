@@ -18,6 +18,7 @@ import {
   ExpressionSyntaxError,
   isJson,
   isTrue,
+  item,
   member,
   NotComputable,
   stringify,
@@ -337,8 +338,8 @@ export class Preprocessor implements ExpressionHost {
       this.skipLoop(node, "foreach", error);
       return "next";
     }
-    for (const item of items) {
-      this.assign(node.name, item);
+    for (const entry of items) {
+      this.assign(node.name, item(entry));
       const flow = this.execute(node.body, sink, true);
       if (flow !== "next") return flow;
     }

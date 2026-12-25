@@ -1,22 +1,29 @@
 import type { Value } from "./values";
 import { isJson, isTrue, NotComputable, stringify } from "./values";
 
-const int = (value: Value): number => {
-  const n =
-    typeof value === "number" ? value : Number.parseInt(stringify(value), 10);
-  if (!Number.isFinite(n)) throw new NotComputable("not an integer");
-  return n;
+/** Where an integer is expected, a text counts as 0; see `%intval`. */
+const int = (value: Value): number => (typeof value === "number" ? value : 0);
+
+const parseInteger = (text: string): number => {
+  if (!/^[+-]?\d+$/u.test(text)) throw new NotComputable("not an integer");
+  return Number(text);
+};
+
+const mod = (a: number, b: number): number => {
+  if (b === 0) throw new NotComputable("division by zero");
+  return a % b;
 };
 
 const toBoolean = (value: Value): number => {
   const text = stringify(value).toLowerCase();
   if (text === "true") return 1;
-  return text === "false" ? 0 : Number(isTrue(value));
+  return text === "false" || text === "0" ? 0 : Number(isTrue(value));
 };
 
 const size = (value: Value): number => {
   if (Array.isArray(value)) return value.length;
-  return isJson(value) ? Object.keys(value).length : stringify(value).length;
+  if (isJson(value)) return Object.keys(value).length;
+  return typeof value === "string" ? value.length : 0;
 };
 
 const parseJson = (text: string): Value => {
@@ -62,9 +69,9 @@ export const PURE_BUILTINS: Readonly<
   "%dollar": () => "$",
   "%false": () => 0,
   "%hex2dec": (s) => Number.parseInt(stringify(s), 16) || 0,
-  "%intval": (s) => int(s),
+  "%intval": (s) => parseInteger(stringify(s)),
   "%lower": (s) => stringify(s).toLowerCase(),
-  "%mod": (a, b) => int(a) % int(b),
+  "%mod": (a, b) => mod(int(a), int(b)),
   "%n": () => NEWLINE,
   "%newline": () => NEWLINE,
   "%not": (v) => (isTrue(v) ? 0 : 1),

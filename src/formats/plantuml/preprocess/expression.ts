@@ -29,23 +29,33 @@ const compare = (a: Value, b: Value): number => {
   return left < right ? -1 : 1;
 };
 
-const arithmetic = (
-  a: Value,
-  b: Value,
-  apply: (x: number, y: number) => number,
-): number => {
-  if (typeof a !== "number" || typeof b !== "number") {
-    throw new NotComputable("arithmetic on a non-number");
-  }
-  const result = Math.trunc(apply(a, b));
-  if (!Number.isFinite(result)) throw new NotComputable("division by zero");
-  return result;
+/** Integers are calculated with; anything else, a number out of JSON
+ *  included, is put together as text: `"7" - 1` is `71`, `"7" * 2` is
+ *  `7*2`. */
+const arithmetic =
+  (sign: string, apply: (x: number, y: number) => number) =>
+  (a: Value, b: Value): Value => {
+    if (typeof a !== "number" || typeof b !== "number") {
+      return stringify(a) + sign + stringify(b);
+    }
+    const result = Math.trunc(apply(a, b));
+    if (!Number.isFinite(result)) throw new NotComputable("division by zero");
+    return result;
+  };
+
+/** PlantUML has no such operator: `!$o.i` is the text `!7`, always true.
+ *  aact reads it for what is computed. */
+const not = (value: Value): Value => {
+  if (typeof value === "string") return `!${value}`;
+  return isTrue(value) ? 0 : 1;
 };
 
-const add = (a: Value, b: Value): Value =>
-  typeof a === "number" && typeof b === "number"
-    ? a + b
-    : stringify(a) + stringify(b);
+const negate = (value: Value): number => {
+  if (typeof value !== "number") {
+    throw new NotComputable("arithmetic on a non-number");
+  }
+  return -value;
+};
 
 type Operator = (a: Thunk, b: Thunk) => Thunk;
 const strict =
@@ -71,18 +81,19 @@ const LEVELS: readonly (readonly (readonly [string, Operator])[])[] = [
     [">", test((o) => o > 0)],
   ],
   [
-    ["+", strict(add)],
-    ["-", strict((a, b) => arithmetic(a, b, (x, y) => x - y))],
+    ["+", strict(arithmetic("", (x, y) => x + y))],
+    ["-", strict(arithmetic("", (x, y) => x - y))],
   ],
   [
-    ["*", strict((a, b) => arithmetic(a, b, (x, y) => x * y))],
-    ["/", strict((a, b) => arithmetic(a, b, (x, y) => x / y))],
+    ["*", strict(arithmetic("*", (x, y) => x * y))],
+    ["/", strict(arithmetic("/", (x, y) => x / y))],
   ],
 ];
 
 const INTEGER_RE = /\d+(?![\w.])/uy;
 /** PlantUML knows fractions and exponents in JSON only. */
 const JSON_NUMBER_RE = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])/uy;
+const JSON_WORDS: ReadonlySet<string> = new Set(["true", "false", "null"]);
 
 class Parser {
   private at = 0;
@@ -123,11 +134,11 @@ class Parser {
     if (number) return number;
     if (this.take("!")) {
       const operand = this.unary();
-      return (h) => (isTrue(operand(h)) ? 0 : 1);
+      return (h) => not(operand(h));
     }
     if (this.take("-")) {
       const operand = this.unary();
-      return (h) => arithmetic(0, operand(h), (x, y) => x - y);
+      return (h) => negate(operand(h));
     }
     return this.access(this.primary());
   }
@@ -187,6 +198,11 @@ class Parser {
   private reference(start: number): Thunk {
     const name = nameAt(this.text, start);
     if (name === undefined) return this.fail();
+    if (this.jsonDepth > 0 && JSON_WORDS.has(name)) {
+      const word = JSON.parse(name) as Value;
+      this.at = start + name.length;
+      return () => word;
+    }
     this.at = start + name.length;
     if (this.text[this.at] === "(") {
       const close = closingIndex(this.text, this.at);
