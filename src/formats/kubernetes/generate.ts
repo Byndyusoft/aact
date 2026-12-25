@@ -1,11 +1,10 @@
-import YAML from "yaml";
-
 import type { Element, Model, Relation } from "../../model";
 import { allRelations, getBoundary, isDatabaseKind } from "../../model";
 import { foldContainers, isDeployable } from "../_shared/foldContainers";
 import { humanizeName } from "../_shared/humanize";
 import { looksLikeImage } from "../_shared/imageHeuristic";
 import { joinCsvTags, renamedTagsIssues } from "../_shared/tags";
+import { stringifyYaml } from "../_shared/yamlText";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { FormatGenerationError } from "../types";
 
@@ -425,7 +424,7 @@ const buildService = (
 };
 
 const stringifyDocs = (docs: readonly unknown[]): string =>
-  docs.map((d) => YAML.stringify(d)).join("---\n");
+  docs.map((d) => stringifyYaml(d)).join("---\n");
 
 /* ------------------------------------------------------------------ */
 /*  Issues — what the manifests do not represent                      */

@@ -443,6 +443,23 @@ describe("kubernetes generate — fidelity and issues", () => {
     expect(codes(out)).toEqual({ "elements-dropped": ["c"] });
   });
 
+  it("quotes what YAML 1.1 does not read as text", () => {
+    const out = generate(
+      makeModel({
+        elements: [
+          { name: "true", kind: "Container", description: "2024-01-01" },
+          { name: "0b11", kind: "Container", description: "yes" },
+        ],
+      }),
+    );
+    expect(fileFor(out, "true").content).toContain(
+      'aact.description: "2024-01-01"',
+    );
+    const { content } = fileFor(out, "0b11");
+    expect(content).toContain('aact.description: "yes"');
+    expect(content).toContain('app: "0b11"');
+  });
+
   it("reports everything it leaves out", () => {
     const out = generate(
       makeModel({

@@ -186,6 +186,50 @@ describe("compose generate — project name", () => {
   });
 });
 
+describe("compose generate — text for a YAML 1.1 reader", () => {
+  // Each one is a number, a boolean, null or a date for Docker.
+  const TEXTS =
+    "1_000 2024_01 0b11 -0B11 0X1F 0o17 0777 1_0.5 .5_0 1e_3 1. 2024-01-01 2024-1-2 true TRUE null .inf yes Off n";
+
+  it.each(TEXTS.split(" "))("quotes %s", (text) => {
+    const { raw, parsed } = buildOutput([
+      {
+        name: text,
+        label: "A",
+        description: text,
+        relations: [{ to: "b" }],
+      },
+      { name: "b", relations: [{ to: text }] },
+    ]);
+    expect(raw).toContain(`\n  "${text}":\n`);
+    expect(raw).toContain(`- "${text}"\n`);
+    expect(raw).toContain(`aact.description: "${text}"\n`);
+    expect(Object.keys(parsed.services as object).toSorted()).toEqual(
+      [text, "b"].toSorted(),
+    );
+  });
+
+  it.each([
+    "2024-01-01T10:00:00Z",
+    "2024-01-01 10:00:00.5 +03:00",
+    "2024-01-01t10:00:00",
+    "22:30",
+  ])("quotes the label %s", (text) => {
+    expect(buildOutput([{ name: "a", description: text }]).raw).toContain(
+      `aact.description: "${text}"\n`,
+    );
+  });
+
+  it.each(["_1", "0x", "1_a", "16-alpine", "1.2.3", "2024-01-01 release"])(
+    "leaves %s as it is",
+    (text) => {
+      expect(buildOutput([{ name: "a", description: text }]).raw).toContain(
+        `aact.description: ${text}\n`,
+      );
+    },
+  );
+});
+
 describe("compose generate — variables in an image", () => {
   it.each([
     ["reg/api:${TAG}", "reg/api:${TAG}"],

@@ -1,5 +1,3 @@
-import YAML from "yaml";
-
 import type { Element, Model } from "../../model";
 import { allRelations } from "../../model";
 import type { FoldedContainers } from "../_shared/foldContainers";
@@ -14,6 +12,7 @@ import {
 } from "../_shared/imageHeuristic";
 import { interpolate, outsideReferences } from "../_shared/interpolate";
 import { joinCsvTags, renamedTagsIssues } from "../_shared/tags";
+import { stringifyYaml } from "../_shared/yamlText";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { DEFAULT_MODEL_RELATION_DESC, DEPENDS_ON_DESC } from "./types";
 
@@ -101,7 +100,7 @@ export const generate = (model: Model, options?: unknown): FormatOutput => {
     doc.models = buildModelsBlock(models, modelKeys);
   }
 
-  const body = YAML.stringify(escapeDollars(doc), {
+  const body = stringifyYaml(escapeDollars(doc), {
     indent: 2,
     lineWidth: 0,
     singleQuote: false,
