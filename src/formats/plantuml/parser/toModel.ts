@@ -25,8 +25,7 @@
  *       * `RelIndex*` first positional → `Relation.order`
  *       * `$index=` named arg on plain `Rel` → `Relation.order`
  *       * `$tags` / `$link` / `$sprite` named args
- *   - Layout macros → ignored (no Model effect; AST captures them
- *     only for round-trip via `LoadResult.raw` once we expose that).
+ *   - Layout macros → ignored (no Model effect).
  *   - Multiple diagrams → only the first reaches us (preParse stripped
  *     the rest and emitted an info-issue).
  *
@@ -42,25 +41,26 @@ import type {
   Boundary,
   BoundaryKind,
   Element,
-  ElementKind,
   ModelIssue,
   Relation,
   SourceLocation,
 } from "../../../model";
 import { buildModel } from "../../../model";
 import { parseBoundaryMacro, parseC4MacroKind } from "../../_shared/c4Mapping";
-import { parseCsvTags } from "../../_shared/tags";
+import { boundaryRoleByName } from "../../_shared/kindHeuristics";
+import { parsePlantumlTags } from "../../_shared/tags";
 import type { LoadResult } from "../../types";
+import { bindArguments, macroParams } from "../macros";
 import type {
   ArgumentValue,
   BoundaryMacro,
   DiagramStatement,
   ElementMacro,
   FileNode,
-  NamedArg,
   RelationMacro,
 } from "./ast";
 import type { SimpleConstants } from "./preParse";
+import { evaluateConcat } from "./preParse";
 
 // ── Argument-extraction helpers ─────────────────────────────────────
 
@@ -72,34 +72,40 @@ import type { SimpleConstants } from "./preParse";
  */
 const argString = (
   value: ArgumentValue | undefined,
-  constants?: SimpleConstants,
+  constants: SimpleConstants,
 ): string | undefined => {
   if (!value) return undefined;
   if (value.kind === "string") return value.value;
   if (value.kind === "bareToken") {
-    return constants?.get(value.value) ?? value.value;
+    return (
+      constants.get(value.value) ??
+      evaluateConcat(value.value, constants) ??
+      value.value
+    );
   }
   return undefined;
 };
 
-/** Find a named arg by name; returns its value or undefined. */
-const namedValue = (
-  args: readonly NamedArg[],
-  name: string,
-): ArgumentValue | undefined => args.find((a) => a.name === name)?.value;
+/** The calls that declare something. */
+type ModelMacro = ElementMacro | BoundaryMacro | RelationMacro;
 
-/** First defined string among the candidates. */
-const coalesceString = (
-  constants: SimpleConstants | undefined,
-  ...candidates: (ArgumentValue | string | undefined)[]
-): string | undefined => {
-  for (const c of candidates) {
-    if (c === undefined) continue;
-    if (typeof c === "string") return c;
-    const s = argString(c, constants);
-    if (s !== undefined) return s;
+const boundArgs = (macro: ModelMacro): Map<string, ArgumentValue> => {
+  const named = macro.namedArgs.map((a) => [a.name, a.value] as const);
+  if (macro.kind === "relationMacro" && macro.indexPositional) {
+    named.push(["e_index", macro.indexPositional]);
   }
-  return undefined;
+  // The visitor has taken the arrow off the generic `Rel_`.
+  const name = macro.macroName === "Rel_" ? "Rel" : macro.macroName;
+  return bindArguments(macroParams(name), macro.positionals, named);
+};
+
+/** Reads an argument of `macro` by parameter name. */
+const argReader = (
+  macro: ModelMacro,
+  constants: SimpleConstants,
+): ((param: string) => string | undefined) => {
+  const args = boundArgs(macro);
+  return (param) => argString(args.get(param), constants);
 };
 
 /**
@@ -115,7 +121,7 @@ const coalesceString = (
  */
 const coerceOrder = (
   value: ArgumentValue | undefined,
-  constants?: SimpleConstants,
+  constants: SimpleConstants,
 ): number | undefined => {
   if (!value) return undefined;
   if (value.kind === "functionCallValue") return undefined; // `Index()`
@@ -138,114 +144,65 @@ const CONTEXT_FAMILY: ReadonlySet<string> = new Set([
   "SystemQueue_Ext",
 ]);
 
-interface ElementSlots {
-  /** technology lives here on this family. */
-  readonly techIndex: number;
-  readonly descrIndex: number;
-  readonly spriteIndex: number;
-  readonly tagsIndex: number;
-  readonly linkIndex: number;
-  /** Which named-arg key carries technology — `techn` (Container/
-   *  Component family) or `type` (Context family). */
-  readonly techNamedKey: "techn" | "type";
-}
-
-/**
- * Positional layout per element family. Indices match the stdlib
- * macro signatures verbatim:
- *
- *   Context     : (alias, label, descr, sprite, tags, link, type, baseShape)
- *                                  2       3      4     5     6
- *   Container   : (alias, label, techn, descr, sprite, tags, link, baseShape)
- *                                  2     3       4      5     6
- */
-const slotsFor = (macroName: string): ElementSlots => {
-  if (CONTEXT_FAMILY.has(macroName)) {
-    return {
-      techIndex: 6,
-      descrIndex: 2,
-      spriteIndex: 3,
-      tagsIndex: 4,
-      linkIndex: 5,
-      techNamedKey: "type",
-    };
-  }
-  return {
-    techIndex: 2,
-    descrIndex: 3,
-    spriteIndex: 4,
-    tagsIndex: 5,
-    linkIndex: 6,
-    techNamedKey: "techn",
-  };
-};
-
 // ── Builders ────────────────────────────────────────────────────────
 
 const buildElement = (
   macro: ElementMacro,
-  constants?: SimpleConstants,
-): { element: Element; kind: ElementKind } | undefined => {
+  constants: SimpleConstants,
+  isInExternal: boolean,
+): Element | undefined => {
   const kindInfo = parseC4MacroKind(macro.macroName);
   if (!kindInfo) return undefined;
-  const slots = slotsFor(macro.macroName);
+  const read = argReader(macro, constants);
 
-  // `$alias=` / `$label=` may name the mandatory slots too.
-  const alias = coalesceString(
-    constants,
-    macro.positionals[0],
-    namedValue(macro.namedArgs, "alias"),
-  );
-  const label =
-    coalesceString(
-      constants,
-      macro.positionals[1],
-      namedValue(macro.namedArgs, "label"),
-    ) ?? "";
-  if (!alias) return undefined; // malformed — visitor's `recovered` would catch this
+  const alias = read("alias");
+  if (!alias) return undefined; // malformed
 
-  const technology = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, slots.techNamedKey),
-    macro.positionals[slots.techIndex],
-  );
-  const description =
-    coalesceString(
-      constants,
-      namedValue(macro.namedArgs, "descr"),
-      macro.positionals[slots.descrIndex],
-    ) ?? "";
-  const sprite = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "sprite"),
-    macro.positionals[slots.spriteIndex],
-  );
-  const tagsRaw = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "tags"),
-    macro.positionals[slots.tagsIndex],
-  );
-  const link = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "link"),
-    macro.positionals[slots.linkIndex],
-  );
-
-  const element: Element = {
+  return {
     name: alias,
-    label,
+    label: read("label") ?? "",
     kind: kindInfo.kind,
-    external: kindInfo.external,
-    description,
-    technology,
-    tags: parseCsvTags(tagsRaw),
-    sprite,
+    external: kindInfo.external || isInExternal,
+    description: read("descr") ?? "",
+    technology: read(CONTEXT_FAMILY.has(macro.macroName) ? "type" : "techn"),
+    tags: parsePlantumlTags(read("tags")),
+    sprite: read("sprite"),
     relations: [],
-    link,
+    link: read("link"),
     properties: systemShapeProperties(macro.macroName),
     sourceLocation: macro.range,
   };
-  return { element, kind: kindInfo.kind };
+};
+
+/** A container with a `{ … }` of its own is a boundary, as it is for
+ *  Structurizr; what only a macro says goes to `role` and `technology`. */
+const elementAsBoundary = (
+  element: Element,
+  macroName: string,
+  range: SourceLocation,
+  children: ChildNames,
+): Boundary => {
+  const { name, label, kind, description, technology, tags, link } = element;
+  const [, level, store] = /^(\w+?)(Db|Queue)?$/.exec(kind)!;
+  const role = store === "Db" ? "database" : "queue";
+  return {
+    ...(store ? { role } : {}),
+    ...(technology ? { technology } : {}),
+    name,
+    label,
+    kind: level === "Container" || level === "Component" ? level : "System",
+    description: description || undefined,
+    tags,
+    elementNames: children.elementNames,
+    boundaryNames: children.boundaryNames,
+    link,
+    // A boundary has no other place for these.
+    properties:
+      kind === "Person" || macroName.endsWith("_Ext")
+        ? { "plantuml.macro": macroName }
+        : systemShapeProperties(macroName),
+    sourceLocation: range,
+  };
 };
 
 const systemShapeProperties = (
@@ -262,50 +219,23 @@ const systemShapeProperties = (
   return undefined;
 };
 
-interface BoundaryBuildResult {
-  readonly boundary: Boundary;
-  readonly elementNames: readonly string[];
-  readonly childBoundaryNames: readonly string[];
-}
-
 const buildBoundary = (
   macro: BoundaryMacro,
   childContainerNames: readonly string[],
   childBoundaryNames: readonly string[],
-  constants?: SimpleConstants,
-): BoundaryBuildResult | undefined => {
-  const alias = coalesceString(
-    constants,
-    macro.positionals[0],
-    namedValue(macro.namedArgs, "alias"),
-  );
-  const label =
-    coalesceString(
-      constants,
-      macro.positionals[1],
-      namedValue(macro.namedArgs, "label"),
-    ) ?? "";
+  isGrouping: boolean,
+  constants: SimpleConstants,
+): Boundary | undefined => {
+  const read = argReader(macro, constants);
+  const alias = read("alias");
   if (!alias) return undefined;
-
-  // Generic `Boundary` has an extra `$type` slot at index 2 before
-  // tags/link/descr; named boundaries push everything one slot left.
-  const isGeneric = macro.macroName === "Boundary";
-  const typeIdx = isGeneric ? 2 : -1;
-  const tagsIdx = isGeneric ? 3 : 2;
-  const linkIdx = isGeneric ? 4 : 3;
-  const descrIdx = isGeneric ? 5 : 4;
+  const label = read("label") ?? "";
 
   // Decode boundary kind. For generic `Boundary` the `$type` arg
   // controls it: "Enterprise"/"System"/"Container"/anything-else.
   let kind: BoundaryKind = parseBoundaryMacro(macro.macroName);
-  if (isGeneric) {
-    const typeStr =
-      coalesceString(
-        constants,
-        namedValue(macro.namedArgs, "type"),
-        typeIdx >= 0 ? macro.positionals[typeIdx] : undefined,
-      ) ?? "";
-    switch (typeStr) {
+  if (macro.macroName === "Boundary") {
+    switch (read("type")) {
       case "Enterprise": {
         kind = "Enterprise";
         break;
@@ -324,37 +254,24 @@ const buildBoundary = (
     }
   }
 
-  const tagsRaw = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "tags"),
-    macro.positionals[tagsIdx],
-  );
-  const link = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "link"),
-    macro.positionals[linkIdx],
-  );
-  const description = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "descr"),
-    macro.positionals[descrIdx],
-  );
-
-  const boundary: Boundary = {
+  const tags = parsePlantumlTags(read("tags"));
+  // C4-PlantUML has no `ContainerDb` with contents: go by the name. Around
+  // whole containers a `Container_Boundary` is a grouping, not one of them.
+  const role =
+    kind === "Container" && !isGrouping
+      ? boundaryRoleByName(label, alias, tags)
+      : undefined;
+  return {
     name: alias,
     label,
     kind,
-    description,
-    tags: parseCsvTags(tagsRaw),
+    ...(role ? { role } : {}),
+    description: read("descr"),
+    tags,
     elementNames: childContainerNames,
     boundaryNames: childBoundaryNames,
-    link,
+    link: read("link"),
     sourceLocation: macro.range,
-  };
-  return {
-    boundary,
-    elementNames: childContainerNames,
-    childBoundaryNames,
   };
 };
 
@@ -371,74 +288,30 @@ interface RelationEmit {
  */
 const buildRelations = (
   macro: RelationMacro,
-  constants?: SimpleConstants,
+  constants: SimpleConstants,
 ): RelationEmit[] => {
-  // `$from=` / `$to=` / `$label=` may name the mandatory slots too.
-  const from0 = coalesceString(
-    constants,
-    macro.positionals[0],
-    namedValue(macro.namedArgs, "from"),
-  );
-  const to0 = coalesceString(
-    constants,
-    macro.positionals[1],
-    namedValue(macro.namedArgs, "to"),
-  );
+  const args = boundArgs(macro);
+  const read = (param: string): string | undefined =>
+    argString(args.get(param), constants);
+  const from0 = read("from");
+  const to0 = read("to");
   if (!from0 || !to0) return [];
 
   // Rel_Back* swaps semantically: `Rel_Back(a, b, "x")` means "b → a".
   const from = macro.back ? to0 : from0;
   const to = macro.back ? from0 : to0;
 
-  const label =
-    coalesceString(
-      constants,
-      macro.positionals[2],
-      namedValue(macro.namedArgs, "label"),
-    ) ?? "";
-  // After alias/alias/label, the Rel signature shape is identical to
-  // Container's `(techn, descr, sprite, tags, link)`.
-  const technology = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "techn"),
-    macro.positionals[3],
-  );
-  const c4Descr = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "descr"),
-    macro.positionals[4],
-  );
-  const tagsRaw = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "tags"),
-    macro.positionals[6],
-  );
-  const sprite = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "sprite"),
-    macro.positionals[5],
-  );
-  const link = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "link"),
-    macro.positionals[7],
-  );
-
-  // RelIndex* — `$e_index` (mandatory first positional, lifted into
-  // `indexPositional` by visitor). `Rel*` accepts named `$index=N`.
-  const order = macro.indexPositional
-    ? coerceOrder(macro.indexPositional, constants)
-    : coerceOrder(namedValue(macro.namedArgs, "index"), constants);
+  const c4Descr = read("descr");
 
   const base: Relation = {
     to,
-    description: label || undefined,
-    technology,
-    tags: parseCsvTags(tagsRaw),
-    sprite,
-    link,
+    description: read("label") || undefined,
+    technology: read("techn"),
+    tags: parsePlantumlTags(read("tags")),
+    sprite: read("sprite"),
+    link: read("link"),
     properties: c4Descr ? { "plantuml.descr": c4Descr } : undefined,
-    order,
+    order: coerceOrder(args.get("e_index") ?? args.get("index"), constants),
     sourceLocation: macro.range,
   };
 
@@ -458,7 +331,25 @@ const buildRelations = (
   return [{ from, relation: base }];
 };
 
+const leftOut = (macro: ModelMacro, code: string, why: string): ModelIssue => ({
+  kind: "loader-warning",
+  source: "plantuml",
+  code,
+  message: `${macro.macroName} at line ${macro.range.start.line} ${why}`,
+});
+
 // ── Tree walk ───────────────────────────────────────────────────────
+
+interface ChildNames {
+  readonly elementNames: readonly string[];
+  readonly boundaryNames: readonly string[];
+}
+
+interface Scope {
+  readonly isNested: boolean;
+  /** Inside an external system or container: so is what it holds. */
+  readonly external: boolean;
+}
 
 interface WalkAcc {
   readonly elements: Map<string, Element>;
@@ -470,84 +361,136 @@ interface WalkAcc {
   readonly rootBoundaryNames: string[];
   readonly pendingRelations: RelationEmit[];
   readonly issues: ModelIssue[];
-  readonly constants?: SimpleConstants;
+  readonly constants: SimpleConstants;
 }
 
 /**
- * Walk a statement list. `parentBoundary` is the enclosing boundary,
- * or undefined at diagram top-level. Returns the names of immediate
+ * Walk a statement list. Returns the names of immediate
  * children (containers + boundaries) for the caller to slot into the
  * enclosing boundary's name lists.
  */
 const walkStatements = (
   statements: readonly DiagramStatement[],
   acc: WalkAcc,
-  parentBoundary?: BoundaryMacro,
-): { elementNames: string[]; boundaryNames: string[] } => {
+  scope: Scope,
+): {
+  elementNames: string[];
+  boundaryNames: string[];
+  hasWorkloads: boolean;
+} => {
+  // Anything but components, at any depth.
+  let hasWorkloads = false;
   const elementNames: string[] = [];
   const boundaryNames: string[] = [];
+  const addBoundary = (boundary: Boundary): void => {
+    acc.boundaries.push(boundary);
+    boundaryNames.push(boundary.name);
+    if (!scope.isNested) acc.rootBoundaryNames.push(boundary.name);
+  };
+  const keepChildren = (children: ChildNames): void => {
+    elementNames.push(...children.elementNames);
+    boundaryNames.push(...children.boundaryNames);
+    if (!scope.isNested) acc.rootBoundaryNames.push(...children.boundaryNames);
+  };
 
   for (const stmt of statements) {
     switch (stmt.kind) {
       case "elementMacro": {
-        const built = buildElement(stmt, acc.constants);
-        if (built) {
+        const element = buildElement(stmt, acc.constants, scope.external);
+        if (stmt.body) {
+          const inside = walkStatements(stmt.body.children, acc, {
+            isNested: true,
+            external: scope.external || element?.external === true,
+          });
+          hasWorkloads ||= inside.hasWorkloads;
+          if (!element) keepChildren(inside);
+          else if (inside.elementNames.length + inside.boundaryNames.length) {
+            hasWorkloads ||= !element.kind.startsWith("Component");
+            addBoundary(
+              elementAsBoundary(
+                element,
+                stmt.macroName,
+                stmt.body.range,
+                inside,
+              ),
+            );
+            break;
+          }
+        }
+        if (element) {
+          hasWorkloads ||= !element.kind.startsWith("Component");
           // Collision detection happens in buildModel: keep the first
           // declaration here and pass re-declarations through so the
           // build layer reports duplicate-element-name.
-          if (acc.elements.has(built.element.name)) {
-            acc.duplicateElements.push(built.element);
+          if (acc.elements.has(element.name)) {
+            acc.duplicateElements.push(element);
           } else {
-            acc.elements.set(built.element.name, built.element);
-            elementNames.push(built.element.name);
+            acc.elements.set(element.name, element);
+            elementNames.push(element.name);
           }
+        } else {
+          acc.issues.push(
+            leftOut(stmt, "element-without-alias", "has no alias — left out."),
+          );
         }
         break;
       }
       case "boundaryMacro": {
         // Recurse first to collect children, then build the boundary
         // with their names.
-        const childResult = walkStatements(stmt.children, acc, stmt);
-        const built = buildBoundary(
+        const childResult = walkStatements(stmt.children, acc, {
+          ...scope,
+          isNested: true,
+        });
+        hasWorkloads ||= childResult.hasWorkloads;
+        const boundary = buildBoundary(
           stmt,
           childResult.elementNames,
           childResult.boundaryNames,
+          childResult.hasWorkloads,
           acc.constants,
         );
-        if (built) {
-          acc.boundaries.push(built.boundary);
-          boundaryNames.push(built.boundary.name);
-          if (!parentBoundary) {
-            acc.rootBoundaryNames.push(built.boundary.name);
-          }
+        if (boundary) {
+          addBoundary(boundary);
+        } else {
+          // Nothing can refer to it, but what is inside is still there: it
+          // belongs to the boundary around.
+          keepChildren(childResult);
+          acc.issues.push(
+            leftOut(
+              stmt,
+              "boundary-without-alias",
+              "has no alias — left out, its contents are kept.",
+            ),
+          );
         }
         break;
       }
       case "relationMacro": {
-        acc.pendingRelations.push(...buildRelations(stmt, acc.constants));
+        const relations = buildRelations(stmt, acc.constants);
+        acc.pendingRelations.push(...relations);
+        if (relations.length === 0) {
+          acc.issues.push(
+            leftOut(
+              stmt,
+              "relation-without-ends",
+              "does not name both of its ends — left out.",
+            ),
+          );
+        }
         break;
       }
-      case "layoutMacro":
-      case "opaqueMacroCall":
-      case "infoIssueMacroCall":
-      case "include":
-      case "preprocessorTokenIgnore": {
+      case "layoutMacro": {
         // No Model effect.
         break;
       }
     }
   }
 
-  return { elementNames, boundaryNames };
+  return { elementNames, boundaryNames, hasWorkloads };
 };
 
 // ── Public entry ────────────────────────────────────────────────────
-
-export interface PumlToModelResult extends LoadResult {
-  /** Workspace metadata is always undefined for PUML — the format
-   *  has no workspace concept; included for API symmetry. */
-  readonly workspaceLocation?: SourceLocation;
-}
 
 export interface PumlToModelOptions {
   /** Properties extracted from `SetPropertyHeader` / `AddProperty`
@@ -580,6 +523,12 @@ const attachPropertiesToModel = (
 ): ReturnType<typeof buildModel>["model"] => {
   if (!attached || attached.size === 0) return model;
 
+  const withProps = (relations: readonly Relation[]): readonly Relation[] =>
+    relations.map((r) => {
+      const props = lookupProperties(r.sourceLocation, attached);
+      return props ? { ...r, properties: { ...r.properties, ...props } } : r;
+    });
+
   let changed = false;
   const elements: Record<string, (typeof model.elements)[string]> = {};
   for (const [name, el] of Object.entries(model.elements)) {
@@ -589,12 +538,7 @@ const attachPropertiesToModel = (
       next = { ...next, properties: { ...next.properties, ...elProps } };
       changed = true;
     }
-    const newRels = el.relations.map((r) => {
-      const relProps = lookupProperties(r.sourceLocation, attached);
-      return relProps
-        ? { ...r, properties: { ...r.properties, ...relProps } }
-        : r;
-    });
+    const newRels = withProps(el.relations);
     if (newRels.some((r, i) => r !== el.relations[i])) {
       next = { ...next, relations: newRels };
       changed = true;
@@ -604,13 +548,18 @@ const attachPropertiesToModel = (
 
   const boundaries: Record<string, (typeof model.boundaries)[string]> = {};
   for (const [name, b] of Object.entries(model.boundaries)) {
+    let next = b;
     const bProps = lookupProperties(b.sourceLocation, attached);
     if (bProps) {
-      boundaries[name] = { ...b, properties: { ...b.properties, ...bProps } };
+      next = { ...next, properties: { ...next.properties, ...bProps } };
       changed = true;
-    } else {
-      boundaries[name] = b;
     }
+    const newRels = b.relations && withProps(b.relations);
+    if (newRels?.some((r, i) => r !== b.relations?.[i])) {
+      next = { ...next, relations: newRels };
+      changed = true;
+    }
+    boundaries[name] = next;
   }
 
   return changed ? { ...model, elements, boundaries } : model;
@@ -624,7 +573,7 @@ const attachPropertiesToModel = (
 export const toModel = (
   file: FileNode,
   options: PumlToModelOptions = {},
-): PumlToModelResult => {
+): LoadResult => {
   const acc: WalkAcc = {
     elements: new Map(),
     duplicateElements: [],
@@ -632,19 +581,33 @@ export const toModel = (
     rootBoundaryNames: [],
     pendingRelations: [],
     issues: [],
-    constants: options.simpleConstants,
+    constants: options.simpleConstants ?? new Map(),
   };
   const diagram = file.diagrams[0];
   if (diagram) {
-    walkStatements(diagram.statements, acc);
+    walkStatements(diagram.statements, acc, {
+      isNested: false,
+      external: false,
+    });
   }
 
-  // Apply pending relations to their source containers. A relation
-  // whose source isn't a known container is left dangling —
-  // `validateModel` (called from `buildModel`) surfaces it as a
-  // dangling-relation issue with full source context.
+  // Apply pending relations to their sources: an element or, failing
+  // that, a boundary. An unknown target is reported as a
+  // `dangling-relation` by `validateModel` (called from `buildModel`).
+  const boundaryIndex = new Map(
+    acc.boundaries.map((b, i) => [b.name, i] as const).toReversed(),
+  );
   for (const emit of acc.pendingRelations) {
     const source = acc.elements.get(emit.from);
+    const boundary = boundaryIndex.get(emit.from);
+    if (!source && boundary !== undefined) {
+      const b = acc.boundaries[boundary];
+      acc.boundaries[boundary] = {
+        ...b,
+        relations: [...(b.relations ?? []), emit.relation],
+      };
+      continue;
+    }
     if (!source) {
       acc.issues.push({
         kind: "loader-warning",

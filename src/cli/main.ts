@@ -173,8 +173,7 @@ export const assertKnownFlags = async (
   }
   const defs: Readonly<Record<string, FlagDef>> =
     ((await resolveValue(cmd.args)) as
-      | Readonly<Record<string, FlagDef>>
-      | undefined) ?? {};
+      Readonly<Record<string, FlagDef>> | undefined) ?? {};
   // Accepted by every command whether or not it declares them: the output
   // mode flags are part of the CLI contract (`run.ts` reads them from the
   // parsed args), and `--no-color` is read process-wide (output/colors.ts).

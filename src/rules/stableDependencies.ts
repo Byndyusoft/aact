@@ -1,6 +1,7 @@
-import type { Element } from "../model";
-import { allElements, getElement } from "../model";
-import { isOwnSoftware } from "./lib/elementRoles";
+import type { Model } from "../model";
+import { getBoundary, getElement, nestingOf } from "../model";
+import type { Caller } from "./lib/elementRoles";
+import { isOwnTarget, ownCallers, SERVICE_KINDS } from "./lib/elementRoles";
 import type { RuleDefinition, Violation } from "./types";
 
 /** Reserved options shape — `Record<string, never>` rejects unknown
@@ -13,32 +14,54 @@ export type StableDependenciesOptions = Record<string, never>;
  * к более стабильным (instability = efferent / (afferent + efferent)).
  * Persons and external elements are excluded from the computation: a user
  * calling the web app is not a dependent the web app has to stay stable for.
+ * A system or container with nested elements counts like any other when a
+ * relation is written on it and no nested one details it.
  */
 
+/**
+ * Afferent and efferent relations per name. A system or container counts
+ * every relation that crosses its border, its own and those of anything
+ * nested in it: a dependency told by a nested element is still one the
+ * container has. Several nested elements using one thing count once.
+ */
 const computeCoupling = (
-  internal: readonly Element[],
-  internalNames: ReadonlySet<string>,
-): { ca: Map<string, number>; ce: Map<string, number> } => {
-  const ca = new Map<string, number>();
-  const ce = new Map<string, number>();
+  model: Model,
+  callers: readonly Caller[],
+): { ca: ReadonlyMap<string, number>; ce: ReadonlyMap<string, number> } => {
+  const nesting = nestingOf(model);
+  const ca = new Map<string, Set<string>>();
+  const ce = new Map<string, Set<string>>();
+  const add = (
+    counts: Map<string, Set<string>>,
+    name: string,
+    other: string,
+  ): void => {
+    const others = counts.get(name) ?? new Set();
+    others.add(other);
+    counts.set(name, others);
+  };
 
-  for (const c of internal) {
-    ca.set(c.name, 0);
-    ce.set(c.name, 0);
-  }
-
-  for (const c of internal) {
-    for (const rel of c.relations) {
-      // Stryker disable next-line ConditionalExpression
-      if (!internalNames.has(rel.to)) continue;
-      // Stryker disable next-line ArithmeticOperator
-      ce.set(c.name, ce.get(c.name)! + 1);
-      // Stryker disable next-line ArithmeticOperator
-      ca.set(rel.to, ca.get(rel.to)! + 1);
+  for (const c of callers) {
+    const sources = [c.name, ...nesting.ancestorsOf(c.name)];
+    const repeats = new Map<string, number>();
+    for (const { to } of c.relations) {
+      if (!isOwnTarget(model, to)) continue;
+      // Two relations between the same pair stay two.
+      const nth = repeats.get(to) ?? 0;
+      repeats.set(to, nth + 1);
+      const targets = [to, ...nesting.ancestorsOf(to)];
+      for (const source of sources) {
+        if (!targets.includes(source)) add(ce, source, `${to}\0${nth}`);
+      }
+      for (const target of targets) {
+        if (!sources.includes(target)) add(ca, target, `${c.name}\0${nth}`);
+      }
     }
   }
 
-  return { ca, ce };
+  const sizes = (counts: Map<string, Set<string>>): Map<string, number> =>
+    new Map([...counts].map(([name, others]) => [name, others.size]));
+  return { ca: sizes(ca), ce: sizes(ce) };
 };
 
 export const stableDependenciesRule: RuleDefinition<StableDependenciesOptions> =
@@ -75,22 +98,18 @@ Rel(feature_x, user_lib, "")`,
 
     check(model) {
       const violations: Violation[] = [];
-      const internal = allElements(model).filter(isOwnSoftware);
-      const internalNames = new Set(internal.map((c) => c.name));
-      const { ca, ce } = computeCoupling(internal, internalNames);
+      const callers = ownCallers(model, SERVICE_KINDS);
+      const { ca, ce } = computeCoupling(model, callers);
 
+      // Only asked about the ends of a counted relation, so never 0 / 0.
       const instability = (name: string): number => {
-        const afferent = ca.get(name)!;
-        const efferent = ce.get(name)!;
-        // Stryker disable next-line ConditionalExpression
-        if (afferent + efferent === 0) return 1;
-        return efferent / (afferent + efferent);
+        const efferent = ce.get(name) ?? 0;
+        return efferent / ((ca.get(name) ?? 0) + efferent);
       };
 
-      for (const c of internal) {
+      for (const c of callers) {
         for (const rel of c.relations) {
-          // Stryker disable next-line ConditionalExpression
-          if (!internalNames.has(rel.to)) continue;
+          if (!isOwnTarget(model, rel.to)) continue;
           const iSource = instability(c.name);
           const iTarget = instability(rel.to);
           if (iSource < iTarget) {
@@ -99,10 +118,11 @@ Rel(feature_x, user_lib, "")`,
             // line that broke the principle — same precision as crud/
             // acl/acyclic. Falls back to the source container in the
             // CLI layer when the loader didn't populate `sourceLocation`.
-            const target = getElement(model, rel.to);
+            const target =
+              getElement(model, rel.to) ?? getBoundary(model, rel.to);
             violations.push({
               target: c.name,
-              targetKind: "element" as const,
+              targetKind: c.targetKind,
               message: `stable module (I=${iSource.toFixed(2)}) depends on less stable "${rel.to}" (I=${iTarget.toFixed(2)}) — dependencies should point toward stability`,
               ...(rel.sourceLocation
                 ? { sourceLocation: rel.sourceLocation }

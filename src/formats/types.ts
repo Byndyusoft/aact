@@ -73,6 +73,45 @@ export interface FormatSyntax {
     before: RelationState,
     after: RelationState & { readonly keepBidirectional?: boolean },
   ): string | undefined;
+  /**
+   * Whether other declarations can refer to `element`. A Structurizr
+   * `container "Orders DB"` without an identifier can't be named outside
+   * its own block; a fix that would have to is withheld. `source` is the
+   * full text of `element.sourceLocation.file`. Absent: always.
+   */
+  canReference?(
+    element: Pick<Element, "sourceLocation">,
+    source: string,
+  ): boolean;
+  /**
+   * Relations that `source` refers to by their ends and that have to exist
+   * in the model: steps of a Structurizr `dynamic` view, `a -/> b`,
+   * `!relationships "a -> b"` (an end may be `*`). A fix that rewires
+   * one of them would break the view, so it is withheld.
+   */
+  relationsInViews?(
+    source: string,
+  ): readonly { readonly from: string; readonly to: string }[];
+  /**
+   * A relation between nested elements also stands for one between their
+   * parents, and the format rejects another there with the same
+   * description (Structurizr's implied relationships).
+   */
+  readonly impliesParentRelations?: boolean;
+  /** The name a relation declaration gives itself (`r1 = a -> b`). */
+  relationIdentifier?(original: string): string | undefined;
+  /**
+   * Lower-cased words of `source` that may refer to a relation by that
+   * name, its own declaration not counted. Such a relation is not rewired:
+   * what refers to it would break or show something else.
+   */
+  identifiersUsed?(source: string): ReadonlySet<string>;
+  /**
+   * Lower-cased names `source` declares, also of what is not in the Model
+   * (groups, relations, deployment nodes): a new element can't have one of
+   * them. Absent: only names of elements and boundaries are taken.
+   */
+  identifiersDeclared?(source: string): ReadonlySet<string>;
 }
 
 /** What `rewriteRelation` compares: a relation's endpoints and labels. */
@@ -166,7 +205,37 @@ export class FormatGenerationError extends Error {
 export interface LoadResult {
   readonly model: Model;
   readonly issues: readonly ModelIssue[];
+  /** Optional files (Compose `.env`) that were looked for and are not
+   *  there. No reason for a warning, but `diff` fetches them when it
+   *  loads a git ref. */
+  readonly absentFiles?: readonly string[];
+  /** The text the model was read from, in reading order: an included file
+   *  stands where its `!include` is. Tells which declaration comes first
+   *  when they are in different files, and which files there are. */
+  readonly sources?: readonly SourceSpan[];
+  /** Relations a selector picks by their ends (Structurizr
+   *  `!relationships "web->db"`). A fix leaves them where they are. */
+  readonly selectedRelations?: readonly RelationEnds[];
 }
+
+export interface RelationEnds {
+  readonly from: string;
+  readonly to: string;
+}
+
+/** Characters `start` to `end` of a file. */
+export interface SourceSpan {
+  readonly file: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * What files would say, by resolved absolute path: `check --dry-run` loads
+ * its plan without writing it. A loader reads such a file from here instead
+ * of the disk; one that ignores this stays valid.
+ */
+export type PlannedTexts = Pick<ReadonlyMap<string, string>, "get">;
 
 /**
  * Format — единственный contract для всех C4-as-code форматов и IaC
@@ -209,7 +278,11 @@ export interface Format {
    *   - `load`     ← `AactConfig.source.options` (discriminated by `source.type`)
    *   - `generate` ← `AactConfig.generate.<format>` (соответствующий срез)
    */
-  load?(path: string, options?: unknown): Promise<LoadResult>;
+  load?(
+    path: string,
+    options?: unknown,
+    texts?: PlannedTexts,
+  ): Promise<LoadResult>;
   generate?(model: Model, options?: unknown): FormatOutput;
   fix?: FixCapability;
 }

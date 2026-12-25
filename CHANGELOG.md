@@ -4,6 +4,382 @@ All notable changes to `aact` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v3.3.0 — 2026-12-25
+
+> aact now reads diagrams the way their own tools do. Its answers were
+> compared with Structurizr, PlantUML, Docker Compose and Kustomize on
+> diagrams from over 300 public repositories. The PlantUML preprocessor
+> runs, Kustomize overlays are built, and relations written on a parent
+> system or container are checked. More relations are found, so `check`
+> may report violations it used to miss: see "Changed" before upgrading.
+
+### Added
+
+- **`check --dry-run` counts only what `--fix` really resolves.** A fix
+  that would be held back is no longer called fixable, one that has to wait
+  for a second run is counted apart; `data.fixPlan` in JSON says what
+  happens to each violation.
+- **`generate` says what its output cannot hold** in more cases: relation
+  descriptions and technologies in Compose (`relation-details-dropped`),
+  tags with the separator of the format in them (`tags-renamed`,
+  `tags-split`), texts the Structurizr DSL has no spelling for
+  (`texts-changed`), details of a PlantUML boundary
+  (`boundary-details-dropped`), `$NAME` in the name of an AI model in
+  Compose (`model-dollar-ambiguous`, `model-default-applied`).
+- **Kubernetes variables in `env`**: `$(NAME)`, `fieldRef` and those of a
+  Service, such as `$(ORDERS_SERVICE_HOST)`, are expanded and lead to
+  relations.
+- **PlantUML `System(…) { … }`** and other elements with contents are read
+  as boundaries, and `generate` writes a database with contents as
+  `ContainerDb(…) { … }`.
+- **PlantUML macros built on `$getRel` and `$getElementLine`** of the C4
+  library are read as relations and elements. Calls of its other helpers
+  are reported instead of failing the file.
+
+- **`acyclic: { includeAsync: true }`** counts relations tagged `async` as
+  dependencies, to catch services that ping-pong events at each other. Off
+  by default, so existing results do not change.
+- **Docker Compose `extends`** is resolved: from the same file or another
+  one, through chains, with `!reset` and `!override`, merged the way
+  `docker compose config` merges. A service used to lose the image and
+  dependencies it takes from its base. `aact.element`, `aact.label` and
+  `aact.skip` labels are not inherited, so a template can be hidden
+  without hiding the services built from it.
+- **Kubernetes namespaces keep the boundary they came from.** `generate`
+  writes the name, label, kind, description, tags and link as `aact.*`
+  annotations on the Namespace when they can't be derived from its name,
+  and loading reads them back.
+- **`optionsSchema` on a custom rule** validates its options when the
+  config loads. Takes any Standard Schema validator: Valibot, Zod 3.24+,
+  ArkType.
+- **Relations from Compose `environment` and `links`.** A URL,
+  `host:port` or `*_HOST` naming another service is now a relation, not
+  only `depends_on`. Turn it off with `envRelations: false`.
+- **Compose `overrides` and `profiles` options** work; they used to be
+  accepted and ignored. A list of paths in one `include` entry is merged
+  too, and `compose.override.yaml` left unmerged is reported.
+- **Kubernetes relations through ConfigMap and Secret**: `envFrom`,
+  `configMapKeyRef` and `secretKeyRef` are followed when the manifests
+  are loaded. Secret values are only compared with Service names.
+- **Structurizr relationship archetypes**: `https = -> { … }`,
+  `a --https-> b`, chains and defaults of plain `->`. Using one was a
+  syntax error.
+
+- **The PlantUML preprocessor runs**: variables, `!define`, procedures,
+  functions, `!if`, `!while` and `!foreach`. Elements declared through
+  your own macros used to be missing from the model. `--fix` does not
+  touch what a macro or loop made; such places are marked with the new
+  `SourceLocation.generated`.
+- **Structurizr `workspace extends`** loads the parent, DSL or JSON, and
+  merges it. `!element`, `!elements`, `!relationship` and
+  `!relationships` apply their body to what they select. Only URLs are
+  still left out, with a warning.
+- **Compose `.env` and `env_file`** are read: `${NAME}` gets its value,
+  and variables from `env_file` give relations. The new `envFiles`
+  option names other files, such as `.env.example` in CI. Shell
+  variables are not used, and values from `env_file` never reach the
+  output.
+- **Kustomize overlays are built** the way `kubectl kustomize` does it:
+  bases, components, patches, prefixes, namespace, labels, images and
+  generators. Only `resources` used to be read.
+- **`--fix` says whether another run would help.** It plans the next run
+  against the fixed source: `fixesApplied.fixableOnRerun` counts the fixes
+  that are possible now, and a skipped fix is followed by "re-run" or "fix
+  it by hand" accordingly (`skipped[].fixableOnRerun` in JSON). Reasons for
+  withheld fixes describe the source as it is after the fix.
+- **More Kubernetes workloads**: any resource with a pod template (Argo
+  `Rollout`, Knative `Service`), and databases and queues run by the
+  CloudNativePG, Zalando, ECK, MongoDB Community, Strimzi and RabbitMQ
+  operators.
+
+### Changed
+
+- **A Structurizr string has two escapes, `\"` and `\n`**, as in
+  Structurizr: `C:\dir` and `\\host` are read and written as they are. A
+  file `generate` wrote before with doubled backslashes keeps them doubled.
+- **Structurizr elements and values are read the way Structurizr does.**
+  Same-named elements without an identifier no longer replace each other,
+  keywords may be in any case, an unquoted value may hold any character
+  (`C#`, `/orders/{id}`), and an unquoted `${NAME}` stays one value. A
+  constant that holds a whole statement is an error now. A `${NAME}`
+  nobody declares gives a warning.
+- **`#`, `//` and `/*` start a comment only where Structurizr sees one**: at
+  the start of a line, or behind the brace of a block. `color #ff0000`,
+  `tags #a` and `a -> b //cdn HTTPS` keep their values. A comment behind a
+  statement is read as values, as in Structurizr, with a
+  `comment-read-as-value` warning, or is an error when there are too many.
+- **`!element "Container://Shop.API"`** finds containers and components by
+  the canonical names Structurizr uses. The form with slashes, which
+  Structurizr rejects, no longer works.
+- **PlantUML macro arguments are bound the way PlantUML does it**: named
+  ones take their places first, the others fill what is left in order.
+- **Tags with a `+`** are split in PlantUML only: `C++` stays one tag in the
+  other formats.
+- **Relations in another order are no change for `diff`.** A new link or
+  sprite of a relation is one.
+
+- **`check` on a model without elements exits with `2`** and a
+  `model.empty` diagnostic. It used to report no violations, so a wrong
+  path or an unsupported source looked like a clean architecture.
+- **More relations are found in Compose and Kubernetes**, so rules and
+  `diff` may report more there. Any variable holding a URL or
+  `host:port` counts, whatever its name, including lists. Variables such
+  as `CORS_ORIGIN` or `*_CALLBACK_URL` no longer count, and neither do
+  public domains that start with a Service name.
+- **The main container of a Kubernetes pod** is the one marked with
+  `kubectl.kubernetes.io/default-container` or named like the workload,
+  not simply the first, which may be a sidecar.
+- **Relations written on a system or container that has nested elements
+  are kept and checked.** `customer -> shop`, where `shop` has
+  containers, used to be dropped with a warning, so adding the first
+  component to a container could turn a failing `check` green. They are
+  in the new optional `Boundary.relations`, and `Relation.to` may name a
+  boundary. `crud`, `dbPerService`, `acl`, `apiGateway`, `acyclic`,
+  `cohesion`, `stableDependencies` and `commonReuse` read them, and may
+  report more on Structurizr and PlantUML models; `analyze`, `diff`,
+  `generate` and `aact view` show them. A dependency
+  written on both levels counts once, on the lower one. `--fix` only
+  reports what it finds there. The codes
+  `relationship-source-not-represented` and
+  `relationship-destination-not-represented` no longer mean this case;
+  instead, one `relations-not-detailed` hint per system or container
+  lists the relations that do not say which nested element takes part.
+  It never asks about the inside of somebody else's system.
+- **`cohesion` does not judge what is not described.** A relation written
+  on a container is not counted as the coupling of its parts, and a
+  parent is no longer compared with children whose elements take part in
+  no relation.
+- **Custom rules have to read relations of boundaries too.** Some are now
+  in `Boundary.relations`, so a rule that walks `model.elements` misses
+  them, and `Relation.to` may name a boundary, so
+  `model.elements[relation.to]` can be `undefined` where it never was. Use
+  the new `allRelations(model)` and `endOf(model, relation)`;
+  `nestingOf(model).isDetailed` tells a relation that is repeated on a
+  lower level. The custom rules guide shows how.
+- **For library users**: `ModelIssue` has two new kinds,
+  `relation-to-own-part` and `relations-not-detailed`, so an exhaustive
+  `switch` needs them. A format's loader may return `sources`, the order
+  its files are read in; `fix()` gets it as `FixContext.readingOrder`.
+- **A component has the role of its container.** Inside a container that
+  is a repo or an ACL, components are no longer told to add one, and
+  `apiGateway` and `crud` check them as part of it. `dbPerService` counts
+  the components of one container as one owner.
+- **A database drawn with its tables is still a database.** `crud`,
+  `dbPerService` and `analyze` stopped seeing it as one once it had a
+  component inside. Such a container has the new optional
+  `Boundary.role` (`database` or `queue`) and `Boundary.technology`;
+  `diff` and `generate` for Structurizr, PlantUML and Kubernetes keep
+  it. PlantUML has no database with contents, so a `Container_Boundary`
+  is one when its name or `$tags="Database"` says so.
+- **Compose `generate` writes a container with components as one
+  service**, as Kubernetes does. A database drawn with its tables used to
+  become a service per table. The components are listed under
+  `components-folded`, and services whose `depends_on` form a circle,
+  which Compose refuses to start, under `dependency-cycle`.
+- **`PostgreSQL client` and `Kafka consumer` are not stores.** A
+  Structurizr technology that names what talks to a database or queue no
+  longer makes the element one. `generate --format structurizr` reports
+  containers that would read back as a store (`kinds-ambiguous`).
+- **`crud` lets a repo call a store known only by its name**, such as
+  `ordersDb` or `Orders storage` without a technology.
+- **`acl --fix` turns a PlantUML `BiRel` with an external system into one
+  between the ACL and that system.** The caller gets a plain relation to
+  the ACL; a two-way one was a dependency cycle.
+- **`acyclic` and `analyze` find cycles across levels**: `shop -> crm`
+  written on the systems and `crm -> shop.api` on a container.
+- **A relation between a parent and its own nested element is dropped**
+  with `relation-to-own-part`, as Structurizr rejects it.
+- **An empty `aact.technology` label in Compose** means "no technology",
+  as it already did in Kubernetes. It used to fall back to the image.
+- **`analyze` reads relations once** instead of once per boundary, which
+  makes it over ten times faster on models with a thousand boundaries.
+  The `async` and `sync` tags are read whatever their case, as the rules
+  do. When several cycles are equally short, `smallest` is now the
+  one declared first.
+- `apiGateway` no longer reports an ACL that calls an external person, and
+  `stableDependencies` does not count a relation of an element to itself.
+- **More than one source on the command line** is an error. `aact check
+*.puml` used to check the first file and report on it alone.
+- **Structurizr `!identifiers` and `!var` apply from where they are
+  written**, as in Structurizr. They used to apply to the whole file.
+  A `"""` text block loses its indentation and the lines of its quotes.
+- `diff` against a git ref starts one git process less.
+- `aact view` runs on Svelte Flow 2 and chokidar 6.
+
+### Fixed
+
+- `analyze` crashed with a stack overflow on call chains thousands of
+  elements long.
+- The long form of a Compose service's `models:` made loading fail.
+- Compose: a dependency on a service renamed with `aact.element` was
+  dangling; `${VAR:-default}` inside an image name ended up in the
+  technology.
+- Kubernetes: an unknown `aact.kind` was ignored without a warning.
+- Structurizr: with `!identifiers hierarchical`, a relationship could not
+  use a name relative to an outer element (`api.handler -> db`). An
+  archetype now also inherits the description and technology of the one
+  it extends, and the defaults of its base kind.
+- PlantUML: `a -left-> b` was a syntax error. Plain arrows between C4
+  elements and `!include` of a URL with a model in it are now reported
+  instead of dropped without a word.
+- PlantUML: `!include ICONS/user.puml` with `!define ICONS https://…`,
+  the form icon packs recommend, failed with "file not found".
+- Structurizr: unquoted values (`name value`, `tag X`) were a syntax
+  error in places; a boundary reopened with new content could list
+  grandchildren as its own elements.
+
+- Structurizr: a keyword used as an identifier (`model = container "…"`)
+  and a text block outside `!const` were errors. An unclosed `{` and an
+  unknown keyword are now named, with their position.
+- `generate --format structurizr` turned databases and queues into plain
+  containers when neither technology nor name told what they are; they now
+  get the `Database` or `Queue` tag. Perspective names with spaces are
+  quoted.
+- Kubernetes: a Service is looked up in the caller's namespace, or the one
+  in its address. With two Services of the same name the last one won.
+- Kubernetes: a chain of `ExternalName` Services is followed whatever
+  their order.
+- Kubernetes: a website such as `eu-1.orders.dev` was taken for a pod of
+  Service `orders` in namespace `dev`.
+- Compose: `!override` and `!reset` on the whole `services` or `models`
+  section, or on one model, were ignored.
+- Compose: a service declared both in a file and in one it includes is
+  merged attribute by attribute, as Docker Compose does. The included
+  declaration used to be lost with its `depends_on`. Of two `include`
+  entries the first one wins.
+- `--fix` could lose some of the reasons for withheld fixes when many were
+  the same.
+- `crud --fix` never applied its fix when one untagged repo stands in front
+  of several databases the element calls.
+- When a rule fails on the fixed source, `--fix` puts the files back.
+- PlantUML: `!include $file` was skipped without a word.
+- Structurizr forms the reference parser accepts were syntax errors: an
+  unquoted workspace name, `!docs .`, a string left unclosed at the end
+  of a line, and an archetype used without an identifier
+  (`datastore "Orders"`), `r1 = -> db`, `web -> "db"` and `"web" -> db`.
+- `acl --fix` could close a dependency cycle, declare a second element
+  under the name of an existing boundary, or put a new ACL on a C4 level
+  Structurizr rejects, which rolled the whole fix back.
+- `--fix` on Structurizr no longer writes what Structurizr rejects: a
+  relation to an element without an identifier, a second relation with
+  the same ends and description, or a rewired relation that a `dynamic`
+  view or an identifier (`r1 = a -> b`) still refers to. The first and
+  the last are reported instead. A relation is never written above the
+  declaration of what it names.
+- `--fix` leaves alone, and says why, a line that gives a relation to
+  several elements (`!elements`, a fragment included twice), a relation
+  that `-/>` or `!relationships` refers to, and one that the parent
+  element repeats. New names no longer clash with existing ones that
+  differ only in case, and `--https->`, `${DB}` and a line continued with
+  `\` are rewritten in place.
+- `--fix` rewired the wrong end of a PlantUML `BiRel` that starts at the
+  database or the external system, and dropped the link, sprite and
+  index of a relation written with named arguments.
+- `acl --fix` could make two systems depend on each other by putting the
+  new ACL into one of them.
+- `--fix` lost the link, properties and tags of a relation it moved or
+  merged, and could pick an ACL as the API to reach a database through.
+- `crud --fix` could call a repo whose declaration was skipped because of
+  another fix, which rolled everything back.
+- `crud --fix` gave two databases such as `orders_db` and
+  `orders_database` one new repo name and rolled everything back.
+- `--fix` no longer refuses to reroute a call because of a cycle through
+  an external system, a person or an `async` relation.
+- `diff` reported the relations of a renamed system or container as
+  removed and added.
+- `diff` missed a tag that took the place of a repeated one.
+- A redirect that `--fix` held back still counted towards a cycle and
+  could block another one.
+- `check --fix` stopped on a backslash in PlantUML `$tags` and could not
+  fix a Structurizr source with `\n` in a relation description.
+- PlantUML: a boundary without an alias took the boundaries inside it out
+  of the tree. Its contents now move one level up, with a warning.
+- Structurizr: the `url` of a perspective became a second perspective in
+  generated DSL and in elements made from an archetype; `!identifiers
+Hierarchical` was read as flat.
+- Kubernetes: a blank `aact.element` gave an element without a name.
+- A boundary around a containment cycle was reported as a second cycle.
+- Line breaks and `%` in the message of a custom rule cut its GitHub
+  annotation short.
+- PlantUML: a relation that starts at a boundary was reported as
+  starting at an undeclared element.
+- PlantUML: an empty macro argument (`Container(api, "API", )`) and text
+  after `@enduml` were syntax errors.
+- Compose: files such as `compose.prod.yaml` or
+  `docker-compose-postgres.yml` are recognised by name, and a file that
+  uses YAML aliases more than 100 times loads.
+- `--fix` could route a call through a person or an external element,
+  ignored `acyclic: { includeAsync: true }`, and did not recognise an ACL
+  by the configured `acl.tag` and `acl.namePatterns`. `crud --fix` could
+  create a repo that `crud` reports, or tag one with a tag that is not in
+  `repoTags`.
+- `--fix` on Structurizr could add an element under the name of a sibling
+  or the identifier of a group, relationship or deployment node, also with
+  `!identifiers hierarchical`.
+- `--fix` broke files that start with a UTF-8 byte order mark.
+- `check --sarif` repeated related locations, and did not state the unit of
+  its columns.
+- `diff` could write a JSON Patch that does not apply.
+- PlantUML: quotes and backslashes were written in a form PlantUML
+  rejects, by `generate` and `--fix`. `CORP\user` and `"C:\temp\"` are read
+  as they are.
+- PlantUML: user macros named `Rel_…` were not expanded; fractions, absent
+  keys and numbers taken out of JSON, `%splitstr`, `%mod` and
+  `%function_exists` differed from PlantUML, and so did `\/` and `\u0041` in
+  JSON.
+- PlantUML: `[component]`, `() interface`, `:actor:`, `restore`, `==>` and
+  other arrows, `(use case)`, `a "1" --> b`, parentheses, quotes and
+  apostrophes in an unquoted text and an empty `$techn=` were syntax errors.
+  An unquoted `getOrders()` was lost. `/'` and `@enduml` inside a quoted text ended it.
+- PlantUML: `AddProperty` rows before a boundary went to the boundary
+  instead of the next element. `generate` lost the technology of people and
+  systems, and wrote a person with contents as a system.
+- PlantUML: `Rel_` with named arguments, a relation without both ends and an
+  element without an alias disappeared without a word. The first is read,
+  the others are reported.
+- PlantUML: a syntax error could list over a hundred expected tokens, and a
+  macro name without parentheses crashed the loader.
+- Structurizr: `!include` in a comment was followed; included directories
+  are now read recursively, links too, in the order of Structurizr.
+  Braces after `workspace` and `model` are optional, and so are blocks of
+  `!plugin` and `!script`.
+- Structurizr: archetypes lost unquoted and text-block values, and put their
+  tags last. `!elements "->a"` now follows implied relationships, and a
+  `group` inside a component is read. An arrow behind an attribute
+  (`element.type==Container->`) was taken for a part of the value.
+- Structurizr: a keyword as an unquoted value, such as the technology
+  `configuration` or the tag `enterprise`, dropped the block behind it or
+  stopped the file from loading. `=` and arrows may be values as well.
+- `generate --format structurizr` crashed on a perspective without a
+  description, dropped a group named like the one around its system, and
+  joined nested groups without declaring `structurizr.groupSeparator`.
+- Compose: `${NAME:-default}` and `$$` are resolved in every value, paths in
+  `include` and `extends` are relative to the right directory, parts of a
+  model declared in several files are merged, and a provider service keeps
+  its dependencies. A default may contain braces, and a service extended
+  from a file that is also included gets the variables of its own project.
+- Compose and Kubernetes: a host whose port is a variable without a value
+  (`postgres://db:${DB_PORT}/app`) gave no relation.
+- `generate` for Compose and Kubernetes quotes names and texts that their
+  YAML readers take for a number, a boolean or a date (`1_000`, `on`,
+  `2024-01-01`).
+- `generate --format compose` wrote names Docker rejects and a `$` that
+  Docker reads as a variable. Variables in `image` are kept.
+- Violations on a Compose `depends_on` list point at the item.
+- Kustomize: `tagSuffix`, `newTag` with `digest`, image names with a pattern
+  and the `allowNameChange` / `allowKindChange` options were ignored. A
+  pattern aact cannot read is reported (`kustomize-image-not-applied`).
+- Kubernetes: the replica pooler of a Zalando PostgreSQL was unknown.
+- `crud --fix` on Structurizr named the new repo before declaring it when
+  the relation stood inside the database (`api -> this`), and Structurizr
+  rejected the file.
+- Structurizr: a quote inside an unquoted word (`token"`, `it"s`) belongs
+  to the word. It stopped the file from loading or was lost.
+- Kustomize: a key written twice in `kustomization.yaml` stopped it from
+  loading; the last one counts, as in Kustomize.
+- PlantUML: two layout macros without parentheses in a row
+  (`LAYOUT_TOP_DOWN`, `LAYOUT_WITH_LEGEND`) stopped the file from loading.
+
 ## v3.2.0 — 2026-12-12
 
 > Windows test failures reported after 3.1.0 led to a wide audit:

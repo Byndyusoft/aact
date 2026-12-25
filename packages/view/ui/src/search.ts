@@ -1,4 +1,4 @@
-import { boundaryTypeLine, elementTypeLine } from "./layout";
+import { allRelations, boundaryTypeLine, elementTypeLine } from "./layout";
 import type { Model } from "./types.ts";
 
 /** Result groups, in the order they are listed. */
@@ -71,7 +71,8 @@ export const searchModel = (model: Model, query: string): SearchHit[] => {
     const p = parent.get(name);
     return p === undefined ? "" : (model.boundaries[p]?.label ?? p);
   };
-  const labelOf = (name: string): string => model.elements[name]?.label ?? name;
+  const labelOf = (name: string): string =>
+    model.elements[name]?.label ?? model.boundaries[name]?.label ?? name;
 
   const scored: { hit: SearchHit; score: number; order: number }[] = [];
   let order = 0;
@@ -112,22 +113,20 @@ export const searchModel = (model: Model, query: string): SearchHit[] => {
       `${b.label}\n${b.name}`.toLowerCase(),
     );
   }
-  for (const e of Object.values(model.elements)) {
-    for (const r of e.relations) {
-      const ends = `${labelOf(e.name)} → ${labelOf(r.to)}`;
-      consider(
-        {
-          kind: "relation",
-          from: e.name,
-          to: r.to,
-          group: "Relationships",
-          label: r.description || ends,
-          typeLine: r.technology ?? "",
-          within: r.description ? ends : "",
-        },
-        `${r.description ?? ""}\n${r.technology ?? ""}\n${ends}`.toLowerCase(),
-      );
-    }
+  for (const { from, relation: r } of allRelations(model)) {
+    const ends = `${labelOf(from)} → ${labelOf(r.to)}`;
+    consider(
+      {
+        kind: "relation",
+        from,
+        to: r.to,
+        group: "Relationships",
+        label: r.description || ends,
+        typeLine: r.technology ?? "",
+        within: r.description ? ends : "",
+      },
+      `${r.description ?? ""}\n${r.technology ?? ""}\n${ends}`.toLowerCase(),
+    );
   }
 
   const byGroup = new Map<SearchGroup, typeof scored>();

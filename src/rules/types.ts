@@ -1,5 +1,7 @@
 import type { FormatSyntax } from "../formats/types";
 import type { Model, SourceLocation } from "../model";
+import type { AclOptions } from "./acl";
+import type { AcyclicOptions } from "./acyclic";
 import type { PlannedRelations } from "./lib/boundaryUtils";
 
 /**
@@ -125,6 +127,30 @@ export interface FixContext<O = unknown> {
    * need it; without it they withhold the fix.
    */
   readonly readSource?: (file: string) => string | undefined;
+  /**
+   * Position of a source offset in the text as it was read, included files
+   * in place. An element has to be declared before a relation names it, so
+   * fixes compare declarations of different files with it.
+   */
+  readonly readingOrder?: (file: string, offset: number) => number | undefined;
+  /**
+   * Lower-cased names the source declares, also of what is not in the model
+   * (`FormatSyntax.identifiersDeclared`).
+   */
+  readonly declaredNames?: () => ReadonlySet<string>;
+  /**
+   * Options of other rules that are enabled, for a fix that must not trade
+   * its violation for one of theirs. A rule that is off, or has no options,
+   * is absent: its defaults apply.
+   */
+  readonly otherRules?: OtherRuleOptions;
+}
+
+export interface OtherRuleOptions {
+  /** What closes a cycle: with `includeAsync`, `async` relations too. */
+  readonly acyclic?: AcyclicOptions;
+  /** What an ACL looks like. */
+  readonly acl?: AclOptions;
 }
 
 /**
@@ -154,6 +180,30 @@ export interface RuleExample {
   readonly note?: string;
 }
 
+/**
+ * Validator for a rule's options: the part of the Standard Schema v1
+ * interface (https://standardschema.dev) aact calls. Valibot, Zod 3.24+
+ * and ArkType schemas implement it, so a rule can use any of them as is.
+ */
+export interface RuleOptionsSchema {
+  readonly "~standard": {
+    readonly version: 1;
+    readonly vendor: string;
+    readonly validate: (
+      value: unknown,
+    ) => RuleOptionsResult | Promise<RuleOptionsResult>;
+  };
+}
+
+export type RuleOptionsResult =
+  | { readonly value: unknown; readonly issues?: never }
+  | { readonly issues: readonly RuleOptionsIssue[] };
+
+export interface RuleOptionsIssue {
+  readonly message: string;
+  readonly path?: readonly (PropertyKey | { readonly key: PropertyKey })[];
+}
+
 export interface RuleDefinition<O = unknown> {
   readonly name: string;
   /** Human-readable one-liner — for CLI `rule list`, JSON envelopes,
@@ -180,6 +230,15 @@ export interface RuleDefinition<O = unknown> {
    * formal ADR yet.
    */
   readonly adrPath?: string;
+  /**
+   * Schema of a custom rule's options. With it, aact rejects a wrong
+   * `rules.<name>` entry when the config loads (exit code 2) and hands
+   * `check` / `fix` the schema's output, defaults applied. `<name>: true`
+   * passes no options, so the rule needs its own defaults too. Without a
+   * schema the options reach the rule unchecked. Built-in rules don't need one:
+   * the config schema covers them.
+   */
+  readonly optionsSchema?: RuleOptionsSchema;
   // Method syntax (не arrow property) — bivariant под strictFunctionTypes,
   // чтобы typed RuleDefinition<O> упаковывался в RuleDefinition[] arrays
   // (customRules, registry) без манипуляций.

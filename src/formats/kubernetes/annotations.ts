@@ -19,6 +19,9 @@ import type { KubernetesLoadOptions, ResolvedAnnotationKeys } from "./types";
  *     aact.link: "https://docs/..."      # doc link
  *     aact.skip: "true"                  # exclude from Model
  *     aact.depends-on: "orders-db,cache" # explicit Relations (CSV)
+ *
+ * On a Namespace the same keys describe the boundary: `element` (its
+ * name), `kind`, `label`, `description`, `tags`, `link`.
  */
 
 export const resolveAnnotationKeys = (

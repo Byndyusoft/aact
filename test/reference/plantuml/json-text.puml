@@ -1,0 +1,19 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+!$services = [
+  { "id": "orders", "about": "Handles \"new\" orders" },
+  { "id": "size", "about": "5\", wide" },
+  { "id": "quoted", "about": "\"all\"" },
+  { "id": "folder", "about": "C:\\data" },
+  { "id": "coded", "about": "\u00e9t\u00e9 on\/off" }
+]
+!foreach $s in $services
+Container($s.id, "Service", "Go", $s.about)
+!endfor
+!unquoted procedure $svc($name, $about)
+Container($name, $about)
+!endprocedure
+!$o = {"id": "mail", "about": "says \"hi, there\" now"}
+$svc($o.id, $o.about)
+Rel(orders, mail, $o.about)
+@enduml

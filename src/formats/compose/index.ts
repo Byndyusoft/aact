@@ -43,6 +43,8 @@ export const composeLoadOptionsSchema = v.strictObject({
   skip: optionalStrings,
   overrides: optionalStrings,
   profiles: optionalStrings,
+  envFiles: optionalStrings,
+  envRelations: v.optional(v.boolean()),
   providers: v.optional(v.strictObject({ defaultTags: optionalStrings })),
   models: v.optional(
     v.strictObject({
@@ -70,10 +72,15 @@ export const composeLoadOptionsSchema = v.strictObject({
  * autofix'ов; правила работают на DSL/PUML, compose это IaC mirror.
  *
  * Load coverage:
- *  - services (`image` + `build` + `depends_on` + `labels` + `profiles`)
+ *  - services (`image` + `build` + `depends_on` + `labels`)
+ *  - relations из `environment` и `env_file` (URL, `host:port`,
+ *    `*_HOST`) и `links`
+ *  - `${NAME}` из `.env` или файлов из опции `envFiles`
+ *  - `overrides` (как `-f base -f override`) и `profiles` options
  *  - provider services (Compose Spec 2026 extension) → external System
  *  - top-level `models:` (AI models 2026) → external System + relations
  *  - `include:` рекурсивная композиция с cycle detection
+ *  - `extends:` из того же или другого файла, `!reset` / `!override`
  *  - Aact labels conventions (default prefix `aact`):
  *      aact.element / aact.kind / aact.label / aact.description /
  *      aact.technology / aact.tags / aact.external / aact.link
@@ -86,25 +93,25 @@ export const composeLoadOptionsSchema = v.strictObject({
  *    эмитятся — Model их не моделирует, dev-команда дополняет руками.
  *
  * Limits (Phase 1 → расширим если будет реальный запрос):
- *  - `extends:` — info ModelIssue, base service skipped
- *  - `overrides` option — accepted but ignored (phase 1.5)
- *  - `profiles` option — accepted but ignored (phase 1.5)
+ *  - переменные shell не подставляются: модель не должна зависеть от
+ *    того, кто её загружает
  *  - networks / volumes / configs / secrets / develop — silently ignored
  *  - `version` top-level — info ModelIssue (obsolete in current spec)
  */
 /**
- * 4 канонических имени по Compose Spec (auto-discovery приоритет
- * соответствует docker docs): `compose.yaml` > `compose.yml` >
- * `docker-compose.yaml` > `docker-compose.yml`. Override-файлы
- * (`compose.override.yaml`, env-specific `compose.prod.yaml` и т.д.)
- * пользователь подключает через `source.type: "compose"` явно —
- * auto-detect не угадывает их потому что они не stand-alone проекты.
+ * 4 канонических имени по Compose Spec и их варианты
+ * (`docker-compose-postgres.yml`, `compose.prod.yaml`): путь к файлу
+ * пользователь даёт сам, так что имя лишь подсказывает формат.
  */
 const COMPOSE_FILENAMES: readonly string[] = Object.freeze([
   "compose.yaml",
   "compose.yml",
   "docker-compose.yaml",
   "docker-compose.yml",
+  "compose[.-]*.yaml",
+  "compose[.-]*.yml",
+  "docker-compose[.-]*.yaml",
+  "docker-compose[.-]*.yml",
 ]);
 
 export const composeFormat: Format = {

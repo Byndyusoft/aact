@@ -61,14 +61,13 @@ export interface StructurizrProperties {
  */
 export interface StructurizrPerspective {
   name?: string;
-  description: string;
+  description?: string;
   value?: string;
   url?: string;
 }
 
 export type StructurizrPerspectives =
-  | StructurizrPerspective[]
-  | Record<string, StructurizrPerspective>;
+  StructurizrPerspective[] | Record<string, StructurizrPerspective>;
 
 export interface StructurizrPerson {
   id: string;

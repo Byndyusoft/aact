@@ -1,0 +1,68 @@
+{
+  "model": {
+    "people": [
+      {
+        "group": "Outer",
+        "id": "5",
+        "name": "User",
+        "properties": {
+          "structurizr.dsl.identifier": "user"
+        },
+        "relationships": [
+          {
+            "description": "uses",
+            "destinationId": "3",
+            "id": "6",
+            "sourceId": "5",
+            "tags": "Relationship"
+          }
+        ],
+        "tags": "Element,Person"
+      }
+    ],
+    "properties": {
+      "structurizr.groupSeparator": "/"
+    },
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "components": [
+              {
+                "group": "Core/a.jar",
+                "id": "3",
+                "name": "Loader",
+                "properties": {
+                  "structurizr.dsl.identifier": "load"
+                },
+                "tags": "Element,Component"
+              },
+              {
+                "group": "Core",
+                "id": "4",
+                "name": "Saver",
+                "properties": {
+                  "structurizr.dsl.identifier": "save"
+                },
+                "tags": "Element,Component"
+              }
+            ],
+            "id": "2",
+            "name": "API",
+            "properties": {
+              "structurizr.dsl.identifier": "api"
+            },
+            "tags": "Element,Container"
+          }
+        ],
+        "group": "Outer/Inner",
+        "id": "1",
+        "name": "Shop",
+        "properties": {
+          "structurizr.dsl.identifier": "shop"
+        },
+        "tags": "Element,Software System"
+      }
+    ]
+  }
+}

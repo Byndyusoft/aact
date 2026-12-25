@@ -90,7 +90,9 @@ The accepted architecture is:
 2. **Anchor by identity.** Elements and boundaries with the same name
    match directly. Relations match as a multiset on
    `(from, to, technology)`, so repeated dynamic-view steps and
-   parallel transports survive.
+   parallel transports survive. Among several with the same triple,
+   those that do not differ at all pair first, whatever their order in
+   the file, and the rest pair by position.
 3. **Match unmatched nodes by role-aware similarity.** Removed and
    added elements are only paired within the same C4 `kind`. The
    current v3 score combines name, label, technology, external flag,

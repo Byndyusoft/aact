@@ -48,7 +48,12 @@ export const unionModel = (
   for (const name of removedBoundaries) {
     const b = baseline.boundaries[name];
     if (!b || boundaries[name]) continue;
-    boundaries[name] = { ...b, elementNames: [], boundaryNames: [] };
+    boundaries[name] = {
+      ...b,
+      elementNames: [],
+      boundaryNames: [],
+      relations: [],
+    };
   }
   for (const name of removedElements) {
     const e = baseline.elements[name];
@@ -78,25 +83,29 @@ export const unionModel = (
   // Outgoing relations of removed elements, then removed relations
   // between elements that still exist.
   const addRelation = (from: string, rel: Relation): void => {
-    const source = elements[from];
-    if (!source || !elements[rel.to]) return;
-    if (source.relations.some((r) => r.to === rel.to)) return;
-    elements[from] = { ...source, relations: [...source.relations, rel] };
+    const source = elements[from] ?? boundaries[from];
+    if (!source || !(elements[rel.to] ?? boundaries[rel.to])) return;
+    if (source.relations?.some((r) => r.to === rel.to)) return;
+    const relations = [...(source.relations ?? []), rel];
+    if (elements[from]) elements[from] = { ...elements[from], relations };
+    else boundaries[from] = { ...boundaries[from]!, relations };
   };
-  for (const name of removedElements) {
-    for (const rel of baseline.elements[name]?.relations ?? []) {
+  const removedNodes = new Set([...removedElements, ...removedBoundaries]);
+  const before = { ...baseline.boundaries, ...baseline.elements };
+  for (const name of removedNodes) {
+    for (const rel of before[name]?.relations ?? []) {
       addRelation(name, rel);
     }
   }
   for (const { from, to } of removedRelations) {
-    const rel = baseline.elements[from]?.relations.find((r) => r.to === to);
+    const rel = before[from]?.relations?.find((r) => r.to === to);
     if (rel) addRelation(from, rel);
   }
   // Relations from current elements to removed ones.
-  for (const name of removedElements) {
-    for (const [from, e] of Object.entries(baseline.elements)) {
-      if (removedElements.has(from)) continue;
-      const rel = e.relations.find((r) => r.to === name);
+  for (const name of removedNodes) {
+    for (const [from, e] of Object.entries(before)) {
+      if (removedNodes.has(from)) continue;
+      const rel = e.relations?.find((r) => r.to === name);
       if (rel) addRelation(from, rel);
     }
   }

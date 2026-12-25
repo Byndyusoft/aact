@@ -4,6 +4,7 @@ import type {
   Element,
   ElementKind,
   Model,
+  Relation,
   SourceLocation,
 } from "../../src/model";
 import { buildModel } from "../../src/model";
@@ -29,6 +30,7 @@ export interface RelationSpec {
   readonly description?: string;
   readonly technology?: string;
   readonly tags?: readonly string[];
+  readonly sprite?: string;
   readonly order?: number;
   readonly link?: string;
   readonly properties?: Readonly<Record<string, string>>;
@@ -50,7 +52,11 @@ export interface BoundarySpec {
   readonly tags?: readonly string[];
   readonly elementNames?: readonly string[];
   readonly boundaryNames?: readonly string[];
+  /** Relations written on the boundary itself. */
+  readonly relations?: readonly RelationSpec[];
   readonly link?: string;
+  readonly role?: Boundary["role"];
+  readonly technology?: string;
 }
 
 // Synthetic SourceLocation factory — every node gets one so range-based
@@ -70,6 +76,19 @@ const synthRange = (file = "synth.puml"): SourceLocation => {
   };
 };
 
+const makeRelations = (specs: readonly RelationSpec[]): Relation[] =>
+  specs.map((r) => ({
+    to: r.to,
+    description: r.description,
+    technology: r.technology,
+    tags: r.tags ?? [],
+    sprite: r.sprite,
+    order: r.order,
+    properties: r.properties,
+    link: r.link,
+    sourceLocation: r.sourceLocation ?? synthRange(),
+  }));
+
 const makeElement = (spec: ElementSpec): Element => ({
   name: spec.name,
   label: spec.label ?? spec.name,
@@ -79,16 +98,7 @@ const makeElement = (spec: ElementSpec): Element => ({
   technology: spec.technology,
   tags: spec.tags ?? [],
   sprite: spec.sprite,
-  relations: (spec.relations ?? []).map((r) => ({
-    to: r.to,
-    description: r.description,
-    technology: r.technology,
-    tags: r.tags ?? [],
-    order: r.order,
-    properties: r.properties,
-    link: r.link,
-    sourceLocation: r.sourceLocation ?? synthRange(),
-  })),
+  relations: makeRelations(spec.relations ?? []),
   link: spec.link,
   properties: spec.properties,
   sourceLocation: spec.sourceLocation ?? synthRange(),
@@ -102,7 +112,10 @@ const makeBoundary = (spec: BoundarySpec): Boundary => ({
   tags: spec.tags ?? [],
   elementNames: spec.elementNames ?? [],
   boundaryNames: spec.boundaryNames ?? [],
+  ...(spec.relations ? { relations: makeRelations(spec.relations) } : {}),
   link: spec.link,
+  ...(spec.role ? { role: spec.role } : {}),
+  ...(spec.technology ? { technology: spec.technology } : {}),
 });
 
 export interface ModelSpec {

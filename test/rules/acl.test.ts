@@ -631,18 +631,17 @@ describe("aclRule.fix — one ACL per external system", () => {
     ]);
   });
 
-  it("puts the ACL in front of a BiRel both ways", async () => {
+  it("keeps a BiRel between the ACL and the external system only", async () => {
     const { content, edges, after } = await fixAll([
       'Container(billing, "Billing")',
       'System_Ext(crm, "CRM")',
       'BiRel(billing, crm, "sync", "gRPC")',
     ]);
-    expect(content).toContain('BiRel(billing, crm_acl, "sync")');
+    expect(content).toContain('\nRel(billing, crm_acl, "sync")');
     expect(content).toContain('BiRel(crm_acl, crm, "sync", "gRPC")');
     expect(edges.toSorted()).toEqual([
       "billing->crm_acl",
       "crm->crm_acl",
-      "crm_acl->billing",
       "crm_acl->crm",
     ]);
     expect(aclRule.check(after)).toEqual([]);

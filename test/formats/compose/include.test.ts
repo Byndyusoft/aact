@@ -79,7 +79,7 @@ describe("resolveIncludes — include chain", () => {
     expect(result.issues).toEqual([]);
   });
 
-  it("multi-path long-form include picks first path", async () => {
+  it("a list of paths in one include loads every file, later ones as overrides", async () => {
     const dir = await makeDir();
     const child1 = join(dir, "child1.yml");
     const child2 = join(dir, "child2.yml");
@@ -92,8 +92,9 @@ describe("resolveIncludes — include chain", () => {
       "utf8",
     );
     const result = await resolveIncludes(entry);
-    // Only the first include path is loaded — child2 stays absent.
-    expect(result.files.map((f) => f.file)).toEqual([child1, entry]);
+    expect(result.files.map((f) => f.file)).toEqual([child1, child2, entry]);
+    expect(result.project).toEqual([result.files[2]]);
+    expect(result.project[0].includes).toEqual([result.files.slice(0, 2)]);
   });
 });
 
@@ -234,6 +235,35 @@ describe("resolveIncludes — YAML errors and merge keys", () => {
     // where the dependency is actually written.
     expect(relation.sourceLocation?.file).toBe(file);
     expect(relation.sourceLocation?.start.line).toBe(4);
+  });
+
+  it("locates the items of a depends_on list", async () => {
+    const file = join(await makeDir(), "compose.yml");
+    const source = [
+      "x-common: &common",
+      "  depends_on: [mq]",
+      "services:",
+      "  api:",
+      "    depends_on:",
+      "      - db # main",
+      '      - "web"',
+      "  web: { <<: *common }",
+      "  db: {}",
+      "  mq: {}",
+    ].join("\n");
+    await writeFile(file, source, "utf8");
+    const { model } = await load(file);
+    const written = (name: string) =>
+      model.elements[name].relations.map(({ to, sourceLocation: at }) => [
+        to,
+        at?.start.line,
+        at && source.slice(at.start.offset, at.end.offset),
+      ]);
+    expect(written("api")).toEqual([
+      ["db", 6, "db"],
+      ["web", 7, '"web"'],
+    ]);
+    expect(written("web")).toEqual([["mq", 2, "mq"]]);
   });
 });
 

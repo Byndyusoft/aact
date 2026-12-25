@@ -22,14 +22,10 @@ exit-коды. aact в этой связке — **детерминирован�
   "command": "check", // check | model | analyze | diff | rule list | …
   "ok": false, // === (exitCode === 0)
   "exitCode": 1, // 0 чисто · 1 нарушения/изменения · 2 ошибка инструмента
-  "data": {
-    /* пер-командная форма (см. ниже) */
-  },
-  "diagnostics": [
-    /* проблемы загрузчика / инструмента */
-  ],
+  "data": {/* пер-командная форма (см. ниже) */},
+  "diagnostics": [/* проблемы загрузчика / инструмента */],
   "meta": {
-    "aactVersion": "3.2.0", // версия установленного aact
+    "aactVersion": "3.3.0", // версия установленного aact
     "durationMs": 33,
     "configPath": null, // абсолютный путь к aact.config.ts или null
     "source": "/abs/path/architecture.dsl",
@@ -55,12 +51,16 @@ Model, что видят правила**, — так что reasoning аген�
 "data": {
   "model": {
     "elements": { /* по имени: { name, kind, external, technology, tags, relations[…] } */ },
-    "boundaries": { /* по имени: { kind, elementNames[], boundaryNames[] } */ },
+    "boundaries": { /* по имени: { kind, elementNames[], boundaryNames[], relations?[] } */ },
     "rootBoundaryNames": ["shop"]
   },
   "issues": [ /* типизированные проблемы загрузчика: dangling-relation, … */ ]
 }
 ```
+
+`relations` есть у boundary, когда связь написана на самой системе или контейнере
+со вложенными элементами (`shop → crm`). `to` любой связи может указывать и на
+элемент, и на boundary.
 
 Источник — **позиционно**: `aact model architecture.dsl` или `aact model ./k8s/`
 (директория автодетектится как kubernetes), конфиг не нужен.
@@ -91,6 +91,12 @@ Model, что видят правила**, — так что reasoning аген�
   "suggestedFixes": [ /* range-based правки, применимые через --fix */ ]
 }
 ```
+
+С `--dry-run` в `data` есть `fixPlan` — к чему приведёт `--fix`:
+`violations[i].outcome` (`resolved` / `changed` / `unchanged`, индексы те же, что у
+`data.violations`), `introduced` (новые нарушения от самих правок) и `result`
+(`rolledBack` — `--fix` откажется от плана и ничего не запишет). Поля нет, когда
+применять нечего.
 
 `summary.passed`/`failed` считают **правила**, `violations` — **находки**.
 `ruleId` совпадает с `result.ruleId` в SARIF и с `rules[].ruleId` — джойнить по

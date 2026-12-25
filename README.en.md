@@ -175,6 +175,8 @@ Integration test scenarios (for package developers, run via `vitest`):
 ## Documentation
 
 - [Pattern catalogue](patterns.md) — principles and patterns with worked test examples
+- [Guides](docs/guides/) — modeling, CI, custom rules, diff (in Russian)
+- [Reference](docs/reference/) — rules, commands, formats (generated from the code)
 - [ADRs](ADRs/) — Architecture Decision Records
 - [Roadmap](roadmap.md) — what's planned
 - [AGENTS.md](AGENTS.md) — instructions for AI coding agents working on aact

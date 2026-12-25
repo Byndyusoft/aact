@@ -9,10 +9,15 @@ allowBuilds:
 
 # Dev-tooling only (nothing here ships in the published packages): patched
 # releases of transitive deps that eslint-plugin-boundaries, -sonarjs,
-# ts-json-schema-generator and stryker still pin to vulnerable versions. Same major each time;
-# drop an entry once its parent upgrades on its own.
+# ts-json-schema-generator, stryker and unbuild (svgo) still pin to
+# vulnerable versions. minimatch, glob, css-what and domutils have no fix in the
+# pinned major, so these go one or more majors up. Drop an entry once its
+# parent upgrades on its own.
 overrides:
   handlebars: ^4.7.10
   qs: ^6.16.1
-  "minimatch@>=10.0.0 <10.2.3": ^10.2.3
+  "minimatch@>=10.0.0 <11.0.10": ^11.0.10
   "glob@>=9.0.0 <14.0.2": ^14.0.2
+  "css-what@>=7.0.0 <8.1.0": ^8.1.0
+  "domutils@<4.0.3": ^4.0.3
+  "semver@>=7.0.0 <7.8.6": ^7.8.6

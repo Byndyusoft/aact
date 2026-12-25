@@ -11,17 +11,14 @@
  *   1. Every node carries `range: SourceLocation` — mandatory.
  *   2. Discriminated union on `kind`.
  *   3. 1-to-1 with the Model contract per Phase 0 inventory.
- *   4. Opaque / out-of-scope material lives under `OpaqueMacroCall`
- *      or `InfoIssueMacroCall`.
+ *   4. Opaque / out-of-scope material never gets here: `preParse.ts`
+ *      blanks it before the lexer.
  *   5. No semantic validation here.
  *
  * Conceptual model. A C4-PlantUML source is a sequence of `@startuml
  * ... @enduml` diagrams; each diagram is a sequence of statements. A
- * statement is either a macro call (`Container(...)`, `Rel(...)`,
- * `Container_Boundary(...) { ... }`) or a preprocessor directive
- * (`!include`, `!define`, `!if`/`!else`, ...). The C4 macro layer
- * sits on top of plain PlantUML — anything the lexer does not
- * recognise as a C4 macro or directive is tokenized-and-ignored.
+ * statement is a macro call (`Container(...)`, `Rel(...)`,
+ * `Container_Boundary(...) { ... }`).
  *
  * Reference: see grammar.md sections cited in each node's JSDoc.
  */
@@ -33,11 +30,6 @@ import type { SourceLocation } from "../../../model";
 interface AstNodeBase {
   readonly kind: string;
   readonly range: SourceLocation;
-}
-
-/** See Structurizr ast.ts for the recovery semantics — identical here. */
-interface RecoverableNode extends AstNodeBase {
-  readonly recovered?: true;
 }
 
 // ── File ────────────────────────────────────────────────────────────────
@@ -56,29 +48,23 @@ export interface FileNode extends AstNodeBase {
  * `@startuml [name] ... @enduml`. The `name` slot is optional and may
  * be a bare identifier, a quoted string, or a path-like token.
  */
-export interface DiagramNode extends RecoverableNode {
+export interface DiagramNode extends AstNodeBase {
   readonly kind: "diagram";
   readonly name?: DiagramName;
   readonly statements: readonly DiagramStatement[];
 }
 
-/** `name` token after `@startuml` — three accepted forms. */
+/** `name` token after `@startuml`. */
 export interface DiagramName extends AstNodeBase {
   readonly kind: "diagramName";
   /** As written, unescaped (quotes stripped if quoted). */
   readonly value: string;
   /** Token form actually used by the source. */
-  readonly form: "identifier" | "string" | "path";
+  readonly form: "identifier" | "string";
 }
 
 export type DiagramStatement =
-  | ElementMacro
-  | BoundaryMacro
-  | RelationMacro
-  | LayoutMacro
-  | PreprocessorDirective
-  | OpaqueMacroCall
-  | InfoIssueMacroCall;
+  ElementMacro | BoundaryMacro | RelationMacro | LayoutMacro;
 
 // ── Element macros (Person / System / Container / Component) ───────────
 
@@ -130,12 +116,17 @@ export type ElementMacroName =
  * (Context has no `$techn` slot; Container/Component do). `toModel`
  * disambiguates via `macroName`.
  */
-export interface ElementMacro extends RecoverableNode {
+export interface ElementMacro extends AstNodeBase {
   readonly kind: "elementMacro";
   readonly macroName: ElementMacroName;
   readonly positionals: readonly ArgumentValue[];
   readonly namedArgs: readonly NamedArg[];
   readonly unknownNamedArgs: readonly NamedArg[];
+  /** The `{ … }` after the call; `range` above ends before it. */
+  readonly body?: {
+    readonly range: SourceLocation;
+    readonly children: readonly DiagramStatement[];
+  };
 }
 
 // ── Boundary macros (open a `{ ... }` block) ───────────────────────────
@@ -148,10 +139,7 @@ export interface ElementMacro extends RecoverableNode {
  * concept of "component boundary" exists in the C4 model).
  */
 export type BoundaryMacroName =
-  | "Enterprise_Boundary"
-  | "System_Boundary"
-  | "Container_Boundary"
-  | "Boundary"; // generic, has $type slot
+  "Enterprise_Boundary" | "System_Boundary" | "Container_Boundary" | "Boundary"; // generic, has $type slot
 
 /**
  * Boundary macro signature (per grammar.md §1.2 Boundary macros):
@@ -167,7 +155,7 @@ export type BoundaryMacroName =
  * `children` carries the nested statements inside the `{ ... }`
  * block — nested elements, nested boundaries, relations.
  */
-export interface BoundaryMacro extends RecoverableNode {
+export interface BoundaryMacro extends AstNodeBase {
   readonly kind: "boundaryMacro";
   readonly macroName: BoundaryMacroName;
   readonly positionals: readonly ArgumentValue[];
@@ -199,7 +187,7 @@ export interface BoundaryMacro extends RecoverableNode {
  * pairs. `RelIndex` has all 12 directional + neighbor + back +
  * back-neighbor combinations.
  */
-export interface RelationMacro extends RecoverableNode {
+export interface RelationMacro extends AstNodeBase {
   readonly kind: "relationMacro";
   readonly macroName: string;
   /** Bidirectional (`BiRel` family) or unidirectional. */
@@ -230,77 +218,6 @@ export interface LayoutMacro extends AstNodeBase {
   readonly kind: "layoutMacro";
   readonly macroName: string;
   readonly positionals: readonly ArgumentValue[];
-}
-
-// ── Preprocessor directives ─────────────────────────────────────────────
-
-export type PreprocessorDirective = IncludeDirective | PuTokenIgnore;
-
-/**
- * `!include <url|path>` — inlines another `.puml` file. `!includeurl`
- * is a legacy alias accepted for compatibility. URLs are recognised
- * but NOT fetched — they are marker tokens declaring the C4-PlantUML
- * dialect. See grammar.md §1.x Preprocessor.
- */
-export interface IncludeDirective extends AstNodeBase {
-  readonly kind: "include";
-  /** Whether the source used the legacy `!includeurl` spelling. */
-  readonly legacyUrlSpelling: boolean;
-  readonly target: StringLiteral;
-}
-
-/**
- * Any other preprocessor directive — `!define`, `!procedure`,
- * `!function`, `!unquoted procedure`, `!unquoted function`,
- * `!endprocedure`, `!endfunction`, `!if`, `!else`, `!elseif`,
- * `!endif`, `!ifndef`, `!variable_exists`, `!return`, `!global`. The
- * lexer recognises them; the parser captures the directive name and
- * raw body without interpretation. See grammar.md §1.x Preprocessor.
- *
- * The C4-PlantUML stdlib itself uses `!if`/`!variable_exists`/etc.
- * (e.g. `C4_Dynamic.puml:2`) so the parser MUST handle these
- * gracefully or it will choke on `!include` of the stdlib.
- */
-export interface PuTokenIgnore extends AstNodeBase {
-  readonly kind: "preprocessorTokenIgnore";
-  /** The `!` directive name as written (e.g. `!define`). */
-  readonly name: string;
-  readonly rawContent: string;
-}
-
-// ── Opaque and info-issue macro calls ──────────────────────────────────
-
-/**
- * Macros the parser recognises but does not interpret —
- * `LAYOUT_*`, `HIDE_STEREOTYPE`, `SHOW_LEGEND` family,
- * `SetPropertyHeader` / `AddProperty` / `WithoutPropertyHeader`,
- * `AddElementTag` / `AddRelTag` / `AddBoundaryTag` family,
- * `UpdateElementStyle` / `UpdateRelStyle` / `Update*BoundaryStyle`
- * family, `SET_SKETCH_STYLE`, `SetDefaultLegendEntries`,
- * `UpdateLegendTitle`. Captured for raw round-trip via
- * `LoadResult.raw`. See grammar.md §2.
- */
-export interface OpaqueMacroCall extends AstNodeBase {
-  readonly kind: "opaqueMacroCall";
-  readonly macroName: string;
-  readonly positionals: readonly ArgumentValue[];
-  readonly namedArgs: readonly NamedArg[];
-}
-
-/**
- * `C4_Deployment` family — `Deployment_Node`, `Node`, `Node_L`,
- * `Node_R`, `Deployment_Node_L`, `Deployment_Node_R`. Recognised so a
- * legal C4-PUML file does not crash, but `toModel` emits
- * `ModelIssue` severity=info ("deployment view is outside aact's
- * C4 scope; ignored"). See grammar.md §3.
- */
-export interface InfoIssueMacroCall extends RecoverableNode {
-  readonly kind: "infoIssueMacroCall";
-  readonly macroName: string;
-  readonly positionals: readonly ArgumentValue[];
-  readonly namedArgs: readonly NamedArg[];
-  /** Deployment macros may have a `{ ... }` body; captured raw. */
-  readonly rawBody?: string;
 }
 
 // ── Argument values ─────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import type { ElementKind } from "../../model";
+import type { Boundary, ElementKind } from "../../model";
 
 /**
  * Эвристика kind по `technology` / `name` для форматов без явного C4 macro
@@ -77,9 +77,38 @@ const words = (text: string): string => {
   return ` ${parts.join(" ")} `;
 };
 
+/** `PostgreSQL client`, `Kafka consumer`: talks to a store, is not one. */
+const USER_OF_A_STORE: ReadonlySet<string> = new Set(
+  "client clients consumer consumers driver exporter listener producer producers publisher sdk subscriber worker".split(
+    " ",
+  ),
+);
+
+/** `Oracle DB client`: the store's name goes on after its first word. */
+const STORE_NAME_ENDS: ReadonlySet<string> = new Set([
+  "database",
+  "db",
+  "streams",
+]);
+
+const isUserOfStore = (store: string, following: string): boolean => {
+  // Kafka Streams is a library; Redis and RabbitMQ Streams are the store.
+  if (store === "kafka" && following.startsWith("streams ")) return true;
+  const next = following.split(" ").find((word) => !STORE_NAME_ENDS.has(word));
+  return next !== undefined && USER_OF_A_STORE.has(next);
+};
+
 const matchesAny = (text: string, patterns: readonly string[]): boolean => {
-  const padded = words(text);
-  return patterns.some((p) => padded.includes(` ${p} `));
+  // A list is read item by item: `Node.js, Kafka`; `Pub & Sub` is one item.
+  const items = text.replaceAll(/\bpub\s*[&+]\s*sub\b/giu, "pub sub");
+  return items.split(/[,;|+&]/u).some((item) => {
+    const padded = words(item);
+    return patterns.some((p) => {
+      const at = padded.indexOf(` ${p} `);
+      if (at === -1) return false;
+      return !isUserOfStore(p, padded.slice(at + p.length + 2));
+    });
+  });
 };
 
 const hasTag = (
@@ -127,6 +156,36 @@ export const inferKindFromTechnology = (
   }
 
   return "Container";
+};
+
+/** The same for a container with nested elements, which is a `Boundary`. */
+export const inferBoundaryRole = (
+  technology?: string,
+  name?: string,
+  tags?: readonly string[],
+): Boundary["role"] => {
+  const kind = inferKindFromTechnology(technology, name, tags);
+  if (kind === "ContainerDb") return "database";
+  return kind === "ContainerQueue" ? "queue" : undefined;
+};
+
+/** The role of a `Container_Boundary`, which has no technology to tell it. */
+export const boundaryRoleByName = (
+  label: string,
+  name: string,
+  tags: readonly string[],
+): Boundary["role"] =>
+  inferBoundaryRole(undefined, label, tags) ??
+  inferBoundaryRole(undefined, name, tags);
+
+/** What a boundary keeps of the container it is: see `Boundary.role`. */
+export const storeFields = (
+  technology: string | undefined,
+  label: string,
+  tags: readonly string[],
+): Pick<Boundary, "role" | "technology"> => {
+  const role = inferBoundaryRole(technology, label, tags);
+  return { ...(role ? { role } : {}), ...(technology ? { technology } : {}) };
 };
 
 /**

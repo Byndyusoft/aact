@@ -466,6 +466,24 @@ describe("analyzeArchitecture", () => {
       expect(cycles.smallest).toEqual(["a", "b", "c"]);
     });
 
+    it("survives a call chain deeper than the stack", () => {
+      const N = 30_000;
+      const m = makeModel({
+        elements: Array.from({ length: N }, (_, i) => ({
+          name: `e${i}`,
+          kind: "Container" as const,
+          relations: [
+            ...(i + 1 < N ? [{ to: `e${i + 1}` }] : []),
+            ...(i === 2 ? [{ to: "e0" }] : []),
+          ],
+        })),
+      });
+      expect(analyzeArchitecture(m).report.cycles).toEqual({
+        count: 1,
+        smallest: ["e0", "e1", "e2"],
+      });
+    });
+
     it("returns count=0 / smallest=null when no cycles", () => {
       const m = makeModel({
         elements: [{ name: "a", relations: [{ to: "b" }] }, { name: "b" }],

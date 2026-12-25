@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import path from "pathe";
 
 import { computeDiff } from "../../../../src/diff";
-import { endOfOptions, loadBaseline } from "../../../../src/diff/baseline";
+import { loadBaseline } from "../../../../src/diff/baseline";
 
 // Real git repositories: a `<ref>:<path>` baseline must resolve relative
 // includes / directories against the ref's tree, never the working tree.
@@ -297,6 +297,56 @@ Rel(user, api, "uses")
     expect(Object.keys(result.model.elements)).toEqual(["orders"]);
   });
 
+  it("builds a kustomization with a base, patches and env files", async () => {
+    write(
+      "k8s/overlay/kustomization.yaml",
+      "resources: [../base]\nnamePrefix: p-\npatches: [{ path: ../patches/p.yaml }]\n",
+    );
+    write("k8s/base/Kustomization", "resources: [orders.yaml]\n");
+    write(
+      "k8s/base/orders.yaml",
+      "apiVersion: v1\nkind: Pod\nmetadata: { name: orders }\nspec: { containers: [{ name: a, image: nginx }] }\n",
+    );
+    write(
+      "k8s/patches/p.yaml",
+      "apiVersion: v1\nkind: Pod\nmetadata: { name: orders }\nspec: { containers: [{ name: a, image: postgres }] }\n",
+    );
+    commitAll();
+    const result = await loadBaseline({
+      arg: "HEAD:k8s/overlay",
+      sideLabel: "baseline",
+      cwd: repo,
+    });
+    expect(result.model.elements["p-orders"]?.kind).toBe("ContainerDb");
+  });
+
+  it("reads the .env and env_file of a compose file from the ref", async () => {
+    write("app/.env", "STORE=db\n");
+    write("app/api.env", "CACHE_HOST=cache\n");
+    write(
+      "app/compose.yaml",
+      `services:
+  db: { image: postgres }
+  cache: { image: redis }
+  api:
+    image: api
+    env_file: [{ path: api.env, required: false }, { path: none.env, required: false }]
+    environment: { STORE_HOST: "$STORE" }
+`,
+    );
+    commitAll();
+    write("app/.env", "STORE=cache\n");
+    const result = await loadBaseline({
+      arg: "HEAD:app/compose.yaml",
+      sideLabel: "baseline",
+      cwd: repo,
+    });
+    expect(result.model.elements.api?.relations.map((r) => r.to)).toEqual([
+      "db",
+      "cache",
+    ]);
+  });
+
   it("reports an include missing at the ref by its ref path", async () => {
     write("docs/c4/arch.puml", ENTRY);
     commitAll();
@@ -382,23 +432,6 @@ Rel(user, api, "uses")
       kind: "model.sourceNotFound",
       message: expect.stringContaining('must not start with "-"') as string,
     });
-  });
-});
-
-describe("endOfOptions", () => {
-  it.each([
-    ["git version 2.24.0", ["--end-of-options"]],
-    ["git version 2.54.0 (Apple Git-157)", ["--end-of-options"]],
-    ["git version 3.0.0", ["--end-of-options"]],
-    ["git version 2.23.4", []],
-    ["git version 1.99.0", []],
-    ["", []],
-  ])("%s → %j", (version, expected) => {
-    expect(endOfOptions(version)).toEqual(expected);
-  });
-
-  it("detects the installed git (cached)", () => {
-    expect(endOfOptions()).toEqual(endOfOptions());
   });
 });
 

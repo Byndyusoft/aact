@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 
 import path from "pathe";
 
+import { generate } from "../../../src/formats/structurizr/generate";
 import { load } from "../../../src/formats/structurizr/load";
 import type { LoadResult } from "../../../src/formats/types";
 
@@ -73,7 +74,8 @@ describe("structurizr workspace.json — edge cases", () => {
       external: true,
     });
     expect(model.elements["5"].external).toBe(true);
-    expect(codes(result)).toEqual(["relationship-destination-not-represented"]);
+    expect(model.elements["1"].relations[0].to).toBe("3");
+    expect(result.issues).toEqual([]);
   });
 
   it("reports colliding names instead of keeping one silently", async () => {
@@ -289,4 +291,25 @@ describe("structurizr workspace.json — edge cases", () => {
   ])("rejects %s with the JSON path", async (_, workspace, message) => {
     await expect(loadJson(workspace)).rejects.toThrow(message);
   });
+
+  it.each([
+    ["a list", [{ name: "Security" }]],
+    ["an object", { Security: {} }],
+  ])(
+    "reads a perspective without a description, writes one Structurizr accepts: %s",
+    async (_, perspectives) => {
+      const { model } = await loadJson({
+        model: { softwareSystems: [{ id: "1", name: "S", perspectives }] },
+      });
+      expect(model.elements["1"].properties).toEqual({
+        "perspective.Security": "",
+        "perspective.Security.value": "",
+      });
+      const { files, issues } = generate(model);
+      expect(files[0].content).toContain('Security "-" ""');
+      expect(issues).toEqual([
+        expect.objectContaining({ code: "texts-changed", subjects: ["1"] }),
+      ]);
+    },
+  );
 });

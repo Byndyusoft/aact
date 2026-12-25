@@ -1,15 +1,14 @@
 import type { Element } from "../../model";
-import { offsetsOutsideQuotes, textEdit } from "../_shared/textEdit";
+import { c4MacroName } from "../_shared/c4Mapping";
+import { textEdit } from "../_shared/textEdit";
 import type { FormatSyntax, RelationState, TextEdit } from "../types";
-import { quotePlantumlArg, quotePlantumlText } from "./strings";
+import { bindArguments, macroParams } from "./macros";
+import { opensQuoted, skipQuoted } from "./parser/preParse";
+import { escapeQuoted, quotePlantumlArg, quotePlantumlText } from "./strings";
 
 /** Person / System macros have no technology slot: `(alias, label, descr, …)`. */
-const isContextKind = (kind: Element["kind"]): boolean =>
+export const isContextKind = (kind: Element["kind"]): boolean =>
   kind === "Person" || kind === "System";
-
-/** C4-PUML macro for a kind: `ComponentDb` + external → `ComponentDb_Ext`. */
-const macroFor = (element: Element): string =>
-  element.external ? `${element.kind}_Ext` : element.kind;
 
 interface MacroArg {
   /** Offsets of the argument text, relative to the macro text. */
@@ -25,9 +24,13 @@ const macroArgs = (text: string): MacroArg[] | undefined => {
   const args: MacroArg[] = [];
   let depth = 0;
   let argStart = open + 1;
-  for (const i of offsetsOutsideQuotes(text, true)) {
-    if (i <= open) continue;
+  let i = open + 1;
+  while (i < text.length) {
     const ch = text[i];
+    if (opensQuoted(text, i)) {
+      i = skipQuoted(text, i);
+      continue;
+    }
     if (ch === "(") depth++;
     else if (ch === ")" && depth > 0) depth--;
     else if ((ch === "," && depth === 0) || i === text.length - 1) {
@@ -41,6 +44,7 @@ const macroArgs = (text: string): MacroArg[] | undefined => {
       });
       argStart = i + 1;
     }
+    i++;
   }
   return args;
 };
@@ -51,12 +55,34 @@ const macroArgs = (text: string): MacroArg[] | undefined => {
  */
 const isNamedArg = (arg: MacroArg): boolean => /^\$\w+\s*=(?!=)/.test(arg.text);
 
-/** `"a+b"` → `a+b`; `undefined` for an unquoted value (a constant etc.). */
-const unquote = (value: string): string | undefined => {
+/** The arguments of a call by parameter name; for one given by name, the
+ *  range is that of its value. */
+const bindMacroArgs = (
+  params: readonly string[],
+  args: readonly MacroArg[],
+): Map<string, MacroArg> =>
+  bindArguments(
+    params,
+    args.filter((a) => !isNamedArg(a)),
+    args
+      .filter((a) => isNamedArg(a))
+      .map((a) => {
+        const equals = a.text.indexOf("=");
+        const text = a.text.slice(equals + 1).trimStart();
+        return [
+          a.text.slice(1, equals).trimEnd(),
+          { start: a.end - text.length, end: a.end, text },
+        ] as const;
+      }),
+  );
+
+/** The text between the quotes, as written: PlantUML has no fixed set of
+ *  escapes to decode. `undefined` for an unquoted value (a constant etc.). */
+const insideQuotes = (value: string): string | undefined => {
   if (value === "") return "";
   if (value.length < 2 || !value.startsWith('"') || !value.endsWith('"'))
     return undefined;
-  return JSON.parse(value) as string;
+  return value.slice(1, -1);
 };
 
 const addTags = (
@@ -79,24 +105,17 @@ const addTags = (
     ),
   ];
 
-  const extend = (
-    arg: MacroArg,
-    valueStart: number,
-  ): TextEdit[] | undefined => {
-    const existing = unquote(text.slice(valueStart, arg.end).trim());
+  const slot = bindMacroArgs(
+    macroParams(/^\w+/.exec(text)?.[0] ?? ""),
+    args,
+  ).get("tags");
+  if (slot) {
+    const existing = insideQuotes(slot.text);
     if (existing === undefined) return undefined;
-    const value = [existing, ...tags].filter(Boolean).join("+");
-    return at(valueStart, arg.end, quotePlantumlArg(value));
-  };
-
-  const named = args.find((a) => isNamedArg(a) && /^\$tags\s*=/i.test(a.text));
-  if (named) return extend(named, named.start + named.text.indexOf("=") + 1);
-
-  const tagsIndex =
-    text.startsWith("Person") || text.startsWith("System") ? 4 : 5;
-  const positional = args.filter((a) => !isNamedArg(a));
-  const slot = positional[tagsIndex];
-  if (slot) return extend(slot, slot.start);
+    const added = escapeQuoted(tags.join("+"));
+    const separator = existing === "" ? "" : "+";
+    return at(slot.start, slot.end, `"${existing}${separator}${added}"`);
+  }
 
   const close = text.length - 1;
   return at(close, close, `, $tags=${quotePlantumlArg(tags.join("+"))}`);
@@ -147,54 +166,60 @@ const splice = (text: string, edits: readonly Splice[]): string => {
   return out;
 };
 
-/**
- * The splice that sets a relation's technology: the named `$techn=`
- * argument if there is one, else positional slot `slotIndex`. `null` when
- * there is nowhere to put it.
- */
+/** The splice that sets a relation's technology. */
 const technologySplice = (
+  params: readonly string[],
   args: readonly MacroArg[],
-  positional: readonly MacroArg[],
-  slotIndex: number,
   technology: string | undefined,
-): Splice | null => {
-  const previous = (arg: MacroArg): MacroArg => args[args.indexOf(arg) - 1];
-  const named = args.find((a) => isNamedArg(a) && /^\$techn\s*=/i.test(a.text));
-  if (named) {
-    return technology === undefined
-      ? { start: previous(named).end, end: named.end, content: "" }
-      : {
-          start: named.start,
-          end: named.end,
-          content: `$techn=${quotePlantumlText(technology)}`,
-        };
-  }
-  const slot = positional.at(slotIndex);
+): Splice => {
+  const bound = bindMacroArgs(params, args);
+  const positional = args.filter((a) => !isNamedArg(a));
+  const slot = bound.get("techn");
   if (slot) {
+    const { start, end } = slot;
     if (technology !== undefined)
-      return {
-        start: slot.start,
-        end: slot.end,
-        content: quotePlantumlText(technology),
-      };
-    return slot === positional.at(-1)
-      ? { start: previous(slot).end, end: slot.end, content: "" }
-      : { start: slot.start, end: slot.end, content: '""' };
+      return { start, end, content: quotePlantumlText(technology) };
+    const at = args.findIndex((a) => a.end === end);
+    // Later positional arguments keep their places.
+    const holdsPlace = params
+      .slice(params.indexOf("techn") + 1)
+      .some((name) => positional.includes(bound.get(name)!));
+    return at > 0 && !holdsPlace
+      ? { start: args[at - 1].end, end, content: "" }
+      : { start, end, content: '""' };
   }
   // No slot yet: technology goes right after the label.
-  const label = positional.at(slotIndex - 1);
-  if (!label || positional.length !== slotIndex) return null;
+  const label = bound.get("label");
+  const value = quotePlantumlText(technology ?? "");
+  const isNext = label !== undefined && label === positional.at(-1);
+  const at = (isNext ? label : args.at(-1)!).end;
   return {
-    start: label.end,
-    end: label.end,
-    content: `, ${quotePlantumlText(technology ?? "")}`,
+    start: at,
+    end: at,
+    content: isNext ? `, ${value}` : `, $techn=${value}`,
   };
 };
 
+const OPPOSITE: Readonly<Record<string, string>> = {
+  L: "R",
+  R: "L",
+  U: "D",
+  D: "U",
+  Left: "Right",
+  Right: "Left",
+  Up: "Down",
+  Down: "Up",
+};
+
+/** `BiRel_L(db, web)` drawn from the other end: `BiRel_R(web, db)`. */
+const turnedMacro = (macro: string): string =>
+  macro.replace(/_(\w+)$/, (all, side: string) =>
+    side in OPPOSITE ? `_${OPPOSITE[side]}` : all,
+  );
+
 /**
- * Edit only the arguments that change. The argument layout is the one the
- * loader reads: `[index,] from, to, label, techn, …` with `_Back` swapping
- * the two endpoints, `$techn=` overriding the positional slot.
+ * Edit only the arguments that change. They are bound to the macro's
+ * parameters the way the loader does it; `_Back` swaps the two endpoints.
  */
 const rewriteRelation = (
   original: string,
@@ -207,42 +232,56 @@ const rewriteRelation = (
   const macro = head[2];
   const args = macroArgs(original);
   if (!args) return undefined;
-  const positional = args.filter((a) => !isNamedArg(a));
-  const base = macro.startsWith("RelIndex") ? 1 : 0;
-  const back = macro.includes("_Back");
-  const fromArg = positional.at(base + (back ? 1 : 0));
-  const toArg = positional.at(base + (back ? 0 : 1));
-  if (!fromArg || !toArg) return undefined;
+  const params = macroParams(macro);
+  const bound = bindMacroArgs(params, args);
+  const first = bound.get("from");
+  const second = bound.get("to");
+  if (!first || !second) return undefined;
+
+  // A `BiRel` is two relations, and `before` may be the one read backwards.
+  const isBoth = macro.startsWith("BiRel");
+  const names = (arg: MacroArg, name: string): boolean =>
+    arg.text.replaceAll(/["']/g, "") === name;
+  const isTurned =
+    isBoth &&
+    !names(first, before.from) &&
+    !names(second, before.to) &&
+    (names(first, before.to) || names(second, before.from));
+  const isOneWay = isBoth && !after.keepBidirectional;
+  const back = macro.includes("_Back") || isTurned;
 
   const edits: Splice[] = [];
-  if (macro.startsWith("BiRel") && !after.keepBidirectional) {
+  const put = (arg: MacroArg, content: string): void => {
+    edits.push({ start: arg.start, end: arg.end, content });
+  };
+  if (isOneWay) {
     const at = head[1].length;
+    const forward = forwardMacro(macro);
     edits.push({
       start: at,
       end: at + macro.length,
-      content: forwardMacro(macro),
+      content: isTurned ? turnedMacro(forward) : forward,
     });
   }
-  if (after.from !== before.from)
-    edits.push({ start: fromArg.start, end: fromArg.end, content: after.from });
-  if (after.to !== before.to)
-    edits.push({ start: toArg.start, end: toArg.end, content: after.to });
+  if (isTurned && isOneWay) {
+    // An arrow has to start at its source.
+    put(first, after.from);
+    put(second, after.to);
+  } else {
+    const [fromArg, toArg] = back ? [second, first] : [first, second];
+    if (after.from !== before.from) put(fromArg, after.from);
+    if (after.to !== before.to) put(toArg, after.to);
+  }
 
   if ((after.description ?? "") !== (before.description ?? "")) {
-    const label = positional.at(base + 2);
+    const label = bound.get("label");
     if (!label) return undefined;
-    edits.push({
-      start: label.start,
-      end: label.end,
-      content: quotePlantumlText(after.description ?? ""),
-    });
+    put(label, quotePlantumlText(after.description ?? ""));
   }
 
   const technology = after.technology || undefined;
   if (technology !== (before.technology || undefined)) {
-    const edit = technologySplice(args, positional, base + 3, technology);
-    if (!edit) return undefined;
-    edits.push(edit);
+    edits.push(technologySplice(params, args, technology));
   }
   return splice(original, edits);
 };
@@ -264,7 +303,7 @@ export const plantumlSyntax: FormatSyntax = {
     if (element.link) parts.push(`$link=${quotePlantumlArg(element.link)}`);
     if (context && element.technology)
       parts.push(`$type=${quotePlantumlText(element.technology)}`);
-    return `${macroFor(element)}(${parts.join(", ")})`;
+    return `${c4MacroName(element.kind, element.external)}(${parts.join(", ")})`;
   },
   // C4-PUML stdlib Rel signature: Rel(from, to, label, ?techn, ?descr,
   // ?sprite, ?tags, ?link). We emit position 3 (label) from

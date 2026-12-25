@@ -395,5 +395,5 @@ export const generate = cliCommandWithConfig({
     },
   },
   renderText: renderGenerateText,
-  execute: (ctx, config) => executeGenerate(config, ctx.args as GenerateArgs),
+  execute: (ctx, config) => executeGenerate(config, ctx.args),
 });

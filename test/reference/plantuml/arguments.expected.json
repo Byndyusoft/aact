@@ -1,0 +1,84 @@
+{
+  "nodes": [
+    {
+      "name": "api",
+      "label": "API",
+      "technology": "Go",
+      "description": "Handles orders",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "web",
+      "label": "Web",
+      "technology": "TypeScript",
+      "description": "Shows",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "empty",
+      "label": "Empty",
+      "description": "kept",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "db",
+      "label": "DB",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "user",
+      "label": "User",
+      "technology": "human",
+      "description": "Asks",
+      "tags": [
+        "person"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "from": "api",
+      "to": "db",
+      "label": "reads",
+      "technology": "SQL",
+      "description": "nightly batch",
+      "tags": []
+    },
+    {
+      "from": "web",
+      "to": "api",
+      "label": "calls",
+      "tags": []
+    },
+    {
+      "from": "user",
+      "to": "web",
+      "label": "opens",
+      "description": "daily",
+      "tags": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "from": "web",
+      "to": "user",
+      "label": "talks",
+      "tags": []
+    },
+    {
+      "from": "user",
+      "to": "web",
+      "label": "talks",
+      "tags": []
+    }
+  ]
+}

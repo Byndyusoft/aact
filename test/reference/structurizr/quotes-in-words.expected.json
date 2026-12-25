@@ -1,0 +1,95 @@
+{
+  "model": {
+    "softwareSystems": [
+      {
+        "id": "1",
+        "name": "A",
+        "properties": {
+          "structurizr.dsl.identifier": "a"
+        },
+        "relationships": [
+          {
+            "description": "Descripcion\"",
+            "destinationId": "2",
+            "id": "4",
+            "sourceId": "1",
+            "tags": "Relationship"
+          },
+          {
+            "description": "the",
+            "destinationId": "3",
+            "id": "8",
+            "sourceId": "1",
+            "tags": "Relationship",
+            "technology": "name\""
+          }
+        ],
+        "tags": "Element,Software System"
+      },
+      {
+        "description": "mid\"dle",
+        "id": "2",
+        "name": "it\"s",
+        "properties": {
+          "structurizr.dsl.identifier": "b",
+          "k\"": "v\"w"
+        },
+        "relationships": [
+          {
+            "description": "one",
+            "destinationId": "1",
+            "id": "5",
+            "sourceId": "2",
+            "tags": "Relationship,three\"",
+            "technology": "two"
+          },
+          {
+            "description": "say\"so",
+            "destinationId": "3",
+            "id": "9",
+            "sourceId": "2",
+            "tags": "Relationship",
+            "technology": "two words\""
+          }
+        ],
+        "tags": "Element,Software System,one\",two"
+      },
+      {
+        "description": "ends\"",
+        "id": "3",
+        "name": "C\"",
+        "properties": {
+          "structurizr.dsl.identifier": "c"
+        },
+        "relationships": [
+          {
+            "description": "one\"",
+            "destinationId": "1",
+            "id": "6",
+            "sourceId": "3",
+            "tags": "Relationship",
+            "technology": "JSON // XML"
+          },
+          {
+            "description": "quoted ",
+            "destinationId": "2",
+            "id": "7",
+            "sourceId": "3",
+            "tags": "Relationship",
+            "technology": "word,tail\""
+          },
+          {
+            "description": "two words\"",
+            "destinationId": "1",
+            "id": "10",
+            "sourceId": "3",
+            "tags": "Relationship",
+            "technology": "two words\""
+          }
+        ],
+        "tags": "Element,Software System",
+        "url": "https://acme.org/\"x"
+      }
+    ]
+  }
+}

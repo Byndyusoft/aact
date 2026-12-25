@@ -1,0 +1,64 @@
+{
+  "nodes": [
+    {
+      "name": "quotes",
+      "label": "Say 'hi'",
+      "technology": "the \"Go\" one",
+      "description": "50% done, C:\\new",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "marks",
+      "label": "a (b) {c}",
+      "technology": "C#",
+      "description": "x // y /' z",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "user_dir",
+      "label": "CORP\\user",
+      "description": "with \"quotes\"",
+      "tags": [
+        "system"
+      ]
+    },
+    {
+      "name": "calls",
+      "label": "login()",
+      "technology": "Go",
+      "description": "uses JWT()",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "bare",
+      "label": "the user's (new) app",
+      "technology": "Go",
+      "description": "shows \"all\" (or none) of it",
+      "tags": [
+        "container"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "from": "calls",
+      "to": "bare",
+      "label": "getOrders()",
+      "technology": "HTTP",
+      "tags": []
+    },
+    {
+      "from": "quotes",
+      "to": "marks",
+      "label": "it's /' here",
+      "technology": "a \"b\"",
+      "tags": []
+    }
+  ]
+}

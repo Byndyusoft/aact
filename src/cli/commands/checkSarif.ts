@@ -5,10 +5,12 @@ import { ruleRegistry } from "../../rules/registry";
 import type { RuleDefinition } from "../../rules/types";
 import type {
   SarifAdapter,
+  SarifLocation,
   SarifLog,
   SarifReportingDescriptor,
   SarifResult,
 } from "../output";
+import { AACT_INFO_URI, SARIF_SCHEMA_URI } from "../output/sarifReporter";
 import {
   computeRepoRoot,
   sarifArtifactLocation,
@@ -16,10 +18,6 @@ import {
 } from "../output/sarifUri";
 import { adrHelpUri } from "../ruleHelpUri";
 import type { CheckData, CheckViolation } from "./check";
-
-const SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json";
-
-const AACT_INFO_URI = "https://github.com/Byndyusoft/aact";
 
 /**
  * Build a `tool.driver.rules[]` catalogue from the built-in registry.
@@ -92,14 +90,24 @@ const buildSarifLocation = (
   };
 };
 
+/** The schema wants related locations to be unique, and one macro call can
+ *  be the place of several relations. */
+const uniqueLocations = (
+  locations: readonly SarifLocation[],
+): readonly SarifLocation[] => [
+  ...new Map(locations.map((l) => [JSON.stringify(l), l])).values(),
+];
+
 const violationToResult = (
   v: CheckViolation,
   ruleIndex: ReadonlyMap<string, number>,
   repoRoot: string,
 ): SarifResult => {
   const fp = fingerprint(v);
-  const relatedLocations = v.relatedLocations?.map((r) =>
-    buildSarifLocation(r.sourceLocation, repoRoot, r.message),
+  const relatedLocations = uniqueLocations(
+    (v.relatedLocations ?? []).map((r) =>
+      buildSarifLocation(r.sourceLocation, repoRoot, r.message),
+    ),
   );
   return {
     ruleId: v.ruleId,
@@ -109,9 +117,7 @@ const violationToResult = (
     level: v.severity === "info" ? "note" : v.severity,
     message: { text: `${v.target}: ${v.message}` },
     locations: [buildSarifLocation(v.sourceLocation, repoRoot)],
-    ...(relatedLocations && relatedLocations.length > 0
-      ? { relatedLocations }
-      : {}),
+    ...(relatedLocations.length > 0 ? { relatedLocations } : {}),
     partialFingerprints: {
       primaryLocationLineHash: fp,
       aactViolationHash: fp,
@@ -138,7 +144,7 @@ export const checkSarifAdapter: SarifAdapter<CheckData> = (envelope) => {
     violationToResult(v, indexMap, repoRoot),
   );
   const log: SarifLog = {
-    $schema: SARIF_SCHEMA,
+    $schema: SARIF_SCHEMA_URI,
     version: "2.1.0",
     runs: [
       {
@@ -150,6 +156,8 @@ export const checkSarifAdapter: SarifAdapter<CheckData> = (envelope) => {
             rules,
           },
         },
+        // `SourcePosition.col` counts UTF-16 code units.
+        columnKind: "utf16CodeUnits",
         // Declare SRCROOT so consumers can resolve any relative
         // `artifactLocation.uri` back to an absolute path.
         originalUriBaseIds: {

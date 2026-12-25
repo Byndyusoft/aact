@@ -1,0 +1,31 @@
+name: shop
+services:
+  api:
+    depends_on:
+      mail:
+        condition: service_started
+        required: true
+    environment:
+      MAIL_HOST: mail
+    image: acme/app
+    labels:
+      aact.description: common part
+    models:
+      llm: null
+    networks:
+      default: null
+  mail:
+    environment:
+      MAIL_HOST: mail
+    image: acme/mail
+    labels:
+      aact.description: common part
+      aact.label: Mailer
+    networks:
+      default: null
+networks:
+  default:
+    name: shop_default
+models:
+  llm:
+    model: ai/llama3.2

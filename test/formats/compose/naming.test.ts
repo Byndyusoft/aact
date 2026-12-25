@@ -7,7 +7,6 @@ import { resolveNamingTransform } from "../../../src/formats/compose/naming";
 describe("resolveNamingTransform — presets", () => {
   it("undefined → identity (as-is)", () => {
     // Required nullable param — explicit undefined hits the default branch.
-    // eslint-disable-next-line unicorn/no-useless-undefined
     const fn = resolveNamingTransform(undefined);
     expect(fn("landing-app")).toBe("landing-app");
     expect(fn("LandingApp")).toBe("LandingApp");

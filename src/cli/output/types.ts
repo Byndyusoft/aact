@@ -22,6 +22,8 @@ export type DiagnosticKind =
   | "model.duplicateBoundaryName"
   | "model.duplicateIdentifier"
   | "model.selfRelation"
+  | "model.relationToOwnPart"
+  | "model.relationsNotDetailed"
   | "model.unknownKind"
   | "model.loaderWarning"
   // Model load-time errors
@@ -29,6 +31,7 @@ export type DiagnosticKind =
   | "model.includeNotFound"
   | "model.parseError"
   | "model.unsupportedLoad"
+  | "model.empty"
   // Config layer
   | "config.unknownRule"
   | "config.loadFailed"

@@ -48,6 +48,11 @@ const baseViolation: CheckViolation = {
 };
 
 describe("checkSarifAdapter — top-level shape", () => {
+  it("names the unit of its columns", () => {
+    const log = checkSarifAdapter(envelopeWith([baseViolation]));
+    expect(log.runs[0].columnKind).toBe("utf16CodeUnits");
+  });
+
   it("emits SARIF v2.1.0 with informationUri and aactVersion from envelope meta", () => {
     const log = checkSarifAdapter(envelopeWith([]));
     expect(log.version).toBe("2.1.0");
@@ -256,6 +261,35 @@ describe("checkSarifAdapter — relatedLocations mapping", () => {
       endColumn: 25,
     });
     expect(related?.[0].message?.text).toBe("accessor: orders_repo");
+  });
+
+  it("writes each related location once: the schema wants them unique", () => {
+    const at = baseViolation.sourceLocation!;
+    const later = { ...at, start: { ...at.start, line: 14 } };
+    const log = checkSarifAdapter(
+      envelopeWith([
+        {
+          ...baseViolation,
+          relatedLocations: [
+            { sourceLocation: at, message: "accessor: a" },
+            { sourceLocation: at, message: "accessor: b" },
+            { sourceLocation: { ...at }, message: "accessor: a" },
+            { sourceLocation: later, message: "accessor: a" },
+          ],
+        },
+      ]),
+    );
+    const related = log.runs[0].results[0].relatedLocations ?? [];
+    expect(
+      related.map((r) => [
+        r.message?.text,
+        r.physicalLocation.region?.startLine,
+      ]),
+    ).toEqual([
+      ["accessor: a", 13],
+      ["accessor: b", 13],
+      ["accessor: a", 14],
+    ]);
   });
 
   it("omits relatedLocations on the SARIF result when none are present on the violation", () => {

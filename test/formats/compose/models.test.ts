@@ -25,8 +25,7 @@ const resolved = (
     }),
     imageHeuristic: Object.freeze([]),
     skip: Object.freeze([]),
-    overrides: Object.freeze([]),
-    profiles: Object.freeze([]),
+    envRelations: true,
     providers: Object.freeze({ defaultTags: Object.freeze(["provider"]) }),
     models: Object.freeze({
       defaultTags: Object.freeze([

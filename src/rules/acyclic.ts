@@ -1,24 +1,28 @@
 import type { Model, Relation } from "../model";
-import { allElements, getElement } from "../model";
+import { allElements, boundaryEnd, getElement, nestingOf } from "../model";
+import type { CycleStep } from "./lib/cycles";
+import { dependencyCycles } from "./lib/cycles";
 import { isAsyncRelation, isOwnSoftware } from "./lib/elementRoles";
 import type { RelatedLocation, RuleDefinition, Violation } from "./types";
 
-/**
- * No options today. The shape is exported as `Record<string, never>`
- * (strict empty) so unknown keys in `aact.config.ts` surface as
- * compile errors instead of being silently accepted. When the rule
- * gains real options, this becomes an interface with optional
- * fields — that transition is breaking and goes in release notes.
- */
-export type AcyclicOptions = Record<string, never>;
+export interface AcyclicOptions {
+  /**
+   * Count relations tagged `async` as dependencies too. Catches services
+   * that ping-pong events at each other. With a broker drawn as a node
+   * and delivery drawn as `broker → consumer`, services that both publish
+   * to it and consume from it are on a cycle through the broker.
+   * Default `false`.
+   */
+  readonly includeAsync?: boolean;
+}
 
 /**
  * Acyclic Dependencies Principle: dependency graph не должен иметь циклов.
  * The graph is our own software only: Persons and external elements are
  * left out (a user who receives an e-mail from an external system doesn't
  * close a loop between our services), and so are relations tagged `async`
- * — an asynchronous hop is how a cycle is meant to be broken. Dangling
- * refs (rel.to не в model.elements) are skipped; validateModel surface'ит
+ * — an asynchronous hop is how a cycle is meant to be broken — unless
+ * `includeAsync` is set. Dangling refs (rel.to не в model.elements) are skipped; validateModel surface'ит
  * их отдельно.
  *
  * One violation per strongly connected component (Tarjan, iterative), not
@@ -36,91 +40,36 @@ const MAX_MEMBERS_SHOWN = 10;
 /** Cycle edges reported as related locations. */
 const MAX_RELATED = 25;
 
-/** Dependency edges between our own software, async relations left out. */
-const buildGraph = (model: Model): Map<string, readonly Relation[]> => {
+/**
+ * Dependency edges between our own software. A system or container with
+ * nested elements is a node too, for the relations written on it.
+ */
+const buildGraph = (
+  model: Model,
+  includeAsync: boolean,
+): Map<string, readonly Relation[]> => {
   const graph = new Map<string, readonly Relation[]>();
+  const nesting = nestingOf(model);
+  const isOwn = (name: string): boolean => {
+    const boundary = boundaryEnd(model, name);
+    return boundary
+      ? !nesting.isExternal(boundary)
+      : isOwnSoftware(getElement(model, name));
+  };
+  const dependencies = (relations: readonly Relation[]): Relation[] =>
+    relations.filter(
+      (rel) => (includeAsync || !isAsyncRelation(rel)) && isOwn(rel.to),
+    );
   for (const element of allElements(model)) {
     if (!isOwnSoftware(element)) continue;
-    graph.set(
-      element.name,
-      element.relations.filter(
-        (rel) =>
-          !isAsyncRelation(rel) && isOwnSoftware(getElement(model, rel.to)),
-      ),
-    );
+    graph.set(element.name, dependencies(element.relations));
+  }
+  for (const { name } of Object.values(model.boundaries)) {
+    const boundary = boundaryEnd(model, name);
+    if (!boundary || !isOwn(name)) continue;
+    graph.set(name, dependencies(boundary.relations ?? []));
   }
   return graph;
-};
-
-/**
- * Strongly connected components with a cycle in them (more than one
- * member, or a self-relation), members in graph order, components by
- * their first member. Iterative Tarjan.
- */
-const cyclicComponents = (
-  graph: Map<string, readonly Relation[]>,
-): string[][] => {
-  const index = new Map<string, number>();
-  const low = new Map<string, number>();
-  const onStack = new Set<string>();
-  const stack: string[] = [];
-  const components: Set<string>[] = [];
-  let counter = 0;
-
-  for (const root of graph.keys()) {
-    if (index.has(root)) continue;
-    // Each frame: node and the position of the next edge to explore.
-    const frames: { node: string; edge: number }[] = [{ node: root, edge: 0 }];
-    index.set(root, counter);
-    low.set(root, counter++);
-    stack.push(root);
-    onStack.add(root);
-
-    while (frames.length > 0) {
-      const frame = frames.at(-1)!;
-      const edges = graph.get(frame.node)!;
-      if (frame.edge < edges.length) {
-        const next = edges[frame.edge++].to;
-        if (!index.has(next)) {
-          index.set(next, counter);
-          low.set(next, counter++);
-          stack.push(next);
-          onStack.add(next);
-          frames.push({ node: next, edge: 0 });
-        } else if (onStack.has(next)) {
-          low.set(frame.node, Math.min(low.get(frame.node)!, index.get(next)!));
-        }
-        continue;
-      }
-      frames.pop();
-      const parent = frames.at(-1);
-      if (parent) {
-        low.set(
-          parent.node,
-          Math.min(low.get(parent.node)!, low.get(frame.node)!),
-        );
-      }
-      if (low.get(frame.node) !== index.get(frame.node)) continue;
-      const members = new Set<string>();
-      let member: string;
-      do {
-        member = stack.pop()!;
-        onStack.delete(member);
-        members.add(member);
-      } while (member !== frame.node);
-      const cyclic =
-        members.size > 1 ||
-        graph.get(frame.node)!.some((r) => r.to === frame.node);
-      if (cyclic) components.push(members);
-    }
-  }
-  // Members, and components by their first member, in graph order.
-  const order = new Map([...graph.keys()].map((n, i) => [n, i]));
-  const byOrder = (a: string, b: string): number =>
-    order.get(a)! - order.get(b)!;
-  return components
-    .map((members) => [...members].toSorted(byOrder))
-    .toSorted((a, b) => byOrder(a[0], b[0]));
 };
 
 /**
@@ -128,7 +77,7 @@ const cyclicComponents = (
  * it — a BFS back to `start`, so the path is the tightest loop.
  */
 const shortestCycle = (
-  graph: Map<string, readonly Relation[]>,
+  graph: ReadonlyMap<string, readonly Relation[]>,
   start: string,
   members: ReadonlySet<string>,
 ): Relation[] => {
@@ -141,7 +90,7 @@ const shortestCycle = (
       if (!members.has(rel.to)) continue;
       if (rel.to === start) {
         const path = [rel];
-        for (let at = node; at !== start; ) {
+        for (let at = node; at !== start;) {
           const step = via.get(at)!;
           path.unshift(step);
           at = fromOf.get(step)!;
@@ -180,7 +129,7 @@ export const acyclicRule: RuleDefinition<AcyclicOptions> = {
   description:
     "Dependency graph between our containers must be acyclic (no cycles); async relations and people / external systems don't count",
   rationale:
-    "Cycles in the dependency graph are the load-bearing signal of a distributed monolith. Every node in a cycle now has to release together, can't be reasoned about in isolation, and reverses the direction of any layering attempt (Stable Dependencies, Hexagonal, Onion — all assume a DAG). Robert Martin's Acyclic Dependencies Principle: 'the dependency graph of packages or components must have no cycles.' Two services that need to know about each other should either be one container, or communicate asynchronously through an event store that breaks the cycle at compile time. Accordingly, relations tagged `async` (the same tag `aact analyze` reads) are not dependencies for this rule, and only our own software is in the graph: Persons and external systems are left out, so `customer → spa → api → email system → customer` is not a cycle. Each tangle of mutually dependent elements (a strongly connected component) is reported once, on its first element, with the shortest cycle through it and the other members.",
+    "Cycles in the dependency graph are the load-bearing signal of a distributed monolith. Every node in a cycle now has to release together, can't be reasoned about in isolation, and reverses the direction of any layering attempt (Stable Dependencies, Hexagonal, Onion — all assume a DAG). Robert Martin's Acyclic Dependencies Principle: 'the dependency graph of packages or components must have no cycles.' Two services that need to know about each other should either be one container, or communicate asynchronously through an event store that breaks the cycle at compile time. Accordingly, relations tagged `async` (the same tag `aact analyze` reads) are not dependencies for this rule unless `includeAsync: true` is set (to catch services that ping-pong events at each other), and only our own software is in the graph: Persons and external systems are left out, so `customer → spa → api → email system → customer` is not a cycle. Each tangle of mutually dependent elements (a strongly connected component) is reported once, on its first element, with the shortest cycle through it and the other members.",
   examples: [
     {
       label: "bad",
@@ -202,43 +151,60 @@ Rel(a, events, "subscribes", $tags="async")`,
     },
   ],
 
-  check(model) {
+  check(model, options) {
     const violations: Violation[] = [];
-    const graph = buildGraph(model);
+    const { graph, components, nested } = dependencyCycles(
+      model,
+      buildGraph(model, options?.includeAsync ?? false),
+    );
 
-    for (const members of cyclicComponents(graph)) {
-      const start = members[0];
-      const cycle = shortestCycle(graph, start, new Set(members));
-      const names = [start, ...cycle.map((r) => r.to)];
+    const report = (
+      start: string,
+      steps: readonly CycleStep[],
+      members: readonly string[],
+    ): void => {
+      const names = [start, ...steps.map((s) => s.to)];
       // The edges of the cycle itself, so the user / agent can jump along
       // the loop rather than guess which outgoing relation closes it.
-      const related: RelatedLocation[] = [];
-      let from = start;
-      for (const r of cycle) {
-        if (r.sourceLocation && related.length < MAX_RELATED) {
-          related.push({
-            sourceLocation: r.sourceLocation,
-            message: `relation: ${from} → ${r.to}`,
-          });
-        }
-        from = r.to;
-      }
+      const related: RelatedLocation[] = steps
+        .flatMap(({ to, relation }, i) =>
+          relation.sourceLocation
+            ? [
+                {
+                  sourceLocation: relation.sourceLocation,
+                  message: `relation: ${names[i]} → ${to}`,
+                },
+              ]
+            : [],
+        )
+        .slice(0, MAX_RELATED);
       // Members off the reported loop are still part of the tangle.
-      const others = members.length > cycle.length;
+      const others = members.length > steps.length;
+      const first = steps[0].relation.sourceLocation;
       violations.push({
         target: start,
-        targetKind: "element" as const,
+        targetKind: boundaryEnd(model, start)
+          ? ("boundary" as const)
+          : ("element" as const),
         message:
           `participates in a dependency cycle: ${formatPath(names)}` +
           (others
             ? `; ${members.length} elements depend on each other: ${formatMembers(members)}`
             : ""),
-        ...(cycle[0].sourceLocation
-          ? { sourceLocation: cycle[0].sourceLocation }
-          : {}),
+        ...(first ? { sourceLocation: first } : {}),
         ...(related.length > 0 ? { relatedLocations: related } : {}),
       });
+    };
+
+    for (const members of components) {
+      const cycle = shortestCycle(graph, members[0], new Set(members));
+      report(
+        members[0],
+        cycle.map((relation) => ({ to: relation.to, relation })),
+        members,
+      );
     }
+    for (const { start, steps } of nested) report(start, steps, []);
 
     return violations;
   },

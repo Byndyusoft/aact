@@ -1,0 +1,10 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+Container(quotes, "Say 'hi'", 'the "Go" one', "50% done, C:\new")
+Container(marks, "a (b) {c}", "C#", "x // y /' z")
+System(user_dir, "CORP\user", 'with "quotes"')
+Container(calls, login(), Go, uses JWT())
+Container(bare, the user's (new) app, Go, shows "all" (or none) of it)
+Rel(calls, bare, getOrders(), HTTP)
+Rel(quotes, marks, "it's /' here", 'a "b"')
+@enduml

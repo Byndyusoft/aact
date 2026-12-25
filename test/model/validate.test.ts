@@ -355,3 +355,39 @@ describe("validateModel", () => {
     });
   });
 });
+
+describe("boundary cycles — only the boundaries on them", () => {
+  const cyclesOf = (tree: Record<string, string[]>) => {
+    const { model } = buildModel({
+      elements: [],
+      boundaries: Object.entries(tree).map(([name, boundaryNames]) => ({
+        name,
+        label: name,
+        kind: "System" as const,
+        tags: [],
+        elementNames: [],
+        boundaryNames,
+      })),
+      rootBoundaryNames: [],
+    });
+    return validateModel(model).flatMap((i) =>
+      i.kind === "boundary-cycle" ? [i.path] : [],
+    );
+  };
+
+  it.each([
+    [{ outer: ["a"], a: ["b"], b: ["a"] }],
+    [{ a: ["b"], b: ["a"], outer: ["a"] }],
+  ])("a boundary around a cycle is not one: %j", (tree) => {
+    expect(cyclesOf(tree)).toEqual([["a", "b", "a"]]);
+  });
+
+  it("finds every cycle inside one boundary", () => {
+    expect(
+      cyclesOf({ outer: ["a", "p"], a: ["b"], b: ["a"], p: ["p"] }),
+    ).toEqual([
+      ["a", "b", "a"],
+      ["p", "p"],
+    ]);
+  });
+});

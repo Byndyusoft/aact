@@ -38,16 +38,6 @@ interface AstNodeBase {
   readonly range: SourceLocation;
 }
 
-/**
- * Marker propagated up an AST node when its body contained a parse
- * error and the parser recovered to the next sync point. `toModel`
- * skips nodes with `recovered: true` when building Model but still
- * emits the parser error as a `ModelIssue`. See grammar.md §5.
- */
-interface RecoverableNode extends AstNodeBase {
-  readonly recovered?: true;
-}
-
 // ── Workspace root ──────────────────────────────────────────────────────
 
 /**
@@ -64,7 +54,7 @@ interface RecoverableNode extends AstNodeBase {
  * terminology, themes), every top-level directive, and the workspace
  * body overrides (`name "..."`, `description "..."`).
  */
-export interface WorkspaceNode extends RecoverableNode {
+export interface WorkspaceNode extends AstNodeBase {
   readonly kind: "workspace";
   readonly name?: StringLiteral;
   readonly description?: StringLiteral;
@@ -73,10 +63,7 @@ export interface WorkspaceNode extends RecoverableNode {
 }
 
 export type WorkspaceBodyNode =
-  | ModelNode
-  | NameOverride
-  | DescriptionOverride
-  | DirectiveNode;
+  ModelNode | NameOverride | DescriptionOverride | DirectiveNode;
 
 export interface NameOverride extends AstNodeBase {
   readonly kind: "nameOverride";
@@ -95,12 +82,11 @@ export interface DescriptionOverride extends AstNodeBase {
  * in any order (the reference parser dispatches line by line); the AST
  * preserves source order.
  *
- * `archetypes { ... }` blocks are stripped opaque at lex time so their
- * declarations never reach the AST. Archetype usage forms (`<alias>
- * <id> "name"`, `a --<alias>-> b`) are documented gaps — see
- * grammar.md "Remaining gaps".
+ * `archetypes { ... }` blocks are applied and stripped pre-parse, so
+ * their declarations never reach the AST; elements and relationships
+ * that use one arrive with its defaults.
  */
-export interface ModelNode extends RecoverableNode {
+export interface ModelNode extends AstNodeBase {
   readonly kind: "model";
   readonly children: readonly ModelChildNode[];
 }
@@ -118,6 +104,7 @@ export type ModelChildNode =
   | ElementNode
   | RelationshipNode
   | ReopenNode
+  | SelectorNode
   | DirectiveNode
   | PropertiesBlock;
 
@@ -134,9 +121,24 @@ export type ModelChildNode =
  * via the same identifier map used for relationship endpoints; toModel
  * merges body statements into the existing Container or Boundary.
  */
-export interface ReopenNode extends RecoverableNode {
+export interface ReopenNode extends AstNodeBase {
   readonly kind: "reopen";
   readonly target: IdentifierRef;
+  readonly body: readonly ElementBodyNode[];
+}
+
+/**
+ * `!element <id> { … }`, `!elements <expression> { … }` and their
+ * relationship counterparts: apply the body to what the expression
+ * selects. `expression` is the header text after the keyword, quotes
+ * removed.
+ */
+export interface SelectorNode extends AstNodeBase {
+  readonly kind: "selector";
+  readonly selector: "element" | "elements" | "relationship" | "relationships";
+  /** `x = !element "SoftwareSystem://X"` */
+  readonly assignedIdentifier?: Identifier;
+  readonly expression: string;
   readonly body: readonly ElementBodyNode[];
 }
 
@@ -163,7 +165,7 @@ export type ElementNode =
  * technology / tags etc.) and nested elements. Per-element nesting
  * rules are validated downstream, not in the AST.
  */
-interface ElementBase extends RecoverableNode {
+interface ElementBase extends AstNodeBase {
   readonly assignedIdentifier?: Identifier;
   /** Element header positionals — `<keyword> "<name>" [...]`. */
   readonly name: StringLiteral;
@@ -220,11 +222,11 @@ export interface ComponentNode extends ElementBase {
  * being grouped — those elements inherit the `group` for downstream
  * filtering. See grammar.md §1.x Elements.
  */
-export interface GroupNode extends RecoverableNode {
+export interface GroupNode extends AstNodeBase {
   readonly kind: "group";
   readonly assignedIdentifier?: Identifier;
   readonly name: StringLiteral;
-  readonly members: readonly (ElementNode | RelationshipNode)[];
+  readonly members: readonly (ElementNode | RelationshipNode | SelectorNode)[];
 }
 
 /**
@@ -237,7 +239,7 @@ export interface GroupNode extends RecoverableNode {
  * dropped by the visitor — reintroduce a `headerMetadata?` field
  * here when a rule or generator needs it.
  */
-export interface CustomElementNode extends RecoverableNode {
+export interface CustomElementNode extends AstNodeBase {
   readonly kind: "element";
   readonly assignedIdentifier?: Identifier;
   readonly name: StringLiteral;
@@ -267,7 +269,8 @@ export type ElementBodyNode =
   | ElementNode
   // Relationships within the element body (`-> other` implicit or
   // `<src> -> other` explicit forms)
-  | RelationshipNode;
+  | RelationshipNode
+  | SelectorNode;
 
 export interface DescriptionStatement extends AstNodeBase {
   readonly kind: "description";
@@ -308,7 +311,7 @@ export interface UrlStatement extends AstNodeBase {
  * assignment form, used by deployment views and the no-relationship
  * (`-/>`) suppression mechanism.
  */
-export interface RelationshipNode extends RecoverableNode {
+export interface RelationshipNode extends AstNodeBase {
   readonly kind: "relationship";
   readonly assignedIdentifier?: Identifier;
   /** The arrow token used. `->` is explicit; `-/>` is no-relationship. */
@@ -419,9 +422,8 @@ export interface IdentifiersDirective extends AstNodeBase {
 /**
  * `!impliedRelationships <true|false|fqcn>` (also accepted bare as
  * `impliedRelationships`). The reference applies the strategy at
- * parse time; aact captures the directive on the AST and applies it
- * during `toModel`. Semantic effect on the resulting Model is
- * identical.
+ * parse time; aact captures the directive on the AST and leaves the
+ * implied relationships out of the Model.
  */
 export interface ImpliedRelationshipsDirective extends AstNodeBase {
   readonly kind: "impliedRelationships";

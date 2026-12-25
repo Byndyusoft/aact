@@ -11,7 +11,7 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
     "noEmit": true,
-    "types": []
+    "types": ["vite/client"]
   },
   "include": ["**/*.ts", "**/*.svelte"]
 }

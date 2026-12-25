@@ -1,0 +1,16 @@
+name: shop
+include:
+  - path: [services/mail.yaml, services/mail.extra.yaml]
+    project_directory: .
+services:
+  api:
+    extends:
+      file: base/common.yaml
+      service: app
+    depends_on:
+      mail:
+        condition: service_started
+    models: [llm]
+models:
+  llm:
+    model: ai/llama3.2

@@ -5,7 +5,7 @@ import type {
   Relation,
   WorkspaceMetadata,
 } from "../model";
-import { meaningfulTags } from "../model";
+import { allRelations, meaningfulTags } from "../model";
 import { hungarian } from "./hungarian";
 import {
   boundarySimilarity,
@@ -86,6 +86,7 @@ export const DEFAULT_RENAME_THRESHOLD = 0.65;
 
 const FIELD_SEVERITY: Record<FieldKind, ChangeSeverity> = {
   kind: "structural",
+  role: "semantic",
   external: "semantic",
   technology: "semantic",
   description: "cosmetic",
@@ -113,17 +114,6 @@ const aggregateSeverity = (fields: readonly FieldChange[]): ChangeSeverity => {
 };
 
 const normTech = (t: string | undefined): string => (t ?? "").trim();
-
-const stringArraysEqual = (
-  a: readonly string[] | undefined,
-  b: readonly string[] | undefined,
-): boolean => {
-  const aa = a ?? [];
-  const bb = b ?? [];
-  if (aa.length !== bb.length) return false;
-  const setB = new Set(bb);
-  return aa.every((x) => setB.has(x));
-};
 
 const setDelta = (
   before: readonly string[] | undefined,
@@ -202,14 +192,16 @@ interface RenameLimitTracker {
   limited: { kind: string; removed: number; added: number }[];
 }
 
-const groupByKind = <T extends RenameCandidate>(
+const groupBy = <T>(
   items: readonly T[],
+  keyOf: (item: T) => string,
 ): Map<string, T[]> => {
   const out = new Map<string, T[]>();
   for (const item of items) {
-    const bucket = out.get(item.kind);
+    const key = keyOf(item);
+    const bucket = out.get(key);
     if (bucket) bucket.push(item);
-    else out.set(item.kind, [item]);
+    else out.set(key, [item]);
   }
   return out;
 };
@@ -340,9 +332,9 @@ const detectRenames = <T extends RenameCandidate>(
   tracker: RenameLimitTracker,
 ): RenamePair<T>[] => {
   if (removed.length === 0 || added.length === 0) return [];
-  const addedByKind = groupByKind(added);
+  const addedByKind = groupBy(added, (item) => item.kind);
   const pairs: RenamePair<T>[] = [];
-  for (const [kind, bucketRemoved] of groupByKind(removed)) {
+  for (const [kind, bucketRemoved] of groupBy(removed, (item) => item.kind)) {
     const bucketAdded = addedByKind.get(kind);
     if (!bucketAdded) continue;
     if (bucketRemoved.length * bucketAdded.length > tracker.budget) {
@@ -366,7 +358,7 @@ const detectRenames = <T extends RenameCandidate>(
 };
 
 /**
- * Fixed-point rename detection for elements. Runs `detectRenames`
+ * Fixed-point rename detection. Runs `detectRenames`
  * repeatedly, feeding the accumulated `renameMap` back into the
  * similarity function so chain renames converge — when the leaf of
  * a chain is detected first, its rename re-keys relation targets
@@ -384,21 +376,25 @@ const detectRenames = <T extends RenameCandidate>(
  */
 const MAX_RENAME_ITERATIONS = 5;
 
-const iterativeRenameDetection = (
-  removed: readonly Element[],
-  added: readonly Element[],
+const iterativeRenameDetection = <T extends RenameCandidate>(
+  removed: readonly T[],
+  added: readonly T[],
+  similarity: (
+    a: T,
+    b: T,
+    options: { readonly renameMap: ReadonlyMap<string, string> },
+  ) => number,
   renameMap: Map<string, string>,
   threshold: number,
   tracker: RenameLimitTracker,
-): RenamePair<Element>[] => {
-  const allPairs: RenamePair<Element>[] = [];
-  let unmatchedRemoved: Element[] = [...removed];
-  let unmatchedAdded: Element[] = [...added];
+): RenamePair<T>[] => {
+  const allPairs: RenamePair<T>[] = [];
+  let unmatchedRemoved: T[] = [...removed];
+  let unmatchedAdded: T[] = [...added];
 
   for (let iter = 0; iter < MAX_RENAME_ITERATIONS; iter++) {
     if (unmatchedRemoved.length === 0 || unmatchedAdded.length === 0) break;
-    const sim = (a: Element, b: Element): number =>
-      elementSimilarity(a, b, { renameMap });
+    const sim = (a: T, b: T): number => similarity(a, b, { renameMap });
     const pairs = detectRenames(
       unmatchedRemoved,
       unmatchedAdded,
@@ -424,7 +420,7 @@ const iterativeRenameDetection = (
     ...pair,
     confidence: Math.max(
       pair.confidence,
-      elementSimilarity(pair.removed, pair.added, { renameMap }),
+      similarity(pair.removed, pair.added, { renameMap }),
     ),
   }));
 };
@@ -432,6 +428,25 @@ const iterativeRenameDetection = (
 // -----------------------------------------------------------------------------
 // Per-entity diff
 // -----------------------------------------------------------------------------
+
+/** The change of a list field, if its items differ. */
+const listChange = (
+  field: FieldKind,
+  before: readonly string[],
+  after: readonly string[],
+): FieldChange[] => {
+  const { added, removed } = setDelta(before, after);
+  if (added.length === 0 && removed.length === 0) return [];
+  return [
+    {
+      field,
+      before,
+      after,
+      ...(added.length > 0 ? { added } : {}),
+      ...(removed.length > 0 ? { removed } : {}),
+    },
+  ];
+};
 
 const diffElementFields = (
   before: Element,
@@ -467,18 +482,13 @@ const diffElementFields = (
       after: after.description,
     });
   }
-  const beforeTags = meaningfulTags(before.tags);
-  const afterTags = meaningfulTags(after.tags);
-  if (!stringArraysEqual(beforeTags, afterTags)) {
-    const delta = setDelta(beforeTags, afterTags);
-    fields.push({
-      field: "tags",
-      before: beforeTags,
-      after: afterTags,
-      ...(delta.added.length > 0 ? { added: delta.added } : {}),
-      ...(delta.removed.length > 0 ? { removed: delta.removed } : {}),
-    });
-  }
+  fields.push(
+    ...listChange(
+      "tags",
+      meaningfulTags(before.tags),
+      meaningfulTags(after.tags),
+    ),
+  );
   if (before.sprite !== after.sprite) {
     fields.push({
       field: "sprite",
@@ -525,8 +535,18 @@ const diffBoundaryFields = (
   if (before.kind !== after.kind) {
     fields.push({ field: "kind", before: before.kind, after: after.kind });
   }
+  if (before.role !== after.role) {
+    fields.push({ field: "role", before: before.role, after: after.role });
+  }
   if (before.label !== after.label) {
     fields.push({ field: "label", before: before.label, after: after.label });
+  }
+  if (!sameOptionalText(before.technology, after.technology)) {
+    fields.push({
+      field: "technology",
+      before: before.technology,
+      after: after.technology,
+    });
   }
   if (!sameOptionalText(before.description, after.description)) {
     fields.push({
@@ -535,38 +555,15 @@ const diffBoundaryFields = (
       after: after.description,
     });
   }
-  const beforeTags = meaningfulTags(before.tags);
-  const afterTags = meaningfulTags(after.tags);
-  if (!stringArraysEqual(beforeTags, afterTags)) {
-    const delta = setDelta(beforeTags, afterTags);
-    fields.push({
-      field: "tags",
-      before: beforeTags,
-      after: afterTags,
-      ...(delta.added.length > 0 ? { added: delta.added } : {}),
-      ...(delta.removed.length > 0 ? { removed: delta.removed } : {}),
-    });
-  }
-  if (!stringArraysEqual(before.elementNames, after.elementNames)) {
-    const delta = setDelta(before.elementNames, after.elementNames);
-    fields.push({
-      field: "elementNames",
-      before: before.elementNames,
-      after: after.elementNames,
-      ...(delta.added.length > 0 ? { added: delta.added } : {}),
-      ...(delta.removed.length > 0 ? { removed: delta.removed } : {}),
-    });
-  }
-  if (!stringArraysEqual(before.boundaryNames, after.boundaryNames)) {
-    const delta = setDelta(before.boundaryNames, after.boundaryNames);
-    fields.push({
-      field: "boundaryNames",
-      before: before.boundaryNames,
-      after: after.boundaryNames,
-      ...(delta.added.length > 0 ? { added: delta.added } : {}),
-      ...(delta.removed.length > 0 ? { removed: delta.removed } : {}),
-    });
-  }
+  fields.push(
+    ...listChange(
+      "tags",
+      meaningfulTags(before.tags),
+      meaningfulTags(after.tags),
+    ),
+    ...listChange("elementNames", before.elementNames, after.elementNames),
+    ...listChange("boundaryNames", before.boundaryNames, after.boundaryNames),
+  );
   if (before.link !== after.link) {
     fields.push({ field: "link", before: before.link, after: after.link });
   }
@@ -592,17 +589,22 @@ const diffRelationFields = (
       after: after.description,
     });
   }
-  const beforeTags = meaningfulTags(before.tags);
-  const afterTags = meaningfulTags(after.tags);
-  if (!stringArraysEqual(beforeTags, afterTags)) {
-    const delta = setDelta(beforeTags, afterTags);
+  fields.push(
+    ...listChange(
+      "tags",
+      meaningfulTags(before.tags),
+      meaningfulTags(after.tags),
+    ),
+  );
+  if (!sameOptionalText(before.sprite, after.sprite)) {
     fields.push({
-      field: "tags",
-      before: beforeTags,
-      after: afterTags,
-      ...(delta.added.length > 0 ? { added: delta.added } : {}),
-      ...(delta.removed.length > 0 ? { removed: delta.removed } : {}),
+      field: "sprite",
+      before: before.sprite,
+      after: after.sprite,
     });
+  }
+  if (!sameOptionalText(before.link, after.link)) {
+    fields.push({ field: "link", before: before.link, after: after.link });
   }
   if (before.order !== after.order) {
     fields.push({ field: "order", before: before.order, after: after.order });
@@ -674,7 +676,14 @@ const diffElements = (
   const threshold = options.renameThreshold ?? DEFAULT_RENAME_THRESHOLD;
   const renamePairs: RenamePair<Element>[] = options.disableRenameDetection
     ? []
-    : iterativeRenameDetection(removed, added, renameMap, threshold, tracker);
+    : iterativeRenameDetection(
+        removed,
+        added,
+        elementSimilarity,
+        renameMap,
+        threshold,
+        tracker,
+      );
   const renamedRemoved = new Set(renamePairs.map((p) => p.removed));
   const renamedAdded = new Set(renamePairs.map((p) => p.added));
 
@@ -760,6 +769,9 @@ const diffBoundaries = (
   current: Model,
   options: DiffOptions,
   tracker: RenameLimitTracker,
+  /** Elements renamed: under `!identifiers hierarchical` renaming a
+   *  system renames everything inside it. */
+  elementRenames: ReadonlyMap<string, string>,
 ): BoundaryChange[] => {
   const changes: BoundaryChange[] = [];
   const baselineNames = new Set(Object.keys(baseline.boundaries));
@@ -776,10 +788,13 @@ const diffBoundaries = (
 
   const renamePairs: RenamePair<Boundary>[] = options.disableRenameDetection
     ? []
-    : detectRenames(
+    : iterativeRenameDetection(
         removed,
         added,
         boundarySimilarity,
+        // A copy: a boundary may share its name with an element, and
+        // relations follow the element then.
+        new Map(elementRenames),
         options.renameThreshold ?? DEFAULT_RENAME_THRESHOLD,
         tracker,
       );
@@ -849,35 +864,56 @@ const diffBoundaries = (
 // Relation diff
 // -----------------------------------------------------------------------------
 
+/** Equal for relations between which `diffRelationFields` finds nothing. */
+const relationContent = (rel: Relation): string =>
+  JSON.stringify([
+    rel.description ?? "",
+    [...new Set(meaningfulTags(rel.tags))].sort(compareCodeUnits),
+    rel.sprite ?? "",
+    rel.link ?? "",
+    rel.order,
+    Object.entries(rel.properties ?? {}).sort(([a], [b]) =>
+      compareCodeUnits(a, b),
+    ),
+  ]);
+
 interface IndexedRelation {
   readonly from: string;
   readonly rel: Relation;
+  /** Both ends, under their current names. */
+  readonly pair: string;
+  /** Identity for matching: both ends and the technology. */
   readonly id: string;
 }
 
-const indexRelations = (model: Model): IndexedRelation[] => {
-  const out: IndexedRelation[] = [];
-  for (const el of Object.values(model.elements)) {
-    for (const rel of el.relations) {
-      const tech = normTech(rel.technology);
-      out.push({
-        from: el.name,
-        rel,
-        id: tech ? `${el.name}\0${rel.to}\0${tech}` : `${el.name}\0${rel.to}\0`,
-      });
+const indexRelations = (
+  model: Model,
+  /** old-name → new-name, for the baseline side. */
+  renameMap?: ReadonlyMap<string, string>,
+): IndexedRelation[] =>
+  allRelations(model).map(({ from: { name: from }, relation: rel }) => {
+    const pair = `${renameMap?.get(from) ?? from}\0${renameMap?.get(rel.to) ?? rel.to}`;
+    return { from, rel, pair, id: `${pair}\0${normTech(rel.technology)}` };
+  });
+
+/** The relations of two buckets that have no equal one on the other side. */
+const withoutEqual = (
+  before: readonly IndexedRelation[],
+  after: readonly IndexedRelation[],
+): [IndexedRelation[], IndexedRelation[]] => {
+  if (before.length <= 1 && after.length <= 1) return [[...before], [...after]];
+  const beforeOf = groupBy(before, ({ rel }) => relationContent(rel));
+  const afterOf = groupBy(after, ({ rel }) => relationContent(rel));
+  const paired = new Set<IndexedRelation>();
+  for (const [content, own] of beforeOf) {
+    const other = afterOf.get(content) ?? [];
+    const count = Math.min(own.length, other.length);
+    for (const r of [...own.slice(0, count), ...other.slice(0, count)]) {
+      paired.add(r);
     }
   }
-  return out;
-};
-
-const remapRelationId = (
-  r: IndexedRelation,
-  renameMap: ReadonlyMap<string, string>,
-): string => {
-  const newFrom = renameMap.get(r.from) ?? r.from;
-  const newTo = renameMap.get(r.rel.to) ?? r.rel.to;
-  const tech = normTech(r.rel.technology);
-  return tech ? `${newFrom}\0${newTo}\0${tech}` : `${newFrom}\0${newTo}\0`;
+  const isLeft = (r: IndexedRelation): boolean => !paired.has(r);
+  return [before.filter(isLeft), after.filter(isLeft)];
 };
 
 const diffRelations = (
@@ -885,38 +921,29 @@ const diffRelations = (
   current: Model,
   /** old-name → new-name map from rename detection, so relations
    *  touching renamed elements match the new names. */
-  renameMap: ReadonlyMap<string, string> = new Map(),
+  renameMap: ReadonlyMap<string, string>,
 ): RelationChange[] => {
-  const baselineRels = indexRelations(baseline);
-  const currentRels = indexRelations(current);
-
   // Multiset matching: when the same (from, to, technology) triple
-  // appears multiple times on either side, pair them by index so
+  // appears multiple times on either side, pair the equal ones first,
+  // whatever their place in the file, and the rest by index, so
   // duplicates survive instead of getting Map-overwritten. Important
   // for Dynamic-view sequences and any model that legitimately
   // repeats an edge.
-  const baselineByRemappedId = new Map<string, IndexedRelation[]>();
-  for (const r of baselineRels) {
-    const remappedId = remapRelationId(r, renameMap);
-    const bucket = baselineByRemappedId.get(remappedId);
-    if (bucket) bucket.push(r);
-    else baselineByRemappedId.set(remappedId, [r]);
-  }
-  const currentById = new Map<string, IndexedRelation[]>();
-  for (const r of currentRels) {
-    const bucket = currentById.get(r.id);
-    if (bucket) bucket.push(r);
-    else currentById.set(r.id, [r]);
-  }
+  const baselineById = groupBy(
+    indexRelations(baseline, renameMap),
+    (r) => r.id,
+  );
+  const currentById = groupBy(indexRelations(current), (r) => r.id);
 
   const removed: IndexedRelation[] = [];
   const added: IndexedRelation[] = [];
   const modified: RelationChange[] = [];
 
-  // Identity match by remapped (from, to, technology); pair by
-  // bucket index so duplicates survive.
-  for (const [remappedId, baseBucket] of baselineByRemappedId) {
-    const currBucket = currentById.get(remappedId) ?? [];
+  for (const id of new Set([...baselineById.keys(), ...currentById.keys()])) {
+    const [baseBucket, currBucket] = withoutEqual(
+      baselineById.get(id) ?? [],
+      currentById.get(id) ?? [],
+    );
     const matchCount = Math.min(baseBucket.length, currBucket.length);
     for (let i = 0; i < matchCount; i++) {
       const r = baseBucket[i];
@@ -930,7 +957,7 @@ const diffRelations = (
           address: relationAddress(
             match.from,
             match.rel.to,
-            normTech(match.rel.technology) || undefined,
+            normTech(match.rel.technology),
           ),
           from: match.from,
           to: match.rel.to,
@@ -939,13 +966,8 @@ const diffRelations = (
         });
       }
     }
-    for (let i = matchCount; i < baseBucket.length; i++) {
-      removed.push(baseBucket[i]);
-    }
-  }
-  for (const [id, currBucket] of currentById) {
-    const matched = baselineByRemappedId.get(id)?.length ?? 0;
-    for (let i = matched; i < currBucket.length; i++) added.push(currBucket[i]);
+    removed.push(...baseBucket.slice(matchCount));
+    added.push(...currBucket.slice(matchCount));
   }
 
   // Pair-collapse: same (from, to) with exactly one removed + one
@@ -953,26 +975,8 @@ const diffRelations = (
   // remap baseline-side keys through the rename map so a relation
   // touching a renamed element still pairs with its current-side
   // counterpart instead of looking like a stale add+remove.
-  const removedByPair = new Map<string, IndexedRelation[]>();
-  const addedByPair = new Map<string, IndexedRelation[]>();
-  const pairKey = (r: IndexedRelation): string => `${r.from}\0${r.rel.to}`;
-  const remappedPairKey = (r: IndexedRelation): string => {
-    const newFrom = renameMap.get(r.from) ?? r.from;
-    const newTo = renameMap.get(r.rel.to) ?? r.rel.to;
-    return `${newFrom}\0${newTo}`;
-  };
-  for (const r of removed) {
-    const k = remappedPairKey(r);
-    const list = removedByPair.get(k);
-    if (list) list.push(r);
-    else removedByPair.set(k, [r]);
-  }
-  for (const r of added) {
-    const k = pairKey(r);
-    const list = addedByPair.get(k);
-    if (list) list.push(r);
-    else addedByPair.set(k, [r]);
-  }
+  const removedByPair = groupBy(removed, (r) => r.pair);
+  const addedByPair = groupBy(added, (r) => r.pair);
   const collapsedRemoved = new Set<IndexedRelation>();
   const collapsedAdded = new Set<IndexedRelation>();
   for (const [k, rems] of removedByPair) {
@@ -1012,11 +1016,7 @@ const diffRelations = (
       entity: "relation",
       action: "removed",
       severity: "structural",
-      address: relationAddress(
-        r.from,
-        r.rel.to,
-        normTech(r.rel.technology) || undefined,
-      ),
+      address: relationAddress(r.from, r.rel.to, normTech(r.rel.technology)),
       from: r.from,
       to: r.rel.to,
       ...(r.rel.technology ? { technology: r.rel.technology } : {}),
@@ -1029,11 +1029,7 @@ const diffRelations = (
       entity: "relation",
       action: "added",
       severity: "structural",
-      address: relationAddress(
-        r.from,
-        r.rel.to,
-        normTech(r.rel.technology) || undefined,
-      ),
+      address: relationAddress(r.from, r.rel.to, normTech(r.rel.technology)),
       from: r.from,
       to: r.rel.to,
       ...(r.rel.technology ? { technology: r.rel.technology } : {}),
@@ -1095,9 +1091,8 @@ const stringifyEvidence = (value: unknown): string | undefined => {
   return trimmed.length === 0 ? undefined : trimmed;
 };
 
-const elementSearchText = (el: Element | undefined): string => {
-  if (!el) return "";
-  const props = Object.entries(el.properties ?? {}).flatMap(([k, v]) => [k, v]);
+const elementSearchText = (el: Element): string => {
+  const props = Object.entries(el.properties ?? {}).flat();
   return [
     el.name,
     el.label,
@@ -1366,20 +1361,24 @@ const buildSummary = (changes: readonly Change[]): DiffSummary => {
 // RFC 6902 patch (opt-in)
 // -----------------------------------------------------------------------------
 
+const stripRelationLocations = (relations: readonly Relation[]): Relation[] =>
+  relations.map((r) => {
+    const copy: Record<string, unknown> = { ...r };
+    delete copy.sourceLocation;
+    return copy as unknown as Relation;
+  });
+
 const stripElementLocation = (el: Element): Element => {
   const copy: Record<string, unknown> = { ...el };
   delete copy.sourceLocation;
-  copy.relations = el.relations.map((r) => {
-    const rc: Record<string, unknown> = { ...r };
-    delete rc.sourceLocation;
-    return rc as unknown as Element["relations"][number];
-  });
+  copy.relations = stripRelationLocations(el.relations);
   return copy as unknown as Element;
 };
 
 const stripBoundaryLocation = (b: Boundary): Boundary => {
   const copy: Record<string, unknown> = { ...b };
   delete copy.sourceLocation;
+  if (b.relations) copy.relations = stripRelationLocations(b.relations);
   return copy as unknown as Boundary;
 };
 
@@ -1428,12 +1427,14 @@ const computePatch = (baseline: Model, current: Model): JsonPatchOp[] => {
     const keys = new Set([...Object.keys(aObj), ...Object.keys(bObj)]);
     for (const k of keys) {
       const subPath = `${path}/${k.replaceAll("~", "~0").replaceAll("/", "~1")}`;
-      if (!(k in bObj)) ops.push({ op: "remove", path: subPath });
-      else if (k in aObj) {
-        walk(aObj[k], bObj[k], subPath);
-      } else {
-        ops.push({ op: "add", path: subPath, value: bObj[k] });
-      }
+      // Loaders leave absent fields as `undefined`, which JSON drops.
+      const before = aObj[k];
+      const after = bObj[k];
+      if (before === undefined && after === undefined) continue;
+      if (after === undefined) ops.push({ op: "remove", path: subPath });
+      else if (before === undefined) {
+        ops.push({ op: "add", path: subPath, value: after });
+      } else walk(before, after, subPath);
     }
   };
   walk(stripSourceLocation(baseline), stripSourceLocation(current), "");
@@ -1483,7 +1484,20 @@ export const computeDiff = (
     options,
     tracker,
   );
-  const boundaryChanges = diffBoundaries(baseline, current, options, tracker);
+  const boundaryChanges = diffBoundaries(
+    baseline,
+    current,
+    options,
+    tracker,
+    renameMap,
+  );
+  // A relation may end at a boundary, or start at one. An element of the
+  // same name owns the relations written on that name.
+  for (const change of boundaryChanges) {
+    if (change.action !== "renamed" || !change.previousName) continue;
+    if (change.previousName in baseline.elements) continue;
+    renameMap.set(change.previousName, change.name);
+  }
   const relationChanges = diffRelations(baseline, current, renameMap);
   const workspaceChanges = diffWorkspace(baseline.workspace, current.workspace);
 

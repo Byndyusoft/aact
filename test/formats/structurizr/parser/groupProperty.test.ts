@@ -246,4 +246,36 @@ describe("Structurizr parser — group → properties.group", () => {
       group: "Payments",
     });
   });
+
+  it.each([
+    ["with a separator", "/", "a.jar/API", "a.jar/API/v2"],
+    ["without one", "", "API", "v2"],
+  ])("nests a component's `group` statement %s", (_, separator, own, again) => {
+    const src = (reopen: string) => `workspace {
+      model {
+        properties {
+          "structurizr.groupSeparator" "${separator}"
+          other x
+        }
+        s = softwareSystem "S" {
+          c = container "C" {
+            group "a.jar" {
+              x = component "X" {
+                group "API"
+              }
+            }
+            y = component "Y" {
+              group "API"
+            }
+          }
+        }
+        ${reopen}
+      }
+    }`;
+    const groupOf = (text: string, name: string) =>
+      parse(text).model.elements[name]?.properties?.group;
+    expect(groupOf(src(""), "x")).toBe(own);
+    expect(groupOf(src(""), "y")).toBe("API");
+    expect(groupOf(src('x {\n group "v2"\n }'), "x")).toBe(again);
+  });
 });

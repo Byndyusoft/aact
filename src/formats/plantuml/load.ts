@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "pathe";
 
 import type { ModelIssue } from "../../model";
+import type { IncludeSite } from "../_shared/includeError";
 import { IncludeNotFoundError, toIncludeError } from "../_shared/includeError";
 import type { ExpandedSource, IncludePiece } from "../_shared/includeMap";
 import {
@@ -10,19 +11,21 @@ import {
   joinPieces,
   parseErrorPosition,
   remapIncludedLocations,
+  sourceSpans,
 } from "../_shared/includeMap";
 import { SourceParseError } from "../_shared/sourceParseError";
-import type { LoadResult } from "../types";
-import type { PreParseIssue } from "./parser";
-import type { ChevrotainParseError } from "./parser";
+import type { LoadResult, PlannedTexts } from "../types";
+import type { ChevrotainParseError, PreParseIssue } from "./parser";
 import { parseSource } from "./parser";
 import { stripBlockComments } from "./parser/preParse";
+import type { PreprocessResult } from "./preprocess";
+import { preprocess } from "./preprocess";
 
-const preParseIssueToModelIssue = (issue: PreParseIssue): ModelIssue => ({
+const loaderWarning = (message: string, code: string): ModelIssue => ({
   kind: "loader-warning",
   source: "plantuml",
-  code: "preparse-info",
-  message: issue.message,
+  code,
+  message,
 });
 
 const HTTP_URL_RE = /^https?:\/\//iu;
@@ -109,10 +112,91 @@ const localIncludeDirective = (line: string): IncludeDirective | undefined => {
   return { kind, target, selector };
 };
 
+/** URL of an `!include` / `!includeurl` line. */
+const remoteIncludeTarget = (line: string): string | undefined =>
+  /^\s*!include(?:url|_once|_many|sub)?\s+["']?(https?:\/\/[^\s"']+)/iu.exec(
+    line,
+  )?.[1];
+
+/** The C4 stdlib and the icon packs: macros and sprites, no elements. */
+const REMOTE_LIBRARY_RE =
+  /\/C4(?:_[a-z]+)?\.puml(?:[?#!]|$)|C4-PlantUML|sprites|icons|Azure-PlantUML|plantuml-stdlib/iu;
+
+const DEFINE_VALUE_RE = /^\s*!define\s+(\w+)\s+["']?([^\s"']+)["']?\s*$/u;
+const VARIABLE_VALUE_RE =
+  /^\s*!(?:(?:global|local)\s+)?(\$\w+)\s*\??=\s*["']?([^\s"']+)["']?\s*$/u;
+/** Any other way to give a name a value. */
+const ASSIGNMENTS_RE = [
+  /^\s*!define\s+(\w+)/u,
+  /^\s*!(?:(?:global|local)\s+)?(\$\w+)\s*[?+]?=/u,
+];
+const DEFINED_INCLUDE_RE = /^(\s*!include\w*\s+["']?)(\$?\w+)(?=\/|["']?\s*$)/u;
+/** A path only the preprocessor could work out: `$file`, `%string(…)`. */
+const COMPUTED_INCLUDE_RE = /^\s*!include\w*\s+["']?([$%].*)$/u;
+
+/** Marks a name whose value depends on an `!if` or on a computation. */
+const UNKNOWN = Symbol("unknown");
+type PathBases = Map<string, string | typeof UNKNOWN>;
+
+/** Remember what `line` gives a name an include path may start with. */
+const recordBase = (
+  line: string,
+  isConditional: boolean,
+  bases: PathBases,
+): void => {
+  const forgotten = /^\s*!undef(?:ine)?\s+(\$?\w+)/u.exec(line)?.[1];
+  if (forgotten !== undefined && bases.has(forgotten)) {
+    if (isConditional) bases.set(forgotten, UNKNOWN);
+    else bases.delete(forgotten);
+    return;
+  }
+  const name = ASSIGNMENTS_RE.map((re) => re.exec(line)?.[1]).find(Boolean);
+  if (name === undefined) return;
+  const known = bases.get(name);
+  // `?=` keeps the value the variable already has.
+  if (/^[^=]*\?=/u.test(line) && known !== undefined) return;
+  const value = (DEFINE_VALUE_RE.exec(line) ??
+    VARIABLE_VALUE_RE.exec(line))?.[2];
+  const isCertain =
+    value !== undefined &&
+    !value.includes("$") &&
+    !value.startsWith("%") &&
+    (!isConditional || known === undefined || known === value);
+  bases.set(name, isCertain ? value : UNKNOWN);
+};
+
+/**
+ * `!define ICONS https://…` + `!include ICONS/user.puml` — the form the
+ * C4-PlantUML and icon-pack docs recommend. Remembers the define and
+ * substitutes it at the start of an include path; keeps `line` when it
+ * is neither.
+ */
+const expandIncludeBase = (
+  line: string,
+  isConditional: boolean,
+  bases: PathBases,
+): { readonly line: string; readonly computed?: string } => {
+  recordBase(line, isConditional, bases);
+  let isUnknown = false;
+  const expanded = line.replace(
+    DEFINED_INCLUDE_RE,
+    (whole, head: string, name: string) => {
+      const value = bases.get(name);
+      if (value === UNKNOWN) isUnknown = true;
+      return typeof value === "string"
+        ? head + value.replace(/\/$/u, "")
+        : whole;
+    },
+  );
+  const computed = isUnknown
+    ? /^\s*!include\w*\s+["']?(.*)$/u.exec(line)
+    : COMPUTED_INCLUDE_RE.exec(expanded);
+  return { line: expanded, computed: computed?.[1].trim() };
+};
+
 const STARTUML_RE = /^[ \t]*@startuml\b/;
 const ENDUML_RE = /^[ \t]*@enduml\b/;
 const IF_OPEN_RE = /^[ \t]*!(?:if|ifdef|ifndef)\b/;
-const ELSE_RE = /^[ \t]*!(?:else|elseif)\b/;
 const ENDIF_RE = /^[ \t]*!endif\b/;
 
 /** Index of the `@startuml` lines that open each diagram of a file. */
@@ -198,17 +282,10 @@ const diagramLines = (
   return plan;
 };
 
-/**
- * Mirror preParse's conditional handling: only the first branch of an
- * `!if` is kept, so an include in an `!else` branch is never resolved.
- * `ifStack` holds one entry per open `!if`, true once it reached its
- * `!else`.
- */
-const trackConditional = (ifStack: boolean[], line: string): void => {
-  if (IF_OPEN_RE.test(line)) ifStack.push(false);
-  else if (ELSE_RE.test(line) && ifStack.length > 0)
-    ifStack[ifStack.length - 1] = true;
-  else if (ENDIF_RE.test(line)) ifStack.pop();
+/** Number of `!if` blocks open after `line`. */
+const conditionalDepth = (depth: number, line: string): number => {
+  if (IF_OPEN_RE.test(line)) return depth + 1;
+  return ENDIF_RE.test(line) ? Math.max(0, depth - 1) : depth;
 };
 
 const statOrUndefined = async (
@@ -229,7 +306,15 @@ const C4_STDLIB_FILE_RE = /^C4(?:_[A-Za-z]+)?\.puml$/u;
 const MAX_INCLUDE_EXPANSIONS = 10_000;
 const MAX_EXPANDED_CHARS = 64 * 1024 * 1024;
 
+class IncludeCycleError extends Error {}
+
+const readText = async (file: string, texts?: PlannedTexts): Promise<string> =>
+  texts?.get(file) ?? fs.readFile(file, "utf8");
+
 interface ExpandContext {
+  readonly texts?: PlannedTexts;
+  /** `!define` / `!$var` values an include path may start with. */
+  readonly defines: PathBases;
   readonly stack: Set<string>;
   /** Includes inlined and characters read so far, against the budget. */
   expansions: number;
@@ -241,6 +326,11 @@ interface ExpandContext {
   /** Warnings for includes that could not be inlined but did not fail
    *  the load (inside a conditional, or a missing `!N` / `!SUB`). */
   readonly issues: ModelIssue[];
+  /** Same, inside an `!if`: raised only when the branch is taken. Keyed
+   *  by the blanked piece standing in for the include line. */
+  readonly pending: Map<IncludePiece, readonly ModelIssue[]>;
+  /** Targets that were not read: URLs and computed paths. */
+  readonly unread: string[];
 }
 
 const cached = <T>(
@@ -259,17 +349,50 @@ const cached = <T>(
 const realpathOf = (ctx: ExpandContext, p: string): Promise<string> =>
   cached(ctx, `realpath:${p}`, () => fs.realpath(p));
 
-const includeWarning = (message: string, code: string): ModelIssue => ({
-  kind: "loader-warning",
-  source: "plantuml",
-  code,
-  message,
-});
+const remoteIncludeIssues = (url: string, at: string): readonly ModelIssue[] =>
+  REMOTE_LIBRARY_RE.test(url)
+    ? []
+    : [
+        loaderWarning(
+          `!include "${url}" at ${at} was not loaded: aact does not fetch URLs. Elements declared there are missing from the model.`,
+          "include-not-expanded",
+        ),
+      ];
 
 const lineEnding = (line: string): string => {
   if (line.endsWith("\r\n")) return "\r\n";
   if (line.endsWith("\n")) return "\n";
   return "";
+};
+
+/** The piece with its text blanked, line break kept. */
+const blankPiece = (piece: IncludePiece): IncludePiece => ({
+  ...piece,
+  text: piece.text.replaceAll(/[^\r\n]/gu, " "),
+});
+
+/**
+ * What to report instead of failing when an include inside an `!if` could
+ * not be inlined; `undefined` when the load has to stop.
+ */
+const skippedInclude = (
+  error: unknown,
+  site: IncludeSite,
+): readonly ModelIssue[] | undefined => {
+  // `!ifndef X_INCLUDED` around the whole file: the second visit would
+  // find the guard set and add nothing.
+  if (error instanceof IncludeCycleError) return [];
+  // The file may be meant for another environment (`!ifdef LOCAL_DEV`).
+  const mapped = toIncludeError(error, site, "PlantUML");
+  if (!(mapped instanceof IncludeNotFoundError) || mapped.site !== site) {
+    return undefined;
+  }
+  return [
+    loaderWarning(
+      `Included file not found: ${site.missingPath} (referenced as "${site.target}" inside an !if block at ${site.includedFrom}:${site.line}); it was skipped.`,
+      "include-not-found",
+    ),
+  ];
 };
 
 const expandPlantumlIncludes = async (
@@ -285,13 +408,13 @@ const expandPlantumlIncludes = async (
   // a real miss surfaces when the file is read.
   const key = includeKey(await realpathOf(ctx, absPath).catch(() => absPath));
   if (ctx.stack.has(key)) {
-    throw new Error(`PlantUML include cycle detected: ${absPath}`);
+    throw new IncludeCycleError(`PlantUML include cycle detected: ${absPath}`);
   }
 
   ctx.stack.add(key);
   try {
     const raw = await cached(ctx, `read:${absPath}`, () =>
-      fs.readFile(absPath, "utf8"),
+      readText(absPath, ctx.texts),
     );
     ctx.chars += raw.length;
     if (ctx.chars > MAX_EXPANDED_CHARS) {
@@ -303,15 +426,14 @@ const expandPlantumlIncludes = async (
     // Directives are read from a copy with block comments blanked —
     // same length, same line breaks — so a commented-out `!include`
     // is never resolved.
-    const masked = stripBlockComments(raw).split(/(?<=\n)/u);
-    const plan = selectLines(
-      masked.map((l) => l.slice(0, l.length - lineEnding(l).length)),
-      include,
-    );
+    const masked = stripBlockComments(raw)
+      .split(/(?<=\n)/u)
+      .map((l) => l.slice(0, l.length - lineEnding(l).length));
+    const plan = selectLines(masked, include);
     if (plan === undefined) {
       const what = include?.kind === "includesub" ? "!startsub" : "diagram";
       ctx.issues.push(
-        includeWarning(
+        loaderWarning(
           `!${include?.kind} "${include?.target}!${include?.selector}" names no ${what} in ${absPath}; nothing was included.`,
           "include-not-expanded",
         ),
@@ -319,7 +441,7 @@ const expandPlantumlIncludes = async (
       return [];
     }
     const out: IncludePiece[] = [];
-    const ifStack: boolean[] = [];
+    let conditionals = 0;
     let lineOffset = 0;
     for (const [index, line] of lines.entries()) {
       const piece: IncludePiece = {
@@ -332,19 +454,49 @@ const expandPlantumlIncludes = async (
       const action = plan[index];
       if (action === "skip") continue;
       if (action === "blank") {
-        out.push({ ...piece, text: line.replaceAll(/[^\r\n]/gu, " ") });
+        out.push(blankPiece(piece));
         continue;
       }
       const newline = lineEnding(line);
-      const content = masked[index].slice(
-        0,
-        masked[index].length - newline.length,
+      const content = masked[index];
+
+      conditionals = conditionalDepth(conditionals, content);
+      const skipLine = (issues: readonly ModelIssue[]): void => {
+        const blanked = blankPiece(piece);
+        out.push(blanked);
+        if (conditionals > 0) ctx.pending.set(blanked, issues);
+        else ctx.issues.push(...issues);
+      };
+
+      const { line: includeLine, computed } = expandIncludeBase(
+        content,
+        conditionals > 0,
+        ctx.defines,
       );
+      const remote = remoteIncludeTarget(includeLine);
+      if (remote !== undefined) {
+        ctx.unread.push(remote);
+        skipLine(remoteIncludeIssues(remote, `${absPath}:${index + 1}`));
+        continue;
+      }
 
-      trackConditional(ifStack, content);
+      if (computed !== undefined) {
+        ctx.unread.push(computed);
+        const blanked = blankPiece(piece);
+        out.push(blanked);
+        if (!REMOTE_LIBRARY_RE.test(computed)) {
+          ctx.pending.set(blanked, [
+            loaderWarning(
+              `!include ${computed} at ${absPath}:${index + 1} was not loaded: aact does not compute include paths. Write the path out; elements declared there are missing from the model.`,
+              "include-not-expanded",
+            ),
+          ]);
+        }
+        continue;
+      }
 
-      const directive = localIncludeDirective(content);
-      if (directive === undefined || ifStack.includes(true)) {
+      const directive = localIncludeDirective(includeLine);
+      if (directive === undefined) {
         out.push(piece);
         continue;
       }
@@ -374,7 +526,7 @@ const expandPlantumlIncludes = async (
         );
       }
       const includeOnceKey = includeKey(
-        stat === undefined ? includePath : await realpathOf(ctx, includePath),
+        await realpathOf(ctx, includePath).catch(() => includePath),
       );
       if (
         directive.kind === "include_once" &&
@@ -383,35 +535,24 @@ const expandPlantumlIncludes = async (
         if (newline) out.push({ text: newline });
         continue;
       }
-      if (directive.kind === "include_once")
+      // Inside an `!if` the branch may not be taken; the next one still
+      // has to bring the file in.
+      if (directive.kind === "include_once" && conditionals === 0)
         ctx.includedOnce.add(includeOnceKey);
 
       let expanded: IncludePiece[];
       try {
         expanded = await expandPlantumlIncludes(includePath, ctx, directive);
       } catch (error) {
+        const issues =
+          conditionals > 0 ? skippedInclude(error, site) : undefined;
         // A missing include must name the include, not the entry point
         // the CLI happened to be pointed at.
-        const mapped = toIncludeError(error, site, "PlantUML");
-        // Inside an `!if` the include may be meant for another
-        // environment (`!ifdef LOCAL_DEV`): warn, keep loading.
-        if (
-          ifStack.length > 0 &&
-          mapped instanceof IncludeNotFoundError &&
-          mapped.site === site
-        ) {
-          ctx.issues.push(
-            includeWarning(
-              `Included file not found: ${includePath} (referenced as "${directive.target}" inside an !if block at ${absPath}:${site.line}); it was skipped.`,
-              "include-not-found",
-            ),
-          );
-          out.push({ ...piece, text: line.replaceAll(/[^\r\n]/gu, " ") });
-          continue;
-        }
-        throw mapped;
+        if (issues === undefined) throw toIncludeError(error, site, "PlantUML");
+        skipLine(issues);
+        continue;
       }
-      out.push(...expanded);
+      for (const included of expanded) out.push(included);
       if (newline && !(expanded.at(-1)?.text.endsWith("\n") ?? false)) {
         out.push({ text: newline });
       }
@@ -442,22 +583,32 @@ const foldIncludedPreprocessorIssues = (
         ? remapIncludedLocations(issue.range, expanded)?.file
         : undefined;
     if (file === undefined || file === entry) {
-      out.push(preParseIssueToModelIssue(issue));
+      out.push(loaderWarning(issue.message, "preparse-info"));
       continue;
     }
     if (C4_STDLIB_FILE_RE.test(path.basename(file))) continue;
     perFile.set(file, (perFile.get(file) ?? 0) + 1);
   }
   for (const [file, count] of perFile) {
-    out.push({
-      kind: "loader-warning",
-      source: "plantuml",
-      code: "preparse-info",
-      message: `${count} preprocessor block(s) in included ${file} (\`!procedure\` bodies, \`!if\` branches, loops, macro calls) were not expanded.`,
-    });
+    out.push(
+      loaderWarning(
+        `${count} preprocessor block(s) in included ${file} (\`!procedure\` bodies, \`!if\` branches, loops, macro calls) were not expanded.`,
+        "preparse-info",
+      ),
+    );
   }
   return out;
 };
+
+/** Warnings for the skipped includes whose `!if` branch was taken. */
+const pendingIssues = (
+  ctx: ExpandContext,
+  included: ExpandedSource,
+  run: PreprocessResult,
+): ModelIssue[] =>
+  included.pieces.flatMap((piece) =>
+    run.reached(piece.at) ? (ctx.pending.get(piece.origin) ?? []) : [],
+  );
 
 /**
  * Load a `.puml` file via the chevrotain C4-PlantUML parser. The
@@ -471,37 +622,49 @@ const foldIncludedPreprocessorIssues = (
  * relation with an unresolvable source surfaces as a
  * `dangling-relation` issue via `validateModel`.
  */
-export const load = async (filePath: string): Promise<LoadResult> => {
+export const load = async (
+  filePath: string,
+  _options?: unknown,
+  texts?: PlannedTexts,
+): Promise<LoadResult> => {
   const filepath = path.resolve(filePath);
   const entryStat = await fs.stat(filepath);
   if (!entryStat.isFile()) {
     throw new Error(`Not a regular file: ${filepath}`);
   }
   const ctx: ExpandContext = {
+    texts,
     stack: new Set(),
     expansions: 0,
     chars: 0,
     fsCache: new Map(),
     includedOnce: new Set(),
+    defines: new Map(),
     issues: [],
+    pending: new Map(),
+    unread: [],
   };
-  const expanded = joinPieces(
+  const included = joinPieces(
     filepath,
     await expandPlantumlIncludes(filepath, ctx),
   );
-  const result = parseSource(expanded.text, filepath);
+  const run = preprocess(included, filepath, ctx.unread);
+  const expanded = run.source;
+  const result = parseSource(expanded.text, filepath, run.unexpanded);
   if (result.parseErrors.length > 0) {
     throw new SourceParseError(
       formatPlantumlParseErrors(filepath, result.parseErrors, expanded),
       parseErrorPosition(filepath, expanded, result.parseErrors[0]),
     );
   }
-  return remapIncludedLocations(
+  const loaded: LoadResult = remapIncludedLocations(
     {
       model: result.model,
       issues: [
         ...ctx.issues,
+        ...pendingIssues(ctx, included, run),
         ...result.issues,
+        ...foldIncludedPreprocessorIssues(run.issues, filepath, included),
         ...foldIncludedPreprocessorIssues(
           result.preParseIssues,
           filepath,
@@ -511,4 +674,5 @@ export const load = async (filePath: string): Promise<LoadResult> => {
     },
     expanded,
   );
+  return { ...loaded, sources: sourceSpans(included) };
 };

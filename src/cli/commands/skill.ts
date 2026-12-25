@@ -118,13 +118,6 @@ const defaultRoots: Record<TargetKind, string> = {
   cline: "~/.cline/skills",
 };
 
-const sharedClientValues = new Set<ClientValue>([
-  "shared",
-  "codex",
-  "cursor",
-  "copilot",
-]);
-
 const defaultRuntime: InstallRuntime = {
   git: (args, options) =>
     new Promise((resolve, reject) => {
@@ -170,8 +163,8 @@ const toSkillDir = (rootDir: string): string => path.join(rootDir, skillName);
 
 const normalizeKind = (client: ClientValue): TargetKind[] => {
   if (client === "all") return ["shared", "claude", "cline"];
-  if (sharedClientValues.has(client)) return ["shared"];
   if (client === "claude" || client === "cline") return [client];
+  // Codex, Cursor and Copilot all read the shared directory.
   return ["shared"];
 };
 
@@ -391,15 +384,11 @@ const updateSkill = async (
 // Per-plan execution
 // -----------------------------------------------------------------------------
 
-interface PlanExecution {
-  readonly action: SkillAction;
-}
-
 const installOnePlan = async (
   plan: InstallPlan,
   args: SkillInstallArgs,
   runtime: InstallRuntime,
-): Promise<PlanExecution> => {
+): Promise<SkillAction> => {
   const repo = args.repo ?? defaultRepo;
   const ref = args.ref ?? defaultRef;
   const dryRun = args["dry-run"] ?? false;
@@ -414,18 +403,18 @@ const installOnePlan = async (
 
   if (dryRun) {
     if (action === "updated") await assertUpdatable(plan, repo);
-    return { action };
+    return action;
   }
 
   if (action === "updated") {
     await updateSkill(plan, repo, ref, runtime);
     await writeMarker(plan, repo, ref, runtime);
-    return { action };
+    return action;
   }
 
   // installed / reinstalled: clone beside the target, swap on success.
   await cloneSkill(plan, repo, ref, runtime);
-  return { action };
+  return action;
 };
 
 // -----------------------------------------------------------------------------
@@ -460,12 +449,12 @@ export const executeSkill = async (
 
   const results: SkillPlanResult[] = [];
   for (const plan of plans) {
-    const exec = await installOnePlan(plan, args, runtime);
+    const action = await installOnePlan(plan, args, runtime);
     results.push({
       kind: plan.kind,
       label: plan.label,
       skillDir: plan.skillDir,
-      action: exec.action,
+      action,
     });
   }
 
@@ -585,7 +574,7 @@ const install = cliCommand({
   },
   args: installArgs,
   renderText: renderSkillText,
-  execute: (ctx) => executeSkill(ctx.args as SkillInstallArgs),
+  execute: (ctx) => executeSkill(ctx.args),
 });
 
 export const skill = defineCommand({

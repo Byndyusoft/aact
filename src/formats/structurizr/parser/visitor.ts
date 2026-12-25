@@ -17,6 +17,7 @@
 import type { CstNode, IToken } from "chevrotain";
 
 import type { SourceLocation, SourcePosition } from "../../../model";
+import { isPerspectiveDetail } from "../perspectives";
 import type {
   DescriptionOverride,
   ElementBodyNode,
@@ -32,14 +33,18 @@ import type {
   PropertiesBlock,
   PropertyEntry,
   RelationshipNode,
+  SelectorNode,
   StringLiteral as AstStringLiteral,
-  TagsStatement,
   WorkspaceBodyNode,
   WorkspaceNode,
 } from "./ast";
 import { parserInstance } from "./parser";
-import type { ArchetypeDefaults } from "./preParse";
-import { unwrapStringLiteral } from "./strings";
+import type {
+  ArchetypeDefaults,
+  ArchetypedToken,
+  SelectorToken,
+} from "./preParse";
+import { tokenText } from "./strings";
 
 const sourcePosFromTokenStart = (token: IToken): SourcePosition => ({
   line: token.startLine!,
@@ -85,10 +90,9 @@ interface ElementHeaderAst {
   readonly description?: AstStringLiteral;
   readonly technology?: AstStringLiteral;
   readonly tags?: AstStringLiteral;
-  /** When the kind token was substituted from an archetype alias by
-   *  the pre-parse pass, this carries the alias name + defaults so
-   *  `elementDeclaration` can merge them onto the AST node. */
-  readonly aliasUsage?: { name: string; defaults: ArchetypeDefaults };
+  /** Defaults the pre-parse pass attached to the kind token, for
+   *  `elementDeclaration` to merge onto the AST node. */
+  readonly archetypeDefaults?: ArchetypeDefaults;
 }
 
 const findClosingBrace = (cst: CstNode): IToken | undefined => {
@@ -125,44 +129,13 @@ const collectTokens = (cst: CstNode): IToken[] => {
 const firstTokenIn = (cst: CstNode): IToken | undefined =>
   collectTokens(cst).at(0);
 
-/**
- * Strip `"""..."""` wrapping from a triple-quoted text block token.
- * The reference DSL preserves the inner contents verbatim — no escape
- * processing — so we mirror that.
- */
-const unwrapTextBlock = (image: string): string => image.slice(3, -3);
-
-/**
- * Build a string AST node from any token that could carry a textual
- * value: a `StringLiteral`, a `TextBlock`, or a bare `Identifier`
- * (used as a path in some directive slots). The wrapper / escape
- * rules differ per token type, so dispatch on `tokenType.name`.
- */
-const stringFromAnyToken = (token: IToken, file: string): AstStringLiteral => {
-  switch (token.tokenType.name) {
-    case "StringLiteral": {
-      return {
-        kind: "string",
-        value: unwrapStringLiteral(token.image),
-        range: rangeFromToken(token, file),
-      };
-    }
-    case "TextBlock": {
-      return {
-        kind: "string",
-        value: unwrapTextBlock(token.image),
-        range: rangeFromToken(token, file),
-      };
-    }
-    default: {
-      return {
-        kind: "string",
-        value: token.image,
-        range: rangeFromToken(token, file),
-      };
-    }
-  }
-};
+/** Build a string AST node from any token that could carry a textual
+ *  value: a quoted string, a text block or a bare word. */
+const stringFromAnyToken = (token: IToken, file: string): AstStringLiteral => ({
+  kind: "string",
+  value: tokenText(token),
+  range: rangeFromToken(token, file),
+});
 
 /**
  * `identifierName` subrule yields a CST node whose single child is
@@ -186,6 +159,26 @@ const tokenFromIdentifierName = (cst: CstNode): IToken => {
   throw new Error("identifierName CST had no recognised token alternative");
 };
 
+/** The body with the header's name and description as statements. */
+const withHeaderInBody = (workspace: WorkspaceNode): WorkspaceBodyNode[] => {
+  const { name, description, body } = workspace;
+  return [
+    ...(name
+      ? [{ kind: "nameOverride" as const, value: name, range: name.range }]
+      : []),
+    ...(description
+      ? [
+          {
+            kind: "descriptionOverride" as const,
+            value: description,
+            range: description.range,
+          },
+        ]
+      : []),
+    ...body,
+  ];
+};
+
 class StructurizrCstToAst extends BaseVisitor {
   private file = "";
 
@@ -200,7 +193,19 @@ class StructurizrCstToAst extends BaseVisitor {
   }
 
   workspaceFile(ctx: WorkspaceFileCtx): WorkspaceNode {
-    return this.visit(ctx.workspaceBlock[0]) as WorkspaceNode;
+    const workspaces = ctx.workspaceBlock.map(
+      (block) => this.visit(block) as WorkspaceNode,
+    );
+    const last = workspaces.at(-1)!;
+    if (workspaces.length === 1) return last;
+    // Parents of `workspace extends` come first; the workspace itself
+    // overrides their name and description.
+    return {
+      ...last,
+      name: undefined,
+      description: undefined,
+      body: workspaces.flatMap((w) => withHeaderInBody(w)),
+    };
   }
 
   workspaceBlock(ctx: WorkspaceBlockCtx): WorkspaceNode {
@@ -212,23 +217,18 @@ class StructurizrCstToAst extends BaseVisitor {
       ctx.name?.[0] ??
       ctx.description?.[0] ??
       ctx.extendsTarget?.[0] ??
-      ctx.extendsTargetUrl?.[0] ??
       ctx.LBrace?.[0] ??
       ctx.RBrace?.[0] ??
       fallbackToken;
     // After a parse error, chevrotain may produce a partial CST where
     // the closing brace is missing. Fall back to the workspace token's
-    // own range — `recovered: true` signals the partial parse.
+    // own range.
     const closeToken = ctx.RBrace?.[0] ?? workspaceToken;
-    const recovered = !ctx.Workspace?.[0] || !ctx.RBrace?.[0];
     const name = ctx.name ? this.stringFromToken(ctx.name[0]) : undefined;
     const description = ctx.description
       ? this.stringFromToken(ctx.description[0])
       : undefined;
-    const extendsTargetToken =
-      ctx.extendsTarget?.[0] ??
-      ctx.extendsTargetUrl?.[0] ??
-      ctx.extendsTargetPath?.[0];
+    const extendsTargetToken = ctx.extendsTarget?.[0];
     const extendsTarget = extendsTargetToken
       ? stringFromAnyToken(extendsTargetToken, this.file)
       : undefined;
@@ -237,15 +237,19 @@ class StructurizrCstToAst extends BaseVisitor {
       body.push(this.visit(m) as ModelNode);
     }
     for (const n of ctx.workspaceNameStmt ?? []) {
-      body.push(this.visit(n) as NameOverride);
+      const node = this.visit(n) as NameOverride | undefined;
+      if (node) body.push(node);
     }
     for (const d of ctx.workspaceDescriptionStmt ?? []) {
-      body.push(this.visit(d) as DescriptionOverride);
+      const node = this.visit(d) as DescriptionOverride | undefined;
+      if (node) body.push(node);
     }
     for (const d of ctx.directive ?? []) {
       const node = this.visit(d) as WorkspaceBodyNode | undefined;
       if (node) body.push(node);
     }
+    // `!identifiers` applies to what follows it.
+    body.sort((a, b) => a.range.start.offset - b.range.start.offset);
     return {
       kind: "workspace",
       name,
@@ -256,32 +260,33 @@ class StructurizrCstToAst extends BaseVisitor {
         workspaceToken && closeToken
           ? rangeFromTokens(workspaceToken, closeToken, this.file)
           : zeroRange(this.file),
-      ...(recovered ? { recovered: true as const } : {}),
     };
   }
 
   workspaceNameStmt(ctx: {
     Name: [IToken];
-    StringLiteral: [IToken];
-  }): NameOverride {
+    Value?: [IToken];
+  }): NameOverride | undefined {
     const keyword = ctx.Name[0];
-    const value = ctx.StringLiteral[0];
+    const value = ctx.Value?.[0];
+    if (!value) return undefined; // recovered
     return {
       kind: "nameOverride",
-      value: this.stringFromToken(value),
+      value: stringFromAnyToken(value, this.file),
       range: rangeFromTokens(keyword, value, this.file),
     };
   }
 
   workspaceDescriptionStmt(ctx: {
     Description: [IToken];
-    StringLiteral: [IToken];
-  }): DescriptionOverride {
+    Value?: [IToken];
+  }): DescriptionOverride | undefined {
     const keyword = ctx.Description[0];
-    const value = ctx.StringLiteral[0];
+    const value = ctx.Value?.[0];
+    if (!value) return undefined; // recovered
     return {
       kind: "descriptionOverride",
-      value: this.stringFromToken(value),
+      value: stringFromAnyToken(value, this.file),
       range: rangeFromTokens(keyword, value, this.file),
     };
   }
@@ -293,7 +298,6 @@ class StructurizrCstToAst extends BaseVisitor {
       ctx.RBrace?.[0] ??
       (ctx.modelBodyItem?.[0] ? firstTokenIn(ctx.modelBodyItem[0]) : undefined);
     const closeToken = ctx.RBrace?.[0] ?? modelToken;
-    const recovered = !ctx.Model?.[0] || !ctx.RBrace?.[0];
     const items = (ctx.modelBodyItem ?? [])
       .map((i) => this.visit(i) as ModelChildNode | undefined)
       .filter((i): i is ModelChildNode => i !== undefined);
@@ -304,7 +308,6 @@ class StructurizrCstToAst extends BaseVisitor {
         modelToken && closeToken
           ? rangeFromTokens(modelToken, closeToken, this.file)
           : zeroRange(this.file),
-      ...(recovered ? { recovered: true as const } : {}),
     };
   }
 
@@ -314,6 +317,9 @@ class StructurizrCstToAst extends BaseVisitor {
     }
     if (ctx.reopenDeclaration?.[0]) {
       return this.visit(ctx.reopenDeclaration[0]) as ModelChildNode;
+    }
+    if (ctx.selectorBlock?.[0]) {
+      return this.visit(ctx.selectorBlock[0]) as SelectorNode;
     }
     if (ctx.relationship?.[0]) {
       return this.visit(ctx.relationship[0]) as RelationshipNode;
@@ -354,22 +360,28 @@ class StructurizrCstToAst extends BaseVisitor {
     };
   }
 
+  selectorBlock(ctx: SelectorBlockCtx): SelectorNode {
+    const [selector, keyword] = selectorKeyword(ctx);
+    const { token: assigned, identifier } = this.assigned(ctx);
+    const bodyCst = ctx.elementBody?.[0];
+    const last = (bodyCst && findClosingBrace(bodyCst)) ?? keyword;
+    return {
+      kind: "selector",
+      selector,
+      ...(identifier ? { assignedIdentifier: identifier } : {}),
+      expression: keyword.expression ?? "",
+      body: bodyCst ? (this.visit(bodyCst) as ElementBodyNode[]) : [],
+      range: rangeFromTokens(assigned ?? keyword, last, this.file),
+    };
+  }
+
   elementDeclaration(ctx: ElementDeclarationCtx): ElementNode {
     const header = this.visit(ctx.elementHeader[0]) as ElementHeaderAst;
     let body: ElementBodyNode[] = ctx.elementBody
       ? (this.visit(ctx.elementBody[0]) as ElementBodyNode[])
       : [];
-    const assignedCst = ctx.assignedIdentifier?.[0];
-    const assignedToken = assignedCst
-      ? tokenFromIdentifierName(assignedCst)
-      : undefined;
-    const assignedAst: AstIdentifier | undefined = assignedToken
-      ? {
-          kind: "identifier",
-          name: assignedToken.image,
-          range: rangeFromToken(assignedToken, this.file),
-        }
-      : undefined;
+    const { token: assignedToken, identifier: assignedAst } =
+      this.assigned(ctx);
 
     const startToken = assignedToken ?? header.kindToken;
     const closingToken = ctx.elementBody?.[0]
@@ -388,18 +400,16 @@ class StructurizrCstToAst extends BaseVisitor {
     // alias *name* itself is NOT added as a tag (verified against
     // `DslTests.test_archetypes` — Customer API only carries
     // "Application" / "Spring Boot", not "application" /
-    // "springBootApplication"). We inject synthetic TagsStatement /
-    // PropertiesBlock / PerspectivesBlock at the start of the body so
+    // "springBootApplication"). We inject synthetic PropertiesBlock /
+    // PerspectivesBlock at the start of the body so
     // the normal toModel aggregation merges them with any explicit
     // body statements (later body lines override earlier ones for
-    // singular keys; tags accumulate).
-    //
-    // Out of scope (deliberate, documented in grammar.md):
-    //   - relationship archetypes (`a --https-> b`)
+    // singular keys).
     let headerDescription = header.description;
     let headerTechnology = header.technology;
-    if (header.aliasUsage) {
-      const { defaults } = header.aliasUsage;
+    let headerTags = header.tags;
+    const defaults = header.archetypeDefaults;
+    if (defaults) {
       if (!headerDescription && defaults.description) {
         headerDescription = this.syntheticString(
           defaults.description,
@@ -412,6 +422,11 @@ class StructurizrCstToAst extends BaseVisitor {
           header.kindToken,
         );
       }
+      headerTags = this.withArchetypeTags(
+        headerTags,
+        defaults,
+        header.kindToken,
+      );
       body = [
         ...this.syntheticArchetypeBody(defaults, header.kindToken),
         ...body,
@@ -419,64 +434,28 @@ class StructurizrCstToAst extends BaseVisitor {
     }
 
     switch (header.kind) {
-      case "person": {
+      case "person":
+      case "softwareSystem":
+      case "element": {
         return {
-          kind: "person",
+          kind: header.kind,
           assignedIdentifier: assignedAst,
           name: header.name,
-          headerTags: header.tags,
+          headerTags,
           headerDescription,
           body,
           range: baseRange,
         };
       }
-      case "softwareSystem": {
-        return {
-          kind: "softwareSystem",
-          assignedIdentifier: assignedAst,
-          name: header.name,
-          headerTags: header.tags,
-          headerDescription,
-          body,
-          range: baseRange,
-        };
-      }
-      case "container": {
-        return {
-          kind: "container",
-          assignedIdentifier: assignedAst,
-          name: header.name,
-          headerTags: header.tags,
-          headerDescription,
-          headerTechnology,
-          body,
-          range: baseRange,
-        };
-      }
+      case "container":
       case "component": {
         return {
-          kind: "component",
+          kind: header.kind,
           assignedIdentifier: assignedAst,
           name: header.name,
-          headerTags: header.tags,
+          headerTags,
           headerDescription,
           headerTechnology,
-          body,
-          range: baseRange,
-        };
-      }
-      case "element": {
-        // `element <name> [metadata] [description] [tags]`. The
-        // visitor's elementHeader has already split positionals to
-        // description / tags for the element case (metadata drops on
-        // the floor — we have no Model field for it). Read straight
-        // from header.description / header.tags.
-        return {
-          kind: "element",
-          assignedIdentifier: assignedAst,
-          name: header.name,
-          headerDescription,
-          headerTags: header.tags,
           body,
           range: baseRange,
         };
@@ -485,14 +464,16 @@ class StructurizrCstToAst extends BaseVisitor {
         const groupNode: GroupNode = {
           kind: "group",
           assignedIdentifier: assignedAst,
-          name: header.name,
+          // The reference trims it.
+          name: { ...header.name, value: header.name.value.trim() },
           members: body.filter(
-            (b): b is ElementNode | RelationshipNode =>
+            (b): b is ElementNode | RelationshipNode | SelectorNode =>
               b.kind === "person" ||
               b.kind === "softwareSystem" ||
               b.kind === "container" ||
               b.kind === "component" ||
               b.kind === "group" ||
+              b.kind === "selector" ||
               b.kind === "relationship",
           ),
           range: baseRange,
@@ -503,14 +484,7 @@ class StructurizrCstToAst extends BaseVisitor {
   }
 
   elementHeader(ctx: ElementHeaderCtx): ElementHeaderAst {
-    const kindToken =
-      ctx.kind?.[0] ??
-      ctx.Person?.[0] ??
-      ctx.SoftwareSystem?.[0] ??
-      ctx.Container?.[0] ??
-      ctx.Component?.[0] ??
-      ctx.Group?.[0] ??
-      ctx.Element?.[0];
+    const kindToken = ctx.kind?.[0];
     if (!kindToken) {
       throw new Error("elementHeader: missing kind token in CST");
     }
@@ -545,11 +519,6 @@ class StructurizrCstToAst extends BaseVisitor {
     }
 
     const lastToken = positional3 ?? positional2 ?? positional1 ?? nameToken;
-    const aliasUsage = (
-      kindToken as IToken & {
-        aliasUsage?: { name: string; defaults: ArchetypeDefaults };
-      }
-    ).aliasUsage;
     return {
       kind: kindName,
       kindToken,
@@ -558,7 +527,7 @@ class StructurizrCstToAst extends BaseVisitor {
       description,
       technology,
       tags,
-      aliasUsage,
+      archetypeDefaults: (kindToken as ArchetypedToken).archetypeDefaults,
     };
   }
 
@@ -572,11 +541,15 @@ class StructurizrCstToAst extends BaseVisitor {
         if (node) items.push(node);
       }
     }
-    if (ctx.elementDeclaration) {
-      for (const decl of ctx.elementDeclaration) {
-        items.push(this.visit(decl) as ElementNode);
-      }
+    // A selector sees the elements declared above it.
+    const declarations = [
+      ...(ctx.elementDeclaration ?? []),
+      ...(ctx.selectorBlock ?? []),
+    ].map((node) => this.visit(node) as ElementNode | SelectorNode);
+    if (ctx.selectorBlock) {
+      declarations.sort((a, b) => a.range.start.offset - b.range.start.offset);
     }
+    items.push(...declarations);
     if (ctx.relationship) {
       for (const rel of ctx.relationship) {
         items.push(this.visit(rel) as RelationshipNode);
@@ -619,73 +592,58 @@ class StructurizrCstToAst extends BaseVisitor {
     return undefined;
   }
 
-  descriptionStmt(ctx: { Description: [IToken]; StringLiteral: [IToken] }) {
+  descriptionStmt(ctx: { Description: [IToken]; Value: [IToken] }) {
     const keyword = ctx.Description[0];
-    const value = ctx.StringLiteral[0];
+    const value = ctx.Value[0];
     return {
       kind: "description" as const,
-      value: this.stringFromToken(value),
+      value: stringFromAnyToken(value, this.file),
       range: rangeFromTokens(keyword, value, this.file),
     };
   }
 
-  technologyStmt(ctx: { Technology: [IToken]; StringLiteral: [IToken] }) {
+  technologyStmt(ctx: { Technology: [IToken]; Value: [IToken] }) {
     const keyword = ctx.Technology[0];
-    const value = ctx.StringLiteral[0];
+    const value = ctx.Value[0];
     return {
       kind: "technology" as const,
-      value: this.stringFromToken(value),
+      value: stringFromAnyToken(value, this.file),
       range: rangeFromTokens(keyword, value, this.file),
     };
   }
 
-  tagsStmt(ctx: { Tags: [IToken]; StringLiteral: IToken[] }) {
+  tagsStmt(ctx: { Tags: [IToken]; Value: IToken[] }) {
     const keyword = ctx.Tags[0];
-    const tokens = ctx.StringLiteral;
+    const tokens = ctx.Value;
     // Multi-string form (`tags "a" "b" "c"`) joins the unwrapped values
     // with `,` so the downstream splitTags pass produces three tags.
     // Single-string form (`tags "a,b,c"`) is the comma case; both
     // funnel through the same value string.
-    const joined = tokens.map((t) => unwrapStringLiteral(t.image)).join(",");
     return {
       kind: "tags" as const,
-      value: {
-        kind: "string" as const,
-        value: joined,
-        range: rangeFromTokens(tokens[0], tokens.at(-1)!, this.file),
-      },
+      value: this.joinedStrings(tokens),
       range: rangeFromTokens(keyword, tokens.at(-1)!, this.file),
     };
   }
 
-  tagStmt(ctx: { Tag: [IToken]; StringLiteral: IToken[] }) {
+  tagStmt(ctx: { Tag: [IToken]; Value: IToken[] }) {
     // `tag` is a syntactic alias for `tags` in the reference parser
     // (`StructurizrDslParser.java:612` dispatches both to
     // `ModelItemParser.parseTags`). Same shape: accept multiple
     // string args, join with `,` so downstream splitTags handles the
     // comma form uniformly.
     const keyword = ctx.Tag[0];
-    const tokens = ctx.StringLiteral;
-    const joined = tokens.map((t) => unwrapStringLiteral(t.image)).join(",");
+    const tokens = ctx.Value;
     return {
       kind: "tag" as const,
-      value: {
-        kind: "string" as const,
-        value: joined,
-        range: rangeFromTokens(tokens[0], tokens.at(-1)!, this.file),
-      },
+      value: this.joinedStrings(tokens),
       range: rangeFromTokens(keyword, tokens.at(-1)!, this.file),
     };
   }
 
-  urlStmt(ctx: {
-    Url: [IToken];
-    StringLiteral?: [IToken];
-    UrlLiteral?: [IToken];
-    Identifier?: [IToken];
-  }) {
+  urlStmt(ctx: { Url: [IToken]; Value: [IToken] }) {
     const keyword = ctx.Url[0];
-    const value = (ctx.StringLiteral ?? ctx.UrlLiteral ?? ctx.Identifier)![0];
+    const value = ctx.Value[0];
     return {
       kind: "url" as const,
       value: stringFromAnyToken(value, this.file),
@@ -711,33 +669,14 @@ class StructurizrCstToAst extends BaseVisitor {
     };
   }
 
-  propertyEntry(ctx: {
-    key: [IToken];
-    value?: [IToken];
-    valueUrl?: [IToken];
-    valueSlash?: [IToken];
-  }) {
-    const keyToken = ctx.key[0];
-    const valueToken = (ctx.value ?? ctx.valueUrl ?? ctx.valueSlash)![0];
-    const isStringValue = valueToken.tokenType.name === "StringLiteral";
-    const isStringKey = keyToken.tokenType.name === "StringLiteral";
+  propertyEntry(ctx: { key: [IToken]; value: [IToken] }) {
+    const [key] = ctx.key;
+    const [value] = ctx.value;
     return {
       kind: "propertyEntry" as const,
-      key: {
-        kind: "string" as const,
-        value: isStringKey
-          ? unwrapStringLiteral(keyToken.image)
-          : keyToken.image,
-        range: rangeFromToken(keyToken, this.file),
-      },
-      value: {
-        kind: "string" as const,
-        value: isStringValue
-          ? unwrapStringLiteral(valueToken.image)
-          : valueToken.image,
-        range: rangeFromToken(valueToken, this.file),
-      },
-      range: rangeFromTokens(keyToken, valueToken, this.file),
+      key: stringFromAnyToken(key, this.file),
+      value: stringFromAnyToken(value, this.file),
+      range: rangeFromTokens(key, value, this.file),
     };
   }
 
@@ -838,14 +777,10 @@ class StructurizrCstToAst extends BaseVisitor {
   includeDirective(ctx: {
     BangInclude?: [IToken];
     BangIncludeUrl?: [IToken];
-    StringLiteral?: [IToken];
-    UrlLiteral?: [IToken];
-    Identifier?: [IToken];
+    target: [IToken];
   }) {
     const keyword = (ctx.BangInclude?.[0] ?? ctx.BangIncludeUrl?.[0])!;
-    const valueToken = (ctx.StringLiteral ??
-      ctx.UrlLiteral ??
-      ctx.Identifier)![0];
+    const valueToken = ctx.target[0];
     const targetValue = stringFromAnyToken(valueToken, this.file);
     return {
       kind: "include" as const,
@@ -857,40 +792,26 @@ class StructurizrCstToAst extends BaseVisitor {
   constDirective(ctx: {
     BangConst: [IToken];
     name: [IToken];
-    value?: [IToken];
-    valueTextBlock?: [IToken];
+    value: [IToken];
   }) {
     const keyword = ctx.BangConst[0];
     const nameToken = ctx.name[0];
-    const valueToken = (ctx.value ?? ctx.valueTextBlock)![0];
+    const valueToken = ctx.value[0];
     return {
       kind: "const" as const,
-      name: {
-        kind: "string" as const,
-        value: nameToken.image,
-        range: rangeFromToken(nameToken, this.file),
-      },
+      name: this.stringFromToken(nameToken),
       value: stringFromAnyToken(valueToken, this.file),
       range: rangeFromTokens(keyword, valueToken, this.file),
     };
   }
 
-  varDirective(ctx: {
-    BangVar: [IToken];
-    name: [IToken];
-    value?: [IToken];
-    valueTextBlock?: [IToken];
-  }) {
+  varDirective(ctx: { BangVar: [IToken]; name: [IToken]; value: [IToken] }) {
     const keyword = ctx.BangVar[0];
     const nameToken = ctx.name[0];
-    const valueToken = (ctx.value ?? ctx.valueTextBlock)![0];
+    const valueToken = ctx.value[0];
     return {
       kind: "var" as const,
-      name: {
-        kind: "string" as const,
-        value: nameToken.image,
-        range: rangeFromToken(nameToken, this.file),
-      },
+      name: this.stringFromToken(nameToken),
       value: stringFromAnyToken(valueToken, this.file),
       range: rangeFromTokens(keyword, valueToken, this.file),
     };
@@ -901,7 +822,10 @@ class StructurizrCstToAst extends BaseVisitor {
     const scopeToken = ctx.scope[0];
     return {
       kind: "identifiers" as const,
-      scope: scopeToken.image === "hierarchical" ? "hierarchical" : "flat",
+      scope:
+        scopeToken.image.toLowerCase() === "hierarchical"
+          ? "hierarchical"
+          : "flat",
       range: rangeFromTokens(keyword, scopeToken, this.file),
     };
   }
@@ -912,22 +836,13 @@ class StructurizrCstToAst extends BaseVisitor {
     value: [IToken];
   }) {
     // Both `!impliedRelationships` and bare `impliedRelationships`
-    // land here; the visitor doesn't distinguish — toModel reads the
-    // value and applies the same strategy either way.
+    // land here; the visitor doesn't distinguish.
     const keyword = (ctx.BangImpliedRelationships ??
       ctx.ImpliedRelationships)![0];
     const valueToken = ctx.value[0];
-    const valueText =
-      valueToken.tokenType.name === "StringLiteral"
-        ? unwrapStringLiteral(valueToken.image)
-        : valueToken.image;
     return {
       kind: "impliedRelationships" as const,
-      value: {
-        kind: "string" as const,
-        value: valueText,
-        range: rangeFromToken(valueToken, this.file),
-      },
+      value: this.stringFromToken(valueToken),
       range: rangeFromTokens(keyword, valueToken, this.file),
     };
   }
@@ -943,13 +858,11 @@ class StructurizrCstToAst extends BaseVisitor {
     const destinationToken =
       (ctx.destination && tokenFromIdentifierName(ctx.destination[0])) ??
       ctx.destinationThis?.[0];
+    const arrowToken: ArchetypedToken | undefined = ctx.arrow?.[0];
     if (!destinationToken) {
       // Partial CST after parser recovery — leave the AST shape
-      // intact so downstream visitors don't crash, but mark the node
-      // as recovered. toModel filters relationships with no
-      // resolvable destination.
-      const arrowToken =
-        ctx.arrow?.[0] ?? ctx.Relationship?.[0] ?? ctx.NoRelationship?.[0];
+      // intact so downstream visitors don't crash; the parse error is
+      // reported either way.
       const fallbackStart = sourceToken ?? arrowToken;
       const fallbackEnd = arrowToken ?? sourceToken;
       return {
@@ -960,20 +873,15 @@ class StructurizrCstToAst extends BaseVisitor {
           name: "<recovered>",
           range: fallbackStart
             ? rangeFromToken(fallbackStart, this.file)
-            : { file: this.file, start: zeroPos(), end: zeroPos() },
+            : zeroRange(this.file),
         },
         body: [],
         range:
           fallbackStart && fallbackEnd
             ? rangeFromTokens(fallbackStart, fallbackEnd, this.file)
-            : { file: this.file, start: zeroPos(), end: zeroPos() },
-        recovered: true as const,
+            : zeroRange(this.file),
       };
     }
-
-    // Arrow lands in one of three slots depending on which OR alt fired.
-    const arrowToken =
-      ctx.arrow?.[0] ?? ctx.Relationship?.[0] ?? ctx.NoRelationship?.[0];
 
     const relationshipBodyClose = ctx.relationshipBody?.[0]
       ? findClosingBrace(ctx.relationshipBody[0])
@@ -1002,34 +910,47 @@ class StructurizrCstToAst extends BaseVisitor {
       range: rangeFromToken(destinationToken, this.file),
       ...(ctx.destinationThis ? { isThis: true as const } : {}),
     };
-    const assignedCst = ctx.assignedIdentifier?.[0];
-    const assignedToken = assignedCst
-      ? tokenFromIdentifierName(assignedCst)
-      : undefined;
-    const assignedAst: AstIdentifier | undefined = assignedToken
-      ? {
-          kind: "identifier",
-          name: assignedToken.image,
-          range: rangeFromToken(assignedToken, this.file),
-        }
-      : undefined;
+    const { token: assignedToken, identifier: assignedAst } =
+      this.assigned(ctx);
     const startToken = assignedToken ?? sourceToken ?? arrowToken!;
+    const archetype = arrowToken?.archetypeDefaults;
+    const headerTags = ctx.tags ? this.stringFromToken(ctx.tags[0]) : undefined;
     return {
       kind: "relationship",
       assignedIdentifier: assignedAst,
-      arrow: (arrowToken?.image ?? "->") as "->" | "-/>",
+      arrow: arrowToken?.image === "-/>" ? "-/>" : "->",
       source,
       destination,
-      headerDescription: ctx.description
-        ? this.stringFromToken(ctx.description[0])
-        : undefined,
-      headerTechnology: ctx.technology
-        ? this.stringFromToken(ctx.technology[0])
-        : undefined,
-      headerTags: ctx.tags ? this.stringFromToken(ctx.tags[0]) : undefined,
-      body,
+      headerDescription: this.headerOr(
+        ctx.description?.[0],
+        archetype?.description,
+        arrowToken,
+      ),
+      headerTechnology: this.headerOr(
+        ctx.technology?.[0],
+        archetype?.technology,
+        arrowToken,
+      ),
+      headerTags: archetype
+        ? this.withArchetypeTags(headerTags, archetype, arrowToken)
+        : headerTags,
+      body: archetype
+        ? [...this.syntheticArchetypeBody(archetype, arrowToken), ...body]
+        : body,
       range: rangeFromTokens(startToken, lastToken, this.file),
     };
+  }
+
+  /** An explicit header value, else the archetype's default. */
+  private headerOr(
+    token: IToken | undefined,
+    fallback: string | undefined,
+    anchor: IToken | undefined,
+  ): AstStringLiteral | undefined {
+    if (token) return this.stringFromToken(token);
+    return fallback !== undefined && anchor
+      ? this.syntheticString(fallback, anchor)
+      : undefined;
   }
 
   relationshipBody(ctx: RelationshipBodyCtx): RelationshipNode["body"] {
@@ -1053,6 +974,32 @@ class StructurizrCstToAst extends BaseVisitor {
     return this.visit(node!) as RelationshipNode["body"][number];
   }
 
+  /** The `id =` in front of a declaration. */
+  private assigned(ctx: { readonly assignedIdentifier?: readonly [CstNode] }): {
+    token?: IToken;
+    identifier?: AstIdentifier;
+  } {
+    const cst = ctx.assignedIdentifier?.[0];
+    if (!cst) return {};
+    const token = tokenFromIdentifierName(cst);
+    return {
+      token,
+      identifier: {
+        kind: "identifier",
+        name: token.image,
+        range: rangeFromToken(token, this.file),
+      },
+    };
+  }
+
+  private joinedStrings(tokens: readonly IToken[]): AstStringLiteral {
+    return {
+      kind: "string",
+      value: tokens.map((t) => this.stringFromToken(t).value).join(","),
+      range: rangeFromTokens(tokens[0], tokens.at(-1)!, this.file),
+    };
+  }
+
   private stringFromToken(token: IToken): AstStringLiteral {
     return stringFromAnyToken(token, this.file);
   }
@@ -1069,25 +1016,29 @@ class StructurizrCstToAst extends BaseVisitor {
     };
   }
 
-  /** Materialise archetype-body defaults (tags + properties +
-   *  perspectives) as synthetic AST body statements anchored on the
+  /** Tags of the archetype come before the ones in the header. */
+  private withArchetypeTags(
+    own: AstStringLiteral | undefined,
+    { tags }: ArchetypeDefaults,
+    anchor: IToken,
+  ): AstStringLiteral | undefined {
+    if (tags.length === 0) return own;
+    return this.syntheticString(
+      [...tags, ...(own ? [own.value] : [])].join(","),
+      anchor,
+    );
+  }
+
+  /** Materialise archetype-body defaults (properties + perspectives) as synthetic AST body statements anchored on the
    *  element's kind keyword. The toModel aggregation walks body items
    *  in order, so these go first and explicit body lines override
    *  them for singular keys. */
   private syntheticArchetypeBody(
     defaults: ArchetypeDefaults,
     anchor: IToken,
-  ): ElementBodyNode[] {
+  ): (PropertiesBlock | PerspectivesBlock)[] {
     const range = rangeFromToken(anchor, this.file);
-    const out: ElementBodyNode[] = [];
-    if (defaults.tags.length > 0) {
-      const tagsStmt: TagsStatement = {
-        kind: "tags",
-        value: this.syntheticString(defaults.tags.join(","), anchor),
-        range,
-      };
-      out.push(tagsStmt);
-    }
+    const out: (PropertiesBlock | PerspectivesBlock)[] = [];
     const propEntries: PropertyEntry[] = [];
     for (const [k, v] of Object.entries(defaults.properties)) {
       propEntries.push({
@@ -1107,21 +1058,21 @@ class StructurizrCstToAst extends BaseVisitor {
     }
     // Perspectives: defaults.perspectives map is keyed
     // `perspective.<name>` (description) plus
-    // `perspective.<name>.value` (optional value). Reconstruct the
+    // `perspective.<name>.value` and `.url` (optional). Reconstruct the
     // PerspectiveEntry list so toModel routes through its standard
     // perspectives handler.
     const perspectiveNames = new Set<string>();
     for (const k of Object.keys(defaults.perspectives)) {
       if (!k.startsWith("perspective.")) continue;
-      const rest = k.slice("perspective.".length);
-      if (rest.endsWith(".value")) continue;
-      perspectiveNames.add(rest);
+      if (isPerspectiveDetail(defaults.perspectives, k)) continue;
+      perspectiveNames.add(k.slice("perspective.".length));
     }
     const perspectiveEntries: PerspectiveEntry[] = [];
     for (const name of perspectiveNames) {
       const description = defaults.perspectives[`perspective.${name}`];
       const valueKey = `perspective.${name}.value`;
       const hasValue = valueKey in defaults.perspectives;
+      const url = defaults.perspectives[`perspective.${name}.url`];
       perspectiveEntries.push({
         kind: "perspectiveEntry",
         name: { kind: "identifier", name, range },
@@ -1129,6 +1080,7 @@ class StructurizrCstToAst extends BaseVisitor {
         value: hasValue
           ? this.syntheticString(defaults.perspectives[valueKey], anchor)
           : undefined,
+        ...(url ? { url: this.syntheticString(url, anchor) } : {}),
         range,
       });
     }
@@ -1153,8 +1105,6 @@ interface WorkspaceBlockCtx {
   readonly name?: readonly [IToken];
   readonly description?: readonly [IToken];
   readonly extendsTarget?: readonly [IToken];
-  readonly extendsTargetUrl?: readonly [IToken];
-  readonly extendsTargetPath?: readonly [IToken];
   readonly modelBlock?: readonly CstNode[];
   readonly workspaceNameStmt?: readonly CstNode[];
   readonly workspaceDescriptionStmt?: readonly CstNode[];
@@ -1173,6 +1123,7 @@ interface ModelBlockCtx {
 interface ModelBodyItemCtx {
   readonly elementDeclaration?: readonly [CstNode];
   readonly reopenDeclaration?: readonly [CstNode];
+  readonly selectorBlock?: readonly [CstNode];
   readonly relationship?: readonly [CstNode];
   readonly directive?: readonly [CstNode];
   readonly propertiesBlock?: readonly [CstNode];
@@ -1183,6 +1134,28 @@ interface ReopenDeclarationCtx {
   readonly elementBody: readonly [CstNode];
 }
 
+interface SelectorBlockCtx {
+  readonly assignedIdentifier?: readonly [CstNode];
+  readonly BangElementSelector?: readonly [SelectorToken];
+  readonly BangElementsSelector?: readonly [SelectorToken];
+  readonly BangRelationshipSelector?: readonly [SelectorToken];
+  readonly BangRelationshipsSelector?: readonly [SelectorToken];
+  readonly elementBody?: readonly [CstNode];
+}
+
+const selectorKeyword = (
+  ctx: SelectorBlockCtx,
+): readonly [SelectorNode["selector"], SelectorToken] => {
+  if (ctx.BangElementSelector) return ["element", ctx.BangElementSelector[0]];
+  if (ctx.BangElementsSelector) {
+    return ["elements", ctx.BangElementsSelector[0]];
+  }
+  if (ctx.BangRelationshipSelector) {
+    return ["relationship", ctx.BangRelationshipSelector[0]];
+  }
+  return ["relationships", ctx.BangRelationshipsSelector![0]];
+};
+
 interface ElementDeclarationCtx {
   readonly assignedIdentifier?: readonly [CstNode];
   readonly Equals?: readonly [IToken];
@@ -1192,12 +1165,6 @@ interface ElementDeclarationCtx {
 
 interface ElementHeaderCtx {
   readonly kind?: readonly [IToken];
-  readonly Person?: readonly [IToken];
-  readonly SoftwareSystem?: readonly [IToken];
-  readonly Container?: readonly [IToken];
-  readonly Component?: readonly [IToken];
-  readonly Group?: readonly [IToken];
-  readonly Element?: readonly [IToken];
   readonly name: readonly [IToken];
   readonly positional1?: readonly [IToken];
   readonly positional2?: readonly [IToken];
@@ -1209,6 +1176,7 @@ interface ElementBodyCtx {
   readonly RBrace: readonly [IToken];
   readonly bodyStatement?: readonly CstNode[];
   readonly elementDeclaration?: readonly CstNode[];
+  readonly selectorBlock?: readonly CstNode[];
   readonly relationship?: readonly CstNode[];
 }
 
@@ -1229,8 +1197,6 @@ interface RelationshipCtx {
   readonly destination?: readonly [CstNode];
   readonly destinationThis?: readonly [IToken];
   readonly arrow?: readonly IToken[];
-  readonly Relationship?: readonly IToken[];
-  readonly NoRelationship?: readonly IToken[];
   readonly description?: readonly [IToken];
   readonly technology?: readonly [IToken];
   readonly tags?: readonly [IToken];

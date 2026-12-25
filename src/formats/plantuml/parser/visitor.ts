@@ -17,7 +17,8 @@
 import type { CstNode, IToken } from "chevrotain";
 
 import type { SourceLocation, SourcePosition } from "../../../model";
-import { unescapePlantumlText } from "../strings";
+import { bindArguments } from "../macros";
+import { decodePlantumlText } from "../strings";
 import type {
   ArgumentValue,
   BoundaryMacro,
@@ -125,40 +126,9 @@ const cstRange = (cst: CstNode, file: string): SourceLocation => {
 
 // ── String literal unescape ────────────────────────────────────────
 
-/**
- * `"..."` → inner string with backslash-escapes resolved. PUML stdlib
- * uses simple escapes (`\"`, `\\`, `\n`) plus PlantUML Creole `~`
- * escapes for rendered text (`https:~//...` displays as `https://...`).
- */
-const unwrapStringLiteral = (image: string): string => {
-  const inner = image.slice(1, -1);
-  const backslashUnescaped = inner.replaceAll(
-    /\\(.)/g,
-    (_match, char: string) => {
-      switch (char) {
-        case "n": {
-          return "\n";
-        }
-        case "t": {
-          return "\t";
-        }
-        case "r": {
-          return "\r";
-        }
-        case '"': {
-          return '"';
-        }
-        case "\\": {
-          return "\\";
-        }
-        default: {
-          return char;
-        }
-      }
-    },
-  );
-  return unescapePlantumlText(backslashUnescaped);
-};
+/** `"..."` / `'...'` → the text it stands for. */
+const unwrapStringLiteral = (image: string): string =>
+  decodePlantumlText(image.slice(1, -1));
 
 const diagramNameFromStartUml = (
   token: IToken,
@@ -259,448 +229,63 @@ const BOUNDARY_TOKEN_TO_MACRO_NAME: ReadonlyMap<string, BoundaryMacroName> =
     ["Boundary", "Boundary"],
   ]);
 
-/**
- * Decode a relation keyword token name into the AST flags it
- * represents: macroName, bidirectional, back, neighbor, direction.
- * The macroName is the stdlib spelling (so toModel can recognise
- * `RelIndex_Back_Neighbor` etc. without re-decoding the token).
- */
-interface RelationFlags {
-  readonly macroName: string;
-  readonly bidirectional: boolean;
-  readonly back: boolean;
-  readonly neighbor: boolean;
-  readonly direction?: "D" | "U" | "L" | "R";
-  /** True if this is a `RelIndex*` variant (mandatory `$e_index`). */
-  readonly indexed: boolean;
-}
-
-const RELATION_FLAGS: ReadonlyMap<string, RelationFlags> = new Map([
-  [
-    "RelGeneric",
-    {
-      macroName: "Rel_",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      indexed: false,
-    },
-  ],
-  [
-    "Rel",
-    {
-      macroName: "Rel",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      indexed: false,
-    },
-  ],
-  [
-    "RelDown",
-    {
-      macroName: "Rel_D",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: false,
-    },
-  ],
-  [
-    "RelUp",
-    {
-      macroName: "Rel_U",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: false,
-    },
-  ],
-  [
-    "RelLeft",
-    {
-      macroName: "Rel_L",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: false,
-    },
-  ],
-  [
-    "RelRight",
-    {
-      macroName: "Rel_R",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: false,
-    },
-  ],
-  [
-    "RelDownLong",
-    {
-      macroName: "Rel_Down",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: false,
-    },
-  ],
-  [
-    "RelUpLong",
-    {
-      macroName: "Rel_Up",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: false,
-    },
-  ],
-  [
-    "RelLeftLong",
-    {
-      macroName: "Rel_Left",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: false,
-    },
-  ],
-  [
-    "RelRightLong",
-    {
-      macroName: "Rel_Right",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: false,
-    },
-  ],
-  [
-    "RelBack",
-    {
-      macroName: "Rel_Back",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      indexed: false,
-    },
-  ],
-  [
-    "RelBackDown",
-    {
-      macroName: "Rel_Back_D",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      direction: "D",
-      indexed: false,
-    },
-  ],
-  [
-    "RelBackUp",
-    {
-      macroName: "Rel_Back_U",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      direction: "U",
-      indexed: false,
-    },
-  ],
-  [
-    "RelBackLeft",
-    {
-      macroName: "Rel_Back_L",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      direction: "L",
-      indexed: false,
-    },
-  ],
-  [
-    "RelBackRight",
-    {
-      macroName: "Rel_Back_R",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      direction: "R",
-      indexed: false,
-    },
-  ],
-  [
-    "RelNeighbor",
-    {
-      macroName: "Rel_Neighbor",
-      bidirectional: false,
-      back: false,
-      neighbor: true,
-      indexed: false,
-    },
-  ],
-  [
-    "RelBackNeighbor",
-    {
-      macroName: "Rel_Back_Neighbor",
-      bidirectional: false,
-      back: true,
-      neighbor: true,
-      indexed: false,
-    },
-  ],
-  [
-    "BiRel",
-    {
-      macroName: "BiRel",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelDown",
-    {
-      macroName: "BiRel_D",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelUp",
-    {
-      macroName: "BiRel_U",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelLeft",
-    {
-      macroName: "BiRel_L",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelRight",
-    {
-      macroName: "BiRel_R",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelDownLong",
-    {
-      macroName: "BiRel_Down",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelUpLong",
-    {
-      macroName: "BiRel_Up",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelLeftLong",
-    {
-      macroName: "BiRel_Left",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelRightLong",
-    {
-      macroName: "BiRel_Right",
-      bidirectional: true,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: false,
-    },
-  ],
-  [
-    "BiRelNeighbor",
-    {
-      macroName: "BiRel_Neighbor",
-      bidirectional: true,
-      back: false,
-      neighbor: true,
-      indexed: false,
-    },
-  ],
-  [
-    "RelIndex",
-    {
-      macroName: "RelIndex",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexBack",
-    {
-      macroName: "RelIndex_Back",
-      bidirectional: false,
-      back: true,
-      neighbor: false,
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexNeighbor",
-    {
-      macroName: "RelIndex_Neighbor",
-      bidirectional: false,
-      back: false,
-      neighbor: true,
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexBackNeighbor",
-    {
-      macroName: "RelIndex_Back_Neighbor",
-      bidirectional: false,
-      back: true,
-      neighbor: true,
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexDown",
-    {
-      macroName: "RelIndex_D",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexUp",
-    {
-      macroName: "RelIndex_U",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexLeft",
-    {
-      macroName: "RelIndex_L",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexRight",
-    {
-      macroName: "RelIndex_R",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexDownLong",
-    {
-      macroName: "RelIndex_Down",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "D",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexUpLong",
-    {
-      macroName: "RelIndex_Up",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "U",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexLeftLong",
-    {
-      macroName: "RelIndex_Left",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "L",
-      indexed: true,
-    },
-  ],
-  [
-    "RelIndexRightLong",
-    {
-      macroName: "RelIndex_Right",
-      bidirectional: false,
-      back: false,
-      neighbor: false,
-      direction: "R",
-      indexed: true,
-    },
-  ],
+const RELATION_TOKEN_TO_MACRO_NAME: ReadonlyMap<string, string> = new Map([
+  ["RelGeneric", "Rel_"],
+  ["Rel", "Rel"],
+  ["RelDown", "Rel_D"],
+  ["RelUp", "Rel_U"],
+  ["RelLeft", "Rel_L"],
+  ["RelRight", "Rel_R"],
+  ["RelDownLong", "Rel_Down"],
+  ["RelUpLong", "Rel_Up"],
+  ["RelLeftLong", "Rel_Left"],
+  ["RelRightLong", "Rel_Right"],
+  ["RelBack", "Rel_Back"],
+  ["RelBackDown", "Rel_Back_D"],
+  ["RelBackUp", "Rel_Back_U"],
+  ["RelBackLeft", "Rel_Back_L"],
+  ["RelBackRight", "Rel_Back_R"],
+  ["RelNeighbor", "Rel_Neighbor"],
+  ["RelBackNeighbor", "Rel_Back_Neighbor"],
+  ["BiRel", "BiRel"],
+  ["BiRelDown", "BiRel_D"],
+  ["BiRelUp", "BiRel_U"],
+  ["BiRelLeft", "BiRel_L"],
+  ["BiRelRight", "BiRel_R"],
+  ["BiRelDownLong", "BiRel_Down"],
+  ["BiRelUpLong", "BiRel_Up"],
+  ["BiRelLeftLong", "BiRel_Left"],
+  ["BiRelRightLong", "BiRel_Right"],
+  ["BiRelNeighbor", "BiRel_Neighbor"],
+  ["RelIndex", "RelIndex"],
+  ["RelIndexBack", "RelIndex_Back"],
+  ["RelIndexNeighbor", "RelIndex_Neighbor"],
+  ["RelIndexBackNeighbor", "RelIndex_Back_Neighbor"],
+  ["RelIndexDown", "RelIndex_D"],
+  ["RelIndexUp", "RelIndex_U"],
+  ["RelIndexLeft", "RelIndex_L"],
+  ["RelIndexRight", "RelIndex_R"],
+  ["RelIndexDownLong", "RelIndex_Down"],
+  ["RelIndexUpLong", "RelIndex_Up"],
+  ["RelIndexLeftLong", "RelIndex_Left"],
+  ["RelIndexRightLong", "RelIndex_Right"],
 ]);
 
-/** The single token an `argAtom` CST node holds. */
-const atomToken = (cst: CstNode): IToken => {
-  const keyword = (cst.children as { keywordArgValue?: CstNode[] })
-    .keywordArgValue;
-  return keyword ? firstChildToken(keyword[0]) : firstChildToken(cst);
+type Direction = "D" | "U" | "L" | "R";
+
+/** `Rel_Back_L` / `BiRel_Left` → `L`. */
+const directionOf = (macroName: string): Direction | undefined =>
+  /_([DULR])(?:own|p|eft|ight)?$/u.exec(macroName)?.[1] as
+    Direction | undefined;
+
+/** The tokens of an `argAtom` CST node: one, or a text in parentheses. */
+const atomTokens = (cst: CstNode): IToken[] => {
+  const { keywordArgValue: keyword, textInParens } = cst.children as {
+    keywordArgValue?: CstNode[];
+    textInParens?: CstNode[];
+  };
+  if (!textInParens) return [firstChildToken(keyword ? keyword[0] : cst)];
+  return collectTokens(cst).toSorted((a, b) => a.startOffset - b.startOffset);
 };
 
 const atomValue = (t: IToken, file: string): ArgumentValue => {
@@ -725,8 +310,6 @@ const isIndexArgument = (value: ArgumentValue): boolean =>
   /^-?\d+$/u.test(value.value) ||
   value.value.startsWith("$");
 
-type Direction = "D" | "U" | "L" | "R";
-
 const ARROW_DIRECTIONS: Readonly<Record<string, Direction>> = {
   d: "D",
   down: "D",
@@ -748,30 +331,55 @@ const arrowDirection = (
 };
 
 /**
- * Generic `Rel_` — C4.puml declares `Rel_(from, to, label, direction)`
- * and `Rel_(from, to, label, techn, direction)`; C4_Dynamic.puml adds
- * a leading `$e_index` to both. The arrow is always the last
- * positional; six positionals, or five led by an index value, are the
- * dynamic form.
+ * Generic `Rel_` — C4.puml declares `Rel_($alias1, $alias2, $label,
+ * $direction)` and one more with `$techn` before the arrow; C4_Dynamic.puml
+ * adds a leading `$e_index` to both. PlantUML goes by the number of
+ * arguments: six, or five led by an index value, are the dynamic form.
+ * The result names the arguments the way `Rel` does.
  */
-const splitGenericRel = (
+const bindGenericRel = (
   positionals: readonly ArgumentValue[],
+  named: readonly NamedArg[],
 ): {
   index?: ArgumentValue;
-  positionals: readonly ArgumentValue[];
+  positionals: ArgumentValue[];
+  namedArgs: NamedArg[];
   direction?: Direction;
 } => {
+  const has = (name: string): boolean => named.some((a) => a.name === name);
+  const count = positionals.length + named.length;
   const dynamic =
-    positionals.length >= 6 ||
-    (positionals.length === 5 && isIndexArgument(positionals[0]));
-  const rest = dynamic ? positionals.slice(1) : positionals;
-  if (rest.length < 4) {
-    return { index: dynamic ? positionals[0] : undefined, positionals: rest };
-  }
+    has("e_index") ||
+    count >= 6 ||
+    (count === 5 && positionals.length > 0 && isIndexArgument(positionals[0]));
+  const params = [
+    ...(dynamic ? ["e_index"] : []),
+    "alias1",
+    "alias2",
+    "label",
+    ...(has("techn") || count - Number(dynamic) >= 5 ? ["techn"] : []),
+    "direction",
+  ];
+  const bound = bindArguments(
+    params,
+    positionals,
+    named.map((a) => [a.name, a.value] as const),
+  );
+  const ends = [bound.get("alias1"), bound.get("alias2")];
   return {
-    index: dynamic ? positionals[0] : undefined,
-    positionals: rest.slice(0, -1),
-    direction: arrowDirection(rest.at(-1)),
+    index: bound.get("e_index"),
+    // An end that is not given leaves none for the other to be taken for.
+    positionals: ends[0] && ends[1] ? [ends[0], ends[1]] : [],
+    namedArgs: [
+      ...named.filter((a) => !params.includes(a.name)),
+      ...["label", "techn"].flatMap((name): NamedArg[] => {
+        const value = bound.get(name);
+        return value
+          ? [{ kind: "namedArg", range: value.range, name, value }]
+          : [];
+      }),
+    ],
+    direction: arrowDirection(bound.get("direction")),
   };
 };
 
@@ -823,16 +431,11 @@ class C4PumlAstBuilder extends BaseVisitor {
     const name = children.diagramName
       ? this.diagramName(children.diagramName[0])
       : diagramNameFromStartUml(start, file);
-    const statements: DiagramStatement[] = [];
-    for (const s of children.statement ?? []) {
-      const st = this.statement(s);
-      if (st) statements.push(st);
-    }
     return {
       kind: "diagram",
       range: rangeOf(start, end, file),
       name,
-      statements,
+      statements: this.statements(children.statement),
     };
   }
 
@@ -859,6 +462,12 @@ class C4PumlAstBuilder extends BaseVisitor {
     };
   }
 
+  statements(csts: readonly CstNode[] = []): DiagramStatement[] {
+    return csts
+      .map((s) => this.statement(s))
+      .filter((s): s is DiagramStatement => s !== undefined);
+  }
+
   statement(cst: CstNode): DiagramStatement | undefined {
     const children = cst.children as {
       boundaryCall?: CstNode[];
@@ -883,7 +492,10 @@ class C4PumlAstBuilder extends BaseVisitor {
       elementKeyword: CstNode[];
       LParen?: IToken[];
       RParen?: IToken[];
-      argList: CstNode[];
+      LBrace?: IToken[];
+      RBrace?: IToken[];
+      argList?: CstNode[];
+      statement?: CstNode[];
     };
     const keywordToken = firstChildToken(children.elementKeyword[0]);
     const macroName = ELEMENT_TOKEN_TO_MACRO_NAME.get(
@@ -894,7 +506,7 @@ class C4PumlAstBuilder extends BaseVisitor {
         `Unknown element keyword token "${keywordToken.tokenType.name}"`,
       );
     }
-    const args = this.argList(children.argList[0]);
+    const args = this.argList(children.argList?.[0]);
     const endToken = children.RParen?.[0] ?? lastTokenIn(cst, keywordToken);
     return {
       kind: "elementMacro",
@@ -903,6 +515,18 @@ class C4PumlAstBuilder extends BaseVisitor {
       positionals: args.positionals,
       namedArgs: args.knownNamed,
       unknownNamedArgs: args.unknownNamed,
+      ...(children.LBrace
+        ? {
+            body: {
+              range: rangeOf(
+                keywordToken,
+                children.RBrace?.[0] ?? lastTokenIn(cst, keywordToken),
+                file,
+              ),
+              children: this.statements(children.statement),
+            },
+          }
+        : {}),
     };
   }
 
@@ -914,7 +538,7 @@ class C4PumlAstBuilder extends BaseVisitor {
       RParen?: IToken[];
       LBrace?: IToken[];
       RBrace?: IToken[];
-      argList: CstNode[];
+      argList?: CstNode[];
       statement?: CstNode[];
     };
     const keywordToken = firstChildToken(children.boundaryKeyword[0]);
@@ -926,12 +550,7 @@ class C4PumlAstBuilder extends BaseVisitor {
         `Unknown boundary keyword token "${keywordToken.tokenType.name}"`,
       );
     }
-    const args = this.argList(children.argList[0]);
-    const childrenStmts: DiagramStatement[] = [];
-    for (const s of children.statement ?? []) {
-      const st = this.statement(s);
-      if (st) childrenStmts.push(st);
-    }
+    const args = this.argList(children.argList?.[0]);
     const endToken = children.RBrace?.[0] ?? lastTokenIn(cst, keywordToken);
     return {
       kind: "boundaryMacro",
@@ -940,7 +559,7 @@ class C4PumlAstBuilder extends BaseVisitor {
       positionals: args.positionals,
       namedArgs: args.knownNamed,
       unknownNamedArgs: args.unknownNamed,
-      children: childrenStmts,
+      children: this.statements(children.statement),
     };
   }
 
@@ -950,39 +569,48 @@ class C4PumlAstBuilder extends BaseVisitor {
       relationKeyword: CstNode[];
       LParen?: IToken[];
       RParen?: IToken[];
-      argList: CstNode[];
+      argList?: CstNode[];
     };
     const keywordToken = firstChildToken(children.relationKeyword[0]);
-    const flags = RELATION_FLAGS.get(keywordToken.tokenType.name);
-    if (!flags) {
+    const macroName = RELATION_TOKEN_TO_MACRO_NAME.get(
+      keywordToken.tokenType.name,
+    );
+    if (!macroName) {
       throw new Error(
         `Unknown relation keyword token "${keywordToken.tokenType.name}"`,
       );
     }
-    const args = this.argList(children.argList[0]);
+    const args = this.argList(children.argList?.[0]);
     // `RelIndex*` first positional is `$e_index` — split it out so
-    // toModel doesn't have to re-derive variant flavour.
+    // toModel doesn't have to re-derive variant flavour. Unless it is
+    // given by name.
+    const indexed =
+      macroName.startsWith("RelIndex") &&
+      !args.knownNamed.some((a) => a.name === "e_index");
     const generic =
-      flags.macroName === "Rel_"
-        ? splitGenericRel(args.positionals)
+      macroName === "Rel_"
+        ? bindGenericRel(args.positionals, [
+            ...args.knownNamed,
+            ...args.unknownNamed,
+          ])
         : undefined;
     const indexPositional =
-      generic?.index ?? (flags.indexed ? args.positionals[0] : undefined);
+      generic?.index ?? (indexed ? args.positionals[0] : undefined);
     const restPositionals =
       generic?.positionals ??
-      (flags.indexed ? args.positionals.slice(1) : args.positionals);
+      (indexed ? args.positionals.slice(1) : args.positionals);
     const endToken = children.RParen?.[0] ?? lastTokenIn(cst, keywordToken);
     return {
       kind: "relationMacro",
       range: rangeOf(keywordToken, endToken, file),
-      macroName: flags.macroName,
-      bidirectional: flags.bidirectional,
-      back: flags.back,
-      neighbor: flags.neighbor,
-      direction: generic ? generic.direction : flags.direction,
+      macroName,
+      bidirectional: macroName.startsWith("BiRel"),
+      back: macroName.includes("_Back"),
+      neighbor: macroName.includes("_Neighbor"),
+      direction: generic ? generic.direction : directionOf(macroName),
       indexPositional,
       positionals: restPositionals,
-      namedArgs: args.knownNamed,
+      namedArgs: generic?.namedArgs ?? args.knownNamed,
       unknownNamedArgs: args.unknownNamed,
     };
   }
@@ -992,10 +620,10 @@ class C4PumlAstBuilder extends BaseVisitor {
     const children = cst.children as {
       layoutKeyword: CstNode[];
       RParen?: IToken[];
-      argList: CstNode[];
+      argList?: CstNode[];
     };
     const keywordToken = firstChildToken(children.layoutKeyword[0]);
-    const args = this.argList(children.argList[0]);
+    const args = this.argList(children.argList?.[0]);
     const endToken = children.RParen?.[0] ?? lastTokenIn(cst, keywordToken);
     return {
       kind: "layoutMacro",
@@ -1015,13 +643,10 @@ class C4PumlAstBuilder extends BaseVisitor {
    *
    * The argList rule keeps positionals and named args interleaved in
    * the order written by the user. We preserve order WITHIN each
-   * bucket but not across buckets — toModel needs positional indices
-   * (positional 0 = alias, etc.) to be correct, and the stdlib
-   * conventions never interleave named with positional in a way that
-   * matters semantically (named args slot into the positional
-   * defaults). This matches the reference Java parser's behaviour.
+   * bucket but not across buckets: `bindArguments` does not need it.
    */
-  argList(cst: CstNode): {
+  /** `cst` is absent when the call has no `(`. */
+  argList(cst: CstNode | undefined): {
     positionals: ArgumentValue[];
     knownNamed: NamedArg[];
     unknownNamed: NamedArg[];
@@ -1029,8 +654,29 @@ class C4PumlAstBuilder extends BaseVisitor {
     const positionals: ArgumentValue[] = [];
     const knownNamed: NamedArg[] = [];
     const unknownNamed: NamedArg[] = [];
-    const args = (cst.children as { argument?: CstNode[] }).argument ?? [];
-    for (const arg of args) {
+    const { argument = [], Comma: commas = [] } = (cst?.children ?? {}) as {
+      argument?: CstNode[];
+      Comma?: IToken[];
+    };
+    let comma = 0;
+    let filled = true;
+    for (const arg of argument) {
+      // A comma with nothing before it holds the place of an empty
+      // argument: `Container(api, "API", , "Description")`.
+      const start = cstRange(arg, this.filePath).start.offset;
+      for (; comma < commas.length; comma++) {
+        const token = commas[comma];
+        if (token.startOffset > start) break;
+        if (!filled) {
+          positionals.push({
+            kind: "bareToken",
+            range: rangeOf(token, token, this.filePath),
+            value: "",
+          });
+        }
+        filled = false;
+      }
+      filled = true;
       const argChildren = arg.children as {
         namedArg?: CstNode[];
         argValue?: CstNode[];
@@ -1050,10 +696,17 @@ class C4PumlAstBuilder extends BaseVisitor {
     const file = this.filePath;
     const children = cst.children as {
       NamedArgKey: IToken[];
-      argValue: CstNode[];
+      Equals: IToken[];
+      argValue?: CstNode[];
     };
     const keyToken = children.NamedArgKey[0];
-    const value = this.argValue(children.argValue[0]);
+    const value: ArgumentValue = children.argValue
+      ? this.argValue(children.argValue[0])
+      : {
+          kind: "bareToken",
+          range: tokenRange(children.Equals[0], file),
+          value: "",
+        };
     // Strip leading `$` from the key.
     const name = keyToken.image.startsWith("$")
       ? keyToken.image.slice(1)
@@ -1075,7 +728,9 @@ class C4PumlAstBuilder extends BaseVisitor {
     if (children.functionCallValue) {
       return this.functionCallValue(children.functionCallValue[0]);
     }
-    const atoms = (children.argAtom ?? []).map((a) => atomToken(a));
+    const [first, ...others] = children.argAtom ?? [];
+    const atoms = first ? atomTokens(first) : [];
+    for (const atom of others) atoms.push(...atomTokens(atom));
     if (atoms.length === 0) {
       return { kind: "bareToken", range: cstRange(cst, file), value: "" };
     }
@@ -1103,12 +758,12 @@ class C4PumlAstBuilder extends BaseVisitor {
       Identifier?: IToken[];
       PercentIdentifier?: IToken[];
       LParen: IToken[];
-      RParen: IToken[];
-      argList: CstNode[];
+      RParen?: IToken[];
+      argList?: CstNode[];
     };
     const nameToken =
       children.Identifier?.[0] ?? children.PercentIdentifier![0];
-    const args = this.argList(children.argList[0]);
+    const args = this.argList(children.argList?.[0]);
     // Inline function-call values rarely use named args, but the
     // grammar permits them — flatten knownNamed+unknownNamed back
     // into `args` order-preserved is more work than it's worth.
@@ -1116,7 +771,11 @@ class C4PumlAstBuilder extends BaseVisitor {
     // for `Index()` we don't even read positionals).
     return {
       kind: "functionCallValue",
-      range: rangeOf(nameToken, children.RParen[0], file),
+      range: rangeOf(
+        nameToken,
+        children.RParen?.[0] ?? lastTokenIn(cst, nameToken),
+        file,
+      ),
       functionName: nameToken.image,
       args: args.positionals,
     };

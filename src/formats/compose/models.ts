@@ -27,7 +27,7 @@ import type { ParsedAiModel, ResolvedOptions } from "./types";
 export interface AiModelElementInput {
   readonly name: string;
   readonly label: string;
-  readonly parsed: ParsedAiModel;
+  readonly parsed: ParsedAiModel | null;
   readonly sourceLocation?: SourceLocation;
 }
 
@@ -41,7 +41,7 @@ export const buildAiModelElement = (
     label: input.label,
     kind: "System",
     external: true,
-    description: input.parsed.model,
+    description: input.parsed?.model ?? "",
     technology: "AI model",
     tags,
     relations: Object.freeze([]),

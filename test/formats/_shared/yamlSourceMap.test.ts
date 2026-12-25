@@ -25,7 +25,6 @@ const parseSample = () => parseDocument(sample, { keepSourceTokens: true });
 describe("rangeToLocation", () => {
   it("undefined range → undefined", () => {
     // Required nullable param — explicit undefined hits early-return branch.
-    // eslint-disable-next-line unicorn/no-useless-undefined
     expect(rangeToLocation(table(), undefined)).toBeUndefined();
   });
 
@@ -111,7 +110,6 @@ describe("keyLocation", () => {
 
   it("returns undefined when pair is undefined", () => {
     // Required nullable param — explicit undefined hits early-return branch.
-    // eslint-disable-next-line unicorn/no-useless-undefined
     expect(keyLocation(table(), undefined)).toBeUndefined();
   });
 

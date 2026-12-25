@@ -6,7 +6,6 @@ import {
 describe("normalizeLabels", () => {
   it("returns empty map for undefined input", () => {
     // Required nullable param — explicit undefined exercises the early-return branch.
-    // eslint-disable-next-line unicorn/no-useless-undefined
     const result = normalizeLabels(undefined);
     expect(result.map).toEqual({});
     expect(result.malformedIndices).toEqual([]);

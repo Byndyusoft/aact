@@ -354,3 +354,48 @@ describe("host syntax in CRLF files", () => {
     );
   });
 });
+
+describe("PlantUML host syntax — shorthand elements", () => {
+  it.each([
+    "[Legacy job]",
+    "[Legacy job] as job",
+    "[Legacy job] --> a",
+    '() "iface"',
+    "() iface as i",
+    ":actor:",
+    ":main actor: as x",
+    ":actor: --> a",
+    "(use case)",
+    "(use case) as uc",
+    "(use case) <<tag>>",
+    "(use case) --> a",
+    "(use case)--> a : x",
+    "a --> (use case)",
+    '"some-->thing" --> a',
+    'x "1" --> a',
+    "restore $x",
+  ])("skips `%s`", (line) => {
+    const { model } = parseClean(puml(line, 'Rel(a, b, "x")'));
+    expect(Object.keys(model.elements)).toEqual(["a", "b"]);
+    expect(model.elements.a.relations).toHaveLength(1);
+  });
+
+  it.each([
+    "wibble a",
+    "$x = 5",
+    "a (-- b",
+    'a "1" "2" --> b',
+    "(a, b)",
+    '(a, "b") --> c',
+    "(a) b",
+    "Contaner(a)",
+    "Contaner(a) --> b",
+    'Contaner(a, "A") -- b',
+    "Contaner (a) as b",
+    'Contaner(c, "C ==> D")',
+    "restored",
+  ])("still reports `%s`", (line) => {
+    const { parseErrors } = parseSource(puml(line), FILE);
+    expect(parseErrors[0]).toMatchObject({ line: 5, column: 1 });
+  });
+});

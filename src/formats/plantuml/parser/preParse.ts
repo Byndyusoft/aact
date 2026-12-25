@@ -68,7 +68,22 @@
  */
 
 import type { SourceLocation } from "../../../model";
-import { unescapePlantumlText } from "../strings";
+import {
+  bindArguments,
+  C4_BOUNDARY_NAME,
+  C4_ELEMENT_NAME,
+  C4_HELPERS,
+  C4_LAYOUT_NAME,
+  C4_RELATION_NAME,
+  PROPERTY_PARAMS,
+} from "../macros";
+import {
+  doubleQuotedEnd,
+  isApostrophe,
+  keywordArg,
+  splitArgs,
+} from "../preprocess/scan";
+import { decodePlantumlText } from "../strings";
 
 /**
  * Info-level diagnostic raised by a pre-lex pass. The PUML parser's
@@ -141,7 +156,7 @@ const tooDeepBrace = (text: string): number | undefined => {
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
-    if (ch === '"' || ch === "'") {
+    if (opensQuoted(text, i)) {
       i = skipQuoted(text, i);
       continue;
     }
@@ -235,19 +250,20 @@ export const singleQuotedArgEnd = (text: string, index: number): number => {
  * (`"…"`, a single-quoted argument, or a `'` comment running to the
  * end of the line). A `"` that never closes is a plain character.
  */
-const skipQuoted = (text: string, index: number): number => {
+export const skipQuoted = (text: string, index: number): number => {
   if (text[index] === '"') {
-    for (let j = index + 1; j < text.length; j++) {
-      if (text[j] === "\\") j++;
-      else if (text[j] === '"') return j + 1;
-    }
-    return index + 1;
+    const end = doubleQuotedEnd(text, index);
+    return end === -1 ? index + 1 : end;
   }
   const end = singleQuotedArgEnd(text, index);
   if (end !== -1) return end + 1;
   const eol = text.indexOf("\n", index);
   return eol === -1 ? text.length : eol;
 };
+
+/** Whether a string or a comment starts at `index`. */
+export const opensQuoted = (text: string, index: number): boolean =>
+  text[index] === '"' || (text[index] === "'" && !isApostrophe(text, index));
 
 /** Index of the `close` char balancing the `open` char at `from`,
  *  skipping strings and comments; -1 when it never balances. */
@@ -261,7 +277,7 @@ const findBalanced = (
   let i = from;
   while (i < text.length) {
     const ch = text[i];
-    if (ch === '"' || ch === "'") {
+    if (opensQuoted(text, i)) {
       i = skipQuoted(text, i);
       continue;
     }
@@ -327,7 +343,13 @@ class StatementTracker {
         k++;
         continue;
       }
-      if (ch === "'") {
+      const closed = ch === '"' ? doubleQuotedEnd(line, k) : -1;
+      if (closed !== -1) {
+        k = closed;
+        this.previous = ch;
+        continue;
+      }
+      if (ch === "'" && !isApostrophe(line, k)) {
         const end = singleQuotedArgEnd(
           this.previous + line,
           this.previous.length + k,
@@ -351,9 +373,9 @@ class StatementTracker {
  * before every line-oriented pass: a closer `'/` on its own line
  * would otherwise read as a `'` line comment, and directives inside
  * the comment (`!include`, `AddProperty(…)`) would still be acted on.
- * Strings and whole-line `'` comments are skipped, so `"/'"` and
- * `' see /' below` open nothing. An unterminated comment runs to the
- * end of the text.
+ * Strings, single-quoted arguments and `'` comments are skipped, so
+ * `"/'"` and `' see /' below` open nothing; none of them goes past its
+ * line. An unterminated comment runs to the end of the text.
  */
 export const stripBlockComments = (text: string): string =>
   scanBlockComments(text).text;
@@ -361,6 +383,23 @@ export const stripBlockComments = (text: string): string =>
 /** Offset of a `/'` that never closes, when there is one. */
 export const unterminatedBlockComment = (text: string): number | undefined =>
   scanBlockComments(text).unterminatedAt;
+
+/** Index of the `'/` closing the comment opened at `open`, or -1. One that
+ *  starts a line and does not close on it goes on to a line that ends in
+ *  `'/`, whatever is quoted before. */
+const blockCommentEnd = (
+  text: string,
+  open: number,
+  lineStart: boolean,
+): number => {
+  const first = text.indexOf("'/", open + 2);
+  if (!lineStart || first === -1) return first;
+  const eol = text.indexOf("\n", open);
+  if (eol === -1 || first < eol) return first;
+  const lineEnd = /'\/[ \t\r]*$/gmu;
+  lineEnd.lastIndex = eol;
+  return lineEnd.exec(text)?.index ?? first;
+};
 
 const scanBlockComments = (
   text: string,
@@ -383,7 +422,7 @@ const scanBlockComments = (
       continue;
     }
     if (ch === "/" && text[i + 1] === "'") {
-      const close = text.indexOf("'/", i + 2);
+      const close = blockCommentEnd(text, i, lineStart);
       if (close === -1) unterminatedAt = i;
       const end = close === -1 ? text.length : close + 2;
       chunks.push(text.slice(copied, i), blank(text.slice(i, end)));
@@ -401,8 +440,9 @@ const scanBlockComments = (
       lineStart = false;
       continue;
     }
-    if (ch === '"') {
-      i = skipQuoted(text, i);
+    if (ch === '"' || ch === "'") {
+      const end = skipQuoted(text, i);
+      i = text.slice(i, end).includes("\n") ? i + 1 : end;
       lineStart = false;
       continue;
     }
@@ -612,30 +652,8 @@ const collectIgnoredLocalIncludes = (
   return issues;
 };
 
-const isAsciiWhitespace = (char: string): boolean =>
-  char === " " || char === "\t" || char === "\r" || char === "\n";
-
-const isIdentifierStart = (char: string): boolean => {
-  const code = char.codePointAt(0);
-  if (code === undefined) return false;
-  return (
-    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || char === "_"
-  );
-};
-
-const isIdentifierPart = (char: string): boolean => {
-  const code = char.codePointAt(0);
-  if (code === undefined) return false;
-  return isIdentifierStart(char) || (code >= 48 && code <= 57);
-};
-
-const isSimpleIdentifier = (value: string): boolean => {
-  if (value.length === 0 || !isIdentifierStart(value[0])) return false;
-  for (const char of value.slice(1)) {
-    if (!isIdentifierPart(char)) return false;
-  }
-  return true;
-};
+const isSimpleIdentifier = (value: string): boolean =>
+  /^[A-Za-z_]\w*$/u.test(value);
 
 /** `!$name = value` / `!$name ?= value` (assign unless already set). */
 const parseSimpleVariableConstant = (
@@ -659,25 +677,16 @@ const parseSimpleVariableConstant = (
   };
 };
 
-const firstWhitespaceIndex = (value: string): number => {
-  let index = 0;
-  for (const char of value) {
-    if (isAsciiWhitespace(char)) return index;
-    index += char.length;
-  }
-  return -1;
-};
-
 const parseSimpleDefineConstant = (
   line: string,
 ): readonly [string, string] | undefined => {
   const trimmed = line.trimStart();
   if (!trimmed.startsWith("!define")) return undefined;
   const rest = trimmed.slice("!define".length);
-  if (rest.length === 0 || !isAsciiWhitespace(rest[0])) return undefined;
+  if (!/^[ \t\r\n]/u.test(rest)) return undefined;
 
   const body = rest.trimStart();
-  const nameEnd = firstWhitespaceIndex(body);
+  const nameEnd = body.search(/[ \t\r\n]/u);
   if (nameEnd === -1) return undefined;
 
   const name = body.slice(0, nameEnd);
@@ -705,12 +714,46 @@ const literalConstantValue = (
   return undefined;
 };
 
+/** A quoted string, a number or a `$variable`, then `+` or the end. */
+const CONCAT_TERM_RE = /\s*("[^"]*"|'[^']*'|-?[\d.]+|\$\w+)\s*(\+|$)/uy;
+
+/**
+ * `$prefix + "_api"` — string concatenation of literals and known
+ * constants. `undefined` for anything else: a single term, a sum of
+ * numbers, an unknown variable or another operator.
+ */
+export const evaluateConcat = (
+  expression: string,
+  constants: SimpleConstants,
+): string | undefined => {
+  if (!expression.includes("+")) return undefined;
+  const terms: string[] = [];
+  let hasText = false;
+  let more = true;
+  CONCAT_TERM_RE.lastIndex = 0;
+  while (more) {
+    const match = CONCAT_TERM_RE.exec(expression);
+    if (!match) return undefined;
+    const [, term, plus] = match;
+    const value = term.startsWith("$")
+      ? constants.get(term)
+      : literalConstantValue(term, false);
+    if (value === undefined) return undefined;
+    if (!/^-?\d+(?:\.\d+)?$/u.test(term)) hasText = true;
+    terms.push(value);
+    more = plus === "+";
+  }
+  return terms.length > 1 && hasText ? terms.join("") : undefined;
+};
+
 export const extractSimpleConstants = (text: string): SimpleConstants => {
   const constants = new Map<string, string>();
   for (const line of text.split(/\r?\n/u)) {
     const variable = parseSimpleVariableConstant(line);
     if (variable) {
-      const value = literalConstantValue(variable.value, false);
+      const value =
+        literalConstantValue(variable.value, false) ??
+        evaluateConcat(variable.value, constants);
       if (variable.ifUnset && constants.has(variable.name)) continue;
       if (value === undefined) constants.delete(variable.name);
       else constants.set(variable.name, value);
@@ -776,6 +819,7 @@ const PLANTUML_NATIVE_LEADERS = [
   "allow_mixing",
   "newpage",
   "remove",
+  "restore",
   "mainframe",
   "url",
   String.raw`(?:left[ \t]+to[ \t]+right|top[ \t]+to[ \t]+bottom)[ \t]+direction`,
@@ -840,20 +884,59 @@ const PLANTUML_ELEMENT_RE = new RegExp(
   String.raw`^[ \t]*(?:${PLANTUML_ELEMENTS.join("|")})\b(?![ \t]*\()`,
 );
 
+/** `[component]`, `() interface` / `() "interface"` and `:actor:`, alone or
+ *  at the start of a line. */
+const PLANTUML_SHORTHAND_RE =
+  /^[ \t]*(?:\[[^\]\r\n]+\]|\(\)[ \t]*["\p{L}\p{N}_]|:[^:\r\n]+:)/u;
+/** `(use case)`, only with what may follow it and without what tells the
+ *  arguments of a call. */
+const USE_CASE_RE = /^[ \t]*\([^()",\r\n]+\)\/?[ \t]*(?:$|as\b|<<|#)/u;
+
 /** A native arrow between two PlantUML elements: `a --> b : x`,
  *  `a -[hidden]-> b`, `a .. b`. The text before the arrow must be one
- *  operand — a word or a quoted name, no parens, quotes or commas — so
- *  a C4 macro call (`Rel(a, b, "x-->y")`) never matches. Scanned by
- *  hand: a regex with optional arrow heads around the operand
- *  backtracks badly on a long line. */
-const ARROW_MARK_RE = /--|\.\.|->|<-|-\[|\]-/;
-const OPERAND_RE = /^(?:"[^"\r\n]*"|[^\s("',]+)$/;
-const isNativeArrow = (line: string): boolean => {
-  const mark = ARROW_MARK_RE.exec(line);
-  if (!mark) return false;
+ *  operand — a word, a quoted name or a `(use case)`, with a label for that
+ *  end at most: `a "1" --> b` — so a C4 macro call (`Rel(a, b, "x-->y")`)
+ *  never matches. Scanned by hand: a regex with optional arrow heads around
+ *  the operand backtracks badly on a long line. */
+const ARROW_DIRECTION = "(?:left|right|up|down|le|ri|do|[lrud])";
+const ARROW_MARK_RE = new RegExp(
+  [
+    String.raw`([-.=~])(?:\(?0?\)?\1|[>[]|${ARROW_DIRECTION}[-.=~])`,
+    "<[-.=~]",
+    String.raw`\]-`,
+    String.raw`(?<=\s)-(?=\s)`,
+  ].join("|"),
+);
+const ARROW_FROM_RE =
+  /^("[^"\r\n]*"|\([^()",\r\n]+\)|[^\s("',]+)(?:[ \t]*"[^"\r\n]*")?$/;
+/** `a = b`, `a . b`, `a ~ b`: between plain names only, `$x = 5` is an
+ *  assignment without its `!`. */
+const ONE_CHAR_ARROW_RE =
+  /^[ \t]*([\p{L}\p{N}_]+)[ \t]+[.=~](?=[ \t]+[\p{L}\p{N}_]+[ \t]*(?::|$))/u;
+
+interface NativeArrow {
+  /** The operand on the left. */
+  readonly from: string;
+  /** Where the body of the arrow starts, its head left out. */
+  readonly at: number;
+}
+const nativeArrow = (line: string): NativeArrow | undefined => {
+  const short = ONE_CHAR_ARROW_RE.exec(line);
+  if (short) return { from: short[1], at: short[0].length - 1 };
+  if (!ARROW_MARK_RE.test(line)) return undefined;
+  const mark = ARROW_MARK_RE.exec(
+    line.replaceAll(/"[^"]*"/g, (text) => `"${" ".repeat(text.length - 2)}"`),
+  );
+  if (!mark) return undefined;
   let start = mark.index;
-  while (start > 0 && "<*#+^}|-.".includes(line[start - 1])) start--;
-  return OPERAND_RE.test(line.slice(0, start).trim());
+  while (start > 0 && "<*#+^}|-.=~".includes(line[start - 1])) start--;
+  // `a o--> b`, `a )-- b`: these are heads only when they stand apart.
+  const head = /\s([ox@)]|0\)?)$/.exec(
+    line.slice(Math.max(0, start - 3), start),
+  );
+  if (head) start -= head[1].length;
+  const from = ARROW_FROM_RE.exec(line.slice(0, start).trim());
+  return from ? { from: from[1], at: mark.index } : undefined;
 };
 
 /** `<style>` … `</style>` CSS-like block (may sit on one line). */
@@ -863,11 +946,8 @@ const STYLE_CLOSE_RE = /<\/style>/i;
 /** A C4 macro call opening a line — a safety valve that resets the
  *  statement tracker if an earlier unbalanced line left it inside a
  *  call. */
-const C4_ELEMENT_NAME = String.raw`(?:Person|System|Container|Component)(?:Db|Queue)?(?:_Ext)?`;
-const C4_BOUNDARY_NAME = String.raw`(?:System_|Container_|Enterprise_)?Boundary`;
-const C4_RELATION_NAME = String.raw`(?:Bi)?Rel(?:Index)?(?:_\w*)?`;
 const C4_CALL_START_RE = new RegExp(
-  String.raw`^[ \t]*(?:${C4_ELEMENT_NAME}|${C4_BOUNDARY_NAME}|${C4_RELATION_NAME}|Lay_\w+)[ \t]*\(`,
+  String.raw`^[ \t]*(?:${C4_ELEMENT_NAME}|${C4_BOUNDARY_NAME}|${C4_RELATION_NAME}|${C4_LAYOUT_NAME})[ \t]*\(`,
 );
 
 /** `note` / `hnote` / `rnote` opener. A `:` on the line makes it a
@@ -952,17 +1032,21 @@ const findBalancedBrace = (lines: readonly string[], from: number): number => {
   return -1;
 };
 
-/** `{` / `}` outside double-quoted strings, with their line index. */
+/** `{` / `}` outside strings, with their line index. */
 const unquotedBraces = (line: string): { char: "{" | "}"; index: number }[] => {
   const found: { char: "{" | "}"; index: number }[] = [];
-  let quoted = false;
-  for (let k = 0; k < line.length; k++) {
+  let k = 0;
+  while (k < line.length) {
     const ch = line[k];
-    if (quoted && ch === "\\") k++;
-    else if (ch === '"') quoted = !quoted;
-    else if (!quoted && (ch === "{" || ch === "}")) {
-      found.push({ char: ch, index: k });
+    if (ch === '"') {
+      const end = doubleQuotedEnd(line, k);
+      if (end === -1) break;
+      k = end;
+      continue;
     }
+    if (ch === "'") k = Math.max(k, singleQuotedArgEnd(line, k));
+    else if (ch === "{" || ch === "}") found.push({ char: ch, index: k });
+    k++;
   }
   return found;
 };
@@ -992,13 +1076,82 @@ const openBraceDepth = (line: string): number => {
   return depth;
 };
 
+const ARROW_DIRECTION_RE = new RegExp(
+  `([-.=~])${ARROW_DIRECTION}(?=[-.=~])`,
+  "u",
+);
+/** The circle in the middle of `a -(0)- b`. */
+const ARROW_CIRCLE_RE = /^([-.=~])\(?0?\)?(?=[-.=~])/u;
+/** Arrow body, optional `x` / `o` head and `"1..*"` label, then a name. */
+const ARROW_TARGET_RE =
+  /^[^\s\w"]*(?:[ox0](?=\s))?\s*(?:"[^"]*"\s*)?([\p{L}\p{N}_]+)/u;
+
+/** Both ends of a plain `a --> b` arrow; hidden (layout) arrows have none. */
+const arrowEnds = (line: string): readonly [string, string] | undefined => {
+  const arrow = nativeArrow(line);
+  if (!arrow || line.includes("hidden")) return undefined;
+  const from = /^([\p{L}\p{N}_]+)[^\p{L}\p{N}_]*$/u.exec(arrow.from);
+  const to = ARROW_TARGET_RE.exec(
+    line
+      .slice(arrow.at)
+      .replaceAll(/\[[^\]]*\]/g, "")
+      .replace(ARROW_DIRECTION_RE, "$1")
+      .replace(ARROW_CIRCLE_RE, "$1"),
+  );
+  return from && to ? [from[1], to[1]] : undefined;
+};
+
+const C4_ALIAS_RE = new RegExp(
+  String.raw`^[ \t]*${C4_ELEMENT_NAME}[ \t]*\([ \t]*([\p{L}\p{N}_]+)`,
+  "gmu",
+);
+
+/**
+ * PlantUML draws `a --> b` between two C4 elements, but C4 relations are
+ * the `Rel(…)` calls — the arrow has no description or technology and is
+ * not in the model. One note per file, so it does not pass unnoticed.
+ */
+export const plainArrowIssue = (
+  text: string,
+  file: string,
+): readonly PreParseIssue[] => {
+  const aliases = new Set([...text.matchAll(C4_ALIAS_RE)].map((m) => m[1]));
+  if (aliases.size === 0) return [];
+  let offset = 0;
+  let count = 0;
+  let first: { line: string; offset: number } | undefined;
+  for (const line of text.split("\n")) {
+    const ends = arrowEnds(line);
+    if (ends && aliases.has(ends[0]) && aliases.has(ends[1])) {
+      count++;
+      first ??= { line, offset };
+    }
+    offset += line.length + 1;
+  }
+  if (!first) return [];
+  return [
+    {
+      kind: "info",
+      message: `${count} plain arrow(s) between C4 elements are not relations and were ignored, first: \`${first.line.trim()}\`. Use \`Rel(from, to, "label")\`.`,
+      range: rangeOf(
+        text,
+        first.offset,
+        first.offset + first.line.length,
+        file,
+      ),
+    },
+  ];
+};
+
 export const stripPlantumlNative = (text: string): string => {
   const lines = text.split("\n");
   const out: string[] = [];
   const braces: boolean[] = [];
   const tracker = new StatementTracker();
   let i = 0;
-  const blankThrough = (end: number): void => {
+  /** Blank the lines up to `closer`; the current one alone when it is -1. */
+  const blankThrough = (closer: number): void => {
+    const end = Math.max(i, closer);
     for (let j = i; j <= end; j++) out.push(blank(lines[j]));
     i = end + 1;
   };
@@ -1022,32 +1175,32 @@ export const stripPlantumlNative = (text: string): string => {
     }
 
     if (NOTE_OPEN_RE.test(line) && !isInlineNote(line)) {
-      blankThrough(Math.max(i, findCloser(lines, i + 1, NOTE_CLOSE_RE)));
+      blankThrough(findCloser(lines, i + 1, NOTE_CLOSE_RE));
       continue;
     }
     if (LEGEND_OPEN_RE.test(line)) {
-      blankThrough(Math.max(i, findCloser(lines, i + 1, LEGEND_CLOSE_RE)));
+      blankThrough(findCloser(lines, i + 1, LEGEND_CLOSE_RE));
       continue;
     }
     if (REF_OPEN_RE.test(line)) {
-      blankThrough(Math.max(i, findCloser(lines, i + 1, REF_CLOSE_RE)));
+      blankThrough(findCloser(lines, i + 1, REF_CLOSE_RE));
       continue;
     }
     if (STYLE_OPEN_RE.test(line)) {
       const end = STYLE_CLOSE_RE.test(line)
         ? i
         : findCloser(lines, i + 1, STYLE_CLOSE_RE);
-      blankThrough(Math.max(i, end));
+      blankThrough(end);
       continue;
     }
     const textBlock = TEXT_BLOCK_OPEN_RE.exec(line);
     if (textBlock) {
       const closer = textBlockCloseRe(textBlock[1]);
-      blankThrough(Math.max(i, findCloser(lines, i + 1, closer)));
+      blankThrough(findCloser(lines, i + 1, closer));
       continue;
     }
     if (UML_BODY_OPEN_RE.test(line)) {
-      blankThrough(Math.max(i, findBalancedBrace(lines, i)));
+      blankThrough(findBalancedBrace(lines, i));
       continue;
     }
     if (GROUPING_OPEN_RE.test(line)) {
@@ -1059,12 +1212,14 @@ export const stripPlantumlNative = (text: string): string => {
     if (
       PLANTUML_NATIVE_RE.test(line) ||
       PLANTUML_ELEMENT_RE.test(line) ||
-      isNativeArrow(line)
+      PLANTUML_SHORTHAND_RE.test(line) ||
+      USE_CASE_RE.test(line) ||
+      nativeArrow(line)
     ) {
       // `skinparam rectangle {`, `sprite $x [8x4/16] {`: the body up to
       // the balancing `}` is host syntax too.
       const end = openBraceDepth(line) > 0 ? findBalancedBrace(lines, i) : i;
-      blankThrough(Math.max(i, end));
+      blankThrough(end);
       continue;
     }
     const kept = blankGroupingClosers(raw, braces);
@@ -1140,6 +1295,11 @@ const OPAQUE_MACRO_RE = new RegExp(
   String.raw`^[ \t]*(?:${OPAQUE_MACRO_NAMES.join("|")})\s*\(`,
 );
 
+/** One without parentheses: C4-PlantUML 1.0 has them as `!define`s. */
+const BARE_MACRO_RE = new RegExp(
+  String.raw`^[ \t]*(?:${OPAQUE_MACRO_NAMES.filter((name) => /^[A-Z_]+$/.test(name)).join("|")})[ \t\r]*$`,
+);
+
 /**
  * Strip lines opening with a known opaque macro call. The macro may
  * span multiple lines (multi-line `$arg=` list), so we balance the
@@ -1155,6 +1315,11 @@ export const stripOpaqueMacros = (text: string): string => {
     const eol = text.indexOf("\n", lineStart);
     const lineEnd = eol === -1 ? text.length : eol;
     const line = text.slice(lineStart, lineEnd);
+    if (BARE_MACRO_RE.test(line)) {
+      out = blankSpan(out, lineStart, lineEnd);
+      lineStart = lineEnd + 1;
+      continue;
+    }
     const match = OPAQUE_MACRO_RE.exec(line);
     if (!match) {
       lineStart = lineEnd + 1;
@@ -1211,36 +1376,16 @@ const arithmeticTailLength = (text: string, start: number): number => {
 export const stripArithmeticAfterFunctionCalls = (text: string): string => {
   let out = "";
   let i = 0;
-  let quote: '"' | "'" | undefined;
 
   while (i < text.length) {
     const ch = text[i];
-    if (quote) {
-      out += ch;
-      if (ch === "\\" && i + 1 < text.length) {
-        out += text[i + 1];
-        i += 2;
-        continue;
-      }
-      if (ch === quote) quote = undefined;
-      i++;
-      continue;
-    }
-
-    if (ch === "'") {
-      // A single-quoted argument, or else a line comment — copied
+    if (opensQuoted(text, i)) {
+      // A string, a single-quoted argument or a line comment, copied
       // through untouched so an apostrophe in its prose (`' it's`)
       // does not open a phantom string spanning the following lines.
       const end = skipQuoted(text, i);
       out += text.slice(i, end);
       i = end;
-      continue;
-    }
-
-    if (ch === '"') {
-      quote = ch;
-      out += ch;
-      i++;
       continue;
     }
 
@@ -1373,6 +1518,12 @@ const MACRO_DEFINITION_RE =
 const escapeRegExp = (s: string): string =>
   s.replaceAll(/[$()*+.?[\\\]^{|}]/g, String.raw`\$&`);
 
+/** Whether `name` is a macro of the C4-PlantUML stdlib. */
+export const isC4MacroName = (name: string): boolean =>
+  C4_CALL_START_RE.test(`${name}(`) ||
+  OPAQUE_MACRO_RE.test(`${name}(`) ||
+  DEPLOYMENT_MACRO_NAMES.includes(name);
+
 /** Names of user-defined macros called as statements. C4 macros the
  *  parser understands (`Container`, `Rel_`, `Boundary` — the stdlib
  *  itself defines them as procedures) and deployment / opaque macros
@@ -1381,15 +1532,7 @@ export const collectMacroDefinitions = (text: string): ReadonlySet<string> => {
   const names = new Set<string>();
   for (const m of text.matchAll(MACRO_DEFINITION_RE)) {
     const name = m[1];
-    const call = `${name}(`;
-    if (
-      C4_CALL_START_RE.test(call) ||
-      OPAQUE_MACRO_RE.test(call) ||
-      DEPLOYMENT_MACRO_NAMES.includes(name)
-    ) {
-      continue;
-    }
-    names.add(name);
+    if (!isC4MacroName(name)) names.add(name);
   }
   return names;
 };
@@ -1429,7 +1572,7 @@ export const stripMacroCalls = (
     issues.push({
       kind: "info",
       category: "preprocessor",
-      message: `Call to user-defined macro \`${m[1]}\` was not expanded — anything it declares is not part of the model.`,
+      message: `Call to ${C4_HELPERS.has(m[1]) ? "C4 library" : "user-defined"} macro \`${m[1]}\` was not expanded — anything it declares is not part of the model.`,
       range: rangeOf(text, start, close + 1, file),
     });
     re.lastIndex = close + 1;
@@ -1440,30 +1583,29 @@ export const stripMacroCalls = (
 // ── Pass 6: keep only the first diagram ─────────────────────────────
 
 /**
- * Whitespace out everything after the first `@enduml` (inclusive of
- * subsequent `@startuml ... @enduml` blocks). Emits one info-issue
- * pointing at the start of the second `@startuml`.
+ * Whitespace out everything after the first `@enduml`: PlantUML ignores
+ * text outside a diagram, and aact reads one diagram per file. Another
+ * `@startuml` there gives one info-issue.
  */
 export const keepFirstDiagram = (
   text: string,
   file: string,
 ): { text: string; issues: PreParseIssue[] } => {
-  const firstEndUml = text.search(/@enduml\b/);
+  // Of its own line: `"@enduml"` may also be somebody's label.
+  const firstEndUml = text.search(/(?<=^[ \t]*)@enduml\b/m);
   if (firstEndUml < 0) return { text, issues: [] };
-  const afterFirst = firstEndUml + "@enduml".length;
-  const remainder = text.slice(afterFirst);
-  const nextStart = remainder.search(/@startuml\b/);
-  if (nextStart < 0) return { text, issues: [] };
-  const absNextStart = afterFirst + nextStart;
-  // Whitespace out [absNextStart .. end of text).
+  const rest = firstEndUml + "@enduml".length;
+  const kept = text.slice(0, rest) + blank(text.slice(rest));
+  const nextStart = text.slice(rest).search(/@startuml\b/);
+  if (nextStart < 0) return { text: kept, issues: [] };
   return {
-    text: text.slice(0, absNextStart) + blank(text.slice(absNextStart)),
+    text: kept,
     issues: [
       {
         kind: "info",
         message:
           "Multiple `@startuml ... @enduml` diagrams in file — only the first is processed.",
-        range: rangeOf(text, absNextStart, text.length, file),
+        range: rangeOf(text, rest + nextStart, text.length, file),
       },
     ],
   };
@@ -1488,21 +1630,18 @@ export const keepFirstDiagram = (
  * Scan order: preProcessor + line comments already gone, but the
  * macro lines themselves are still here. We walk lines, accumulate
  * pending rows, attach on the first macro line that opens an
- * in-scope C4 family call, then reset. Deployment-block macros
- * (`Deployment_Node*`) are not in our scope — properties stacked
- * for them get dropped together with the block during
- * `stripDeploymentBlocks`.
+ * in-scope C4 family call, then reset. Deployment nodes take their
+ * rows with them: they are not part of the model.
  *
  * Returns a 1-based-line-keyed map. The downstream lowering
  * (`toModel`) looks up `element.sourceLocation.start.line` /
  * `relation.sourceLocation.start.line` against this map.
  */
 
-/** Element, boundary and relation macros a property table attaches
- *  to — every `Rel*` / `BiRel*` / `RelIndex*` spelling (`Rel_D`,
- *  `Rel_Back_Neighbor`, `RelIndex_U`, generic `Rel_`). */
-const IN_SCOPE_MACRO_RE = new RegExp(
-  String.raw`^[ \t]*(?:${C4_ELEMENT_NAME}|${C4_BOUNDARY_NAME}|${C4_RELATION_NAME})[ \t]*\(`,
+/** Macros that print the pending rows — every element, node and relation;
+ *  a boundary leaves them to what follows. */
+const PROPERTY_TARGET_RE = new RegExp(
+  String.raw`^[ \t]*(?:(${DEPLOYMENT_MACRO_NAMES.join("|")})|${C4_ELEMENT_NAME}|${C4_RELATION_NAME})[ \t]*\(`,
 );
 
 // `AddProperty("a", "b")` and friends — captures the inside of the
@@ -1511,99 +1650,39 @@ const IN_SCOPE_MACRO_RE = new RegExp(
 const ADD_PROPERTY_RE = /^[ \t]*AddProperty\s*\((.*?)\)\s*$/;
 const SET_PROPERTY_HEADER_RE = /^[ \t]*SetPropertyHeader\s*\((.*?)\)\s*$/;
 const WITHOUT_PROPERTY_HEADER_RE = /^[ \t]*WithoutPropertyHeader\s*\(\s*\)/;
-const splitTopLevelArgs = (raw: string): string[] => {
-  const out: string[] = [];
-  let depth = 0;
-  let buf = "";
-  let inString = false;
-  let escape = false;
-  for (const ch of raw) {
-    if (escape) {
-      buf += ch;
-      escape = false;
-      continue;
-    }
-    if (ch === "\\") {
-      buf += ch;
-      escape = true;
-      continue;
-    }
-    if (ch === '"') {
-      inString = !inString;
-      buf += ch;
-      continue;
-    }
-    if (!inString) {
-      if (ch === "(" || ch === "{" || ch === "[") depth++;
-      else if (ch === ")" || ch === "}" || ch === "]") depth--;
-      else if (ch === "," && depth === 0) {
-        out.push(buf.trim());
-        buf = "";
-        continue;
-      }
-    }
-    buf += ch;
+const unquoteProperty = (raw: string): string =>
+  decodePlantumlText(/^(["']).*\1$/s.test(raw) ? raw.slice(1, -1) : raw);
+
+/** The row of an `AddProperty(…)` call, given what is in its parens. */
+const propertyRow = (raw: string): readonly [string, string] => {
+  const call = `(${raw})`;
+  const positionals: string[] = [];
+  const named: [string, string][] = [];
+  for (const { text } of splitArgs(call, 0, call.length - 1)) {
+    const keyword = keywordArg(text);
+    if (keyword?.name.startsWith("$")) {
+      named.push([keyword.name.slice(1), text.slice(keyword.length)]);
+    } else positionals.push(text);
   }
-  if (buf.trim().length > 0) out.push(buf.trim());
-  return out;
+  const row = bindArguments(PROPERTY_PARAMS, positionals, named);
+  return [
+    unquoteProperty(row.get("col1") ?? ""),
+    unquoteProperty(row.get("col2") ?? ""),
+  ];
 };
-
-// C4-PlantUML stdlib `AddProperty` accepts either positional values or
-// named-arg form `$colN="value"`. The named-arg form is heavily used
-// by the upstream `TestPropertyMissingColumns.puml` fixture — without
-// stripping the `$colN=` prefix the named-arg literal would land on
-// `Model.properties` as a synthetic key like `$col1="col1"`.
-//
-// Input is one `AddProperty(...)` arg string (already top-level split)
-// — bounded by a single source line, so the trailing `(.*)$` cannot
-// trigger pathological backtracking.
-// eslint-disable-next-line sonarjs/slow-regex
-const NAMED_ARG_RE = /^\$[A-Za-z_]\w*\s*=\s*(.*)$/;
-
-const unwrapArg = (raw: string): string => {
-  const named = NAMED_ARG_RE.exec(raw);
-  const target = (named ? named[1] : raw).trim();
-  // `JSON.parse` handles the full set of stdlib escape sequences
-  // (`\"`, `\\`, `\n`, …) symmetrically with `JSON.stringify` in the
-  // generator, so the round-trip through `aact generate` preserves
-  // backslashes and quotes verbatim. Malformed literals (a bare
-  // identifier, an unterminated string) fall through as verbatim
-  // text — the parser shouldn't crash on a property whose value
-  // shape we don't recognise.
-  if (target.startsWith('"') && target.endsWith('"') && target.length >= 2) {
-    try {
-      const parsed = JSON.parse(target) as unknown;
-      if (typeof parsed === "string") return unescapePlantumlText(parsed);
-    } catch {
-      // JSON.parse rejects literal control characters inside a
-      // string literal (raw tabs, newlines), even though the PUML
-      // input might carry them. Fall back to a lenient quote-strip
-      // so those values still land on Model.properties — the
-      // whitespace-only-key drop below catches the genuinely
-      // empty cases either way.
-      return unescapePlantumlText(target.slice(1, -1));
-    }
-  }
-  return unescapePlantumlText(target);
-};
-
-interface PendingProps {
-  rows: string[][];
-}
 
 const buildPropertiesObject = (
-  rows: readonly (readonly string[])[],
+  rows: readonly (readonly [string, string])[],
 ): Readonly<Record<string, string>> => {
   const out: Record<string, string> = {};
-  for (const row of rows) {
-    const key = row[0];
+  for (const [key, value] of rows) {
     // Skip rows whose key is empty or whitespace-only. Upstream
     // fixtures (`TestPropertyMissingColumns.puml`) use ` ` strings
     // as column placeholders — keeping them on Model.properties
     // would let " " (and "  ", and "\t") survive as semantically
     // meaningless keys.
-    if (!key || key.trim() === "") continue;
-    out[key] = row[1] ?? "";
+    if (key.trim() === "") continue;
+    out[key] = value;
   }
   return out;
 };
@@ -1613,7 +1692,7 @@ export const extractAttachedProperties = (
 ): AttachedPropertiesByLine => {
   const lines = text.split("\n");
   const map = new Map<number, Readonly<Record<string, string>>>();
-  let pending: PendingProps = { rows: [] };
+  let pending: (readonly [string, string])[] = [];
 
   for (const [i, line] of lines.entries()) {
     // SetPropertyHeader / WithoutPropertyHeader are render-time
@@ -1624,24 +1703,24 @@ export const extractAttachedProperties = (
       SET_PROPERTY_HEADER_RE.test(line) ||
       WITHOUT_PROPERTY_HEADER_RE.test(line)
     ) {
-      pending = { rows: [] };
+      pending = [];
       continue;
     }
 
     const addMatch = ADD_PROPERTY_RE.exec(line);
     if (addMatch) {
-      const args = splitTopLevelArgs(addMatch[1]).map((a) => unwrapArg(a));
-      pending.rows.push(args);
+      pending.push(propertyRow(addMatch[1]));
       continue;
     }
 
-    if (IN_SCOPE_MACRO_RE.test(line) && pending.rows.length > 0) {
-      const props = buildPropertiesObject(pending.rows);
-      if (Object.keys(props).length > 0) {
+    const target = pending.length > 0 && PROPERTY_TARGET_RE.exec(line);
+    if (target) {
+      const props = buildPropertiesObject(pending);
+      if (!target[1] && Object.keys(props).length > 0) {
         // 1-based line index — matches `SourceLocation.start.line`.
         map.set(i + 1, props);
       }
-      pending = { rows: [] };
+      pending = [];
     }
   }
 
@@ -1659,7 +1738,12 @@ export const extractAttachedProperties = (
  * extracted map lives on `PreParseResult.attachedProperties` for
  * `toModel` to consume.
  */
-export const preParse = (text: string, file: string): PreParseResult => {
+export const preParse = (
+  text: string,
+  file: string,
+  /** Macros defined elsewhere whose calls are to be skipped. */
+  skipCalls: ReadonlySet<string> = new Set(),
+): PreParseResult => {
   const scanned = scanBlockComments(text.replaceAll(/^\uFEFF/gm, " "));
   const comments = scanned.text;
   const errors: PreParseError[] = [];
@@ -1682,9 +1766,13 @@ export const preParse = (text: string, file: string): PreParseResult => {
   const blocks = stripPreprocessorBlocks(comments, file);
   const preprocessorIssues = collectIgnoredLocalIncludes(blocks.text, file);
   const simpleConstants = extractSimpleConstants(blocks.text);
-  const macros = collectMacroDefinitions(blocks.text);
+  const macros = new Set([
+    ...collectMacroDefinitions(blocks.text),
+    ...skipCalls,
+  ]);
   let cur = stripPreprocessor(blocks.text);
   cur = stripLineComments(cur);
+  const arrows = plainArrowIssue(cur, file);
   cur = stripPlantumlNative(cur);
   const attachedProperties = extractAttachedProperties(cur);
   cur = stripOpaqueMacros(cur);
@@ -1713,6 +1801,7 @@ export const preParse = (text: string, file: string): PreParseResult => {
       ...blocks.issues,
       ...dep.issues,
       ...sequence,
+      ...arrows,
       ...calls.issues,
       ...diag.issues,
     ],

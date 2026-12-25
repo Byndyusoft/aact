@@ -34,14 +34,7 @@ describe("structurizr — DSL and workspace.json parity", () => {
 
   it("reports the same issues, with the same codes", () => {
     expect(issueSet(json)).toEqual(issueSet(dsl));
-    expect(
-      dsl.issues
-        .map((i) => (i.kind === "loader-warning" ? i.code : i.kind))
-        .toSorted(),
-    ).toEqual([
-      "relationship-destination-not-represented",
-      "relationship-source-not-represented",
-    ]);
+    expect(dsl.issues).toEqual([]);
   });
 
   it("covers the cases the two loaders used to disagree on", () => {

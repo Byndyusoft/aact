@@ -9,16 +9,31 @@
  *   - Opaque blocks (views / styles / configuration / branding /
  *     terminology / themes / archetypes) — we don't capture inner
  *     content on load, so we can't re-emit it
- *   - `!impliedRelationships` reverse — implied edges were materialised
- *     into `Element.relations` on load
+ *   - `!impliedRelationships` — the loader ignores it, so the Model does
+ *     not carry it
  *   - Deployment family — out of aact's C4 scope
  *   - `extends` workspace beyond the URL string
  *   - `!include` reconstruction
  */
 
-import type { Boundary, Element, Model, Relation } from "../../model";
-import { getElement } from "../../model";
+import type {
+  Boundary,
+  Element,
+  Model,
+  Relation,
+  SourcedRelation,
+} from "../../model";
+import { allRelations, boundaryEnd, getElement, nestingOf } from "../../model";
+import {
+  inferBoundaryRole,
+  inferComponentKind,
+  inferKindFromTechnology,
+} from "../_shared/kindHeuristics";
 import type { FormatOutput, GenerateIssue } from "../types";
+import type { FittedModel } from "./fitTexts";
+import { fitTexts } from "./fitTexts";
+import { escapeForQuotes } from "./parser/strings";
+import { isPerspectiveDetail } from "./perspectives";
 import { STRUCTURIZR_LOCATION_EXTERNAL } from "./types";
 
 const INDENT = "    ";
@@ -47,26 +62,19 @@ const AUTO_ELEMENT_TAGS = new Set([
 
 const AUTO_RELATION_TAGS = new Set(["Relationship"]);
 
-/**
- * Quote a string value. Backslash goes first so the escapes added for
- * `"` and line breaks are not doubled; aact's loader unescapes `\x`.
- * (The reference parser only unescapes `\"` and `\n`, so a literal
- * backslash reads back doubled there — there is no spelling of a lone
- * `\` before `n` or `"` that both parsers agree on.)
- */
-const quote = (s: string): string => {
-  const escaped = s
-    .replaceAll("\\", "\\\\")
-    .replaceAll('"', String.raw`\"`)
-    .replaceAll("\n", String.raw`\n`)
-    .replaceAll("\r", String.raw`\r`);
-  return `"${escaped}"`;
-};
+const quote = (s: string): string => `"${escapeForQuotes(s)}"`;
+
+/** Structurizr trims tags and group names, so a space that keeps `->` or a
+ *  backslash at the end from being syntax changes nothing. */
+const quoteTrimmed = (s: string): string =>
+  quote(/^(?:->|=|\{)$/.test(s) ? `${s} ` : s);
 
 /** `IdentifiersRegister.IDENTIFIER_PATTERN`, plus its no-leading-`-`
  *  check. */
 const IDENTIFIER = /^\w[a-zA-Z0-9_-]*$/u;
-const isIdentifier = (s: string): boolean => IDENTIFIER.test(s);
+/** `this` in a relationship means the enclosing element. */
+const isIdentifier = (s: string): boolean =>
+  IDENTIFIER.test(s) && s.toLowerCase() !== "this";
 
 /**
  * How each Model name is written in the DSL.
@@ -87,6 +95,10 @@ interface Identifiers {
   readonly declare: (name: string) => string;
   /** Name used to reference an element from a relationship. */
   readonly ref: (name: string) => string;
+}
+
+interface Naming extends Identifiers {
+  readonly groupSeparator: string;
 }
 
 /**
@@ -173,18 +185,11 @@ const dslKindForElement = (kind: Element["kind"]): string => {
  *  the auto `Container` tag, not `Software System`). Strip both the
  *  generic `Element` and the kind-specific tag for a given element. */
 const userTagsForElement = (element: Element): readonly string[] => {
-  const out: string[] = [];
-  for (const tag of element.tags) {
-    if (AUTO_ELEMENT_TAGS.has(tag)) continue;
-    out.push(tag);
-  }
+  const tags = element.tags.filter((t) => !AUTO_ELEMENT_TAGS.has(t));
   // Surface the External flag as an explicit `External` tag — the
-  // loader (`load.ts:isExternal`) recognises both the location field
+  // loader (`json.ts:isExternal`) recognises both the location field
   // and the tag.
-  if (element.external && !out.includes(STRUCTURIZR_LOCATION_EXTERNAL)) {
-    out.unshift(STRUCTURIZR_LOCATION_EXTERNAL);
-  }
-  return out;
+  return element.external ? [STRUCTURIZR_LOCATION_EXTERNAL, ...tags] : tags;
 };
 
 const userTagsForBoundary = (boundary: Boundary): readonly string[] =>
@@ -194,7 +199,7 @@ const userTagsForBoundary = (boundary: Boundary): readonly string[] =>
  * Strip the auto `Relationship` tag and surface user tags verbatim.
  * The `async` tag is preserved as-is — the DSL has no body-level
  * `interactionStyle` keyword, so on round-trip the loader recognises
- * the tag (`load.ts:STRUCTURIZR_TAG_ASYNC`) and maps it back to
+ * the tag (`json.ts:STRUCTURIZR_TAG_ASYNC`) and maps it back to
  * `interactionStyle = "Asynchronous"` in the JSON form. Reference:
  * `STRUCTURIZR_INTERACTION_ASYNC`.
  */
@@ -204,7 +209,7 @@ const userTagsForRelation = (relation: Relation): readonly string[] =>
 /** Split `Element` / `Boundary` properties into a regular bag (emit
  *  as `properties { ... }`) and a perspectives list (emit as
  *  `perspectives { ... }`). The `perspective.*` key prefix is the
- *  load-side convention from `load.ts:toProperties`. The `group`
+ *  load-side convention from `json.ts:toProperties`. The `group`
  *  pseudo-property is also stripped — group membership is rendered
  *  via the structured tree, not via properties. */
 interface ExtractedProperties {
@@ -213,6 +218,7 @@ interface ExtractedProperties {
     readonly name: string;
     readonly description: string;
     readonly value?: string;
+    readonly url?: string;
   }>;
 }
 
@@ -224,21 +230,19 @@ const extractProperties = (
     name: string;
     description: string;
     value?: string;
+    url?: string;
   }[] = [];
-  const seenPerspectives = new Set<string>();
   if (!source) return { regular, perspectives };
   for (const [k, v] of Object.entries(source)) {
     if (k === "group") continue;
     if (k.startsWith("perspective.")) {
       const rest = k.slice("perspective.".length);
-      if (rest.endsWith(".value")) continue; // collected via the description key
-      if (seenPerspectives.has(rest)) continue;
-      seenPerspectives.add(rest);
-      const valueKey = `perspective.${rest}.value`;
+      if (isPerspectiveDetail(source, k)) continue;
       perspectives.push({
         name: rest,
         description: v,
-        value: source[valueKey],
+        value: source[`${k}.value`],
+        url: source[`${k}.url`],
       });
       continue;
     }
@@ -271,7 +275,7 @@ const emitBodyLines = (
     lines.push(`${pad}technology ${quote(data.technology)}`);
   }
   if (data.tags.length > 0) {
-    lines.push(`${pad}tags ${quote(data.tags.join(","))}`);
+    lines.push(`${pad}tags ${quoteTrimmed(data.tags.join(","))}`);
   }
   if (data.link) {
     lines.push(`${pad}url ${quote(data.link)}`);
@@ -287,8 +291,20 @@ const emitBodyLines = (
   if (data.props.perspectives.length > 0) {
     lines.push(`${pad}perspectives {`);
     for (const p of data.props.perspectives) {
+      const name = isIdentifier(p.name) ? p.name : quote(p.name);
+      if (p.url) {
+        // Only the block form has a place for the url.
+        lines.push(
+          `${inner}perspective ${name} {`,
+          `${inner}${INDENT}description ${quote(p.description)}`,
+          ...(p.value ? [`${inner}${INDENT}value ${quote(p.value)}`] : []),
+          `${inner}${INDENT}url ${quote(p.url)}`,
+          `${inner}}`,
+        );
+        continue;
+      }
       const valuePart = p.value === undefined ? "" : ` ${quote(p.value)}`;
-      lines.push(`${inner}${p.name} ${quote(p.description)}${valuePart}`);
+      lines.push(`${inner}${name} ${quote(p.description)}${valuePart}`);
     }
     lines.push(`${pad}}`);
   }
@@ -314,8 +330,8 @@ const COMPONENT_KINDS: ReadonlySet<Element["kind"]> = new Set([
  * The DSL nests strictly: `model` holds people and software systems, a
  * `softwareSystem` holds containers, a `container` holds components,
  * and a component holds nothing. A `group { … }` may wrap members of
- * any of those scopes, but cannot nest in another group (without a
- * `structurizr.groupSeparator`). Real Structurizr rejects anything
+ * any of those scopes. One inside another is a single group whose name has
+ * both, joined by the `structurizr.groupSeparator` of the model. Real Structurizr rejects anything
  * else, so the Model tree is first fitted into that shape:
  *
  *   - a System boundary at model level becomes a `softwareSystem`, a
@@ -348,7 +364,8 @@ type DslNode =
 
 interface Placed {
   readonly node: DslNode;
-  readonly group: string | undefined;
+  /** The groups around it, outermost first. */
+  readonly group: readonly string[];
   /** Declared name, unique among the scope's members. */
   readonly label: string;
 }
@@ -361,8 +378,6 @@ interface Scope {
   readonly name: string | undefined;
   readonly boundary: Boundary | undefined;
   readonly label: string;
-  /** Group the scope's own declaration sits in. */
-  readonly group: string | undefined;
   readonly members: Placed[];
   /** Member names taken so far — the DSL requires them unique. */
   readonly labels: Set<string>;
@@ -381,10 +396,7 @@ interface Placement {
 }
 
 const groupOf = (properties: Element["properties"]): string | undefined =>
-  properties?.group;
-
-const joinGroup = (path: readonly string[]): string | undefined =>
-  path.length === 0 ? undefined : path.join("/");
+  properties?.group?.trim() || undefined;
 
 const place = (model: Model): Placement => {
   const taken = new Set(
@@ -410,7 +422,6 @@ const place = (model: Model): Placement => {
       name: undefined,
       boundary: undefined,
       label: "",
-      group: undefined,
       members: [],
       labels: new Set(),
       synthetic: undefined,
@@ -458,14 +469,13 @@ const place = (model: Model): Placement => {
           name,
           boundary: undefined,
           label: uniqueLabel(s, wanted, name),
-          group: undefined,
           members: [],
           labels: new Set(),
           synthetic: undefined,
         };
         s.members.push({
           node: { type: "scope", scope: synthetic },
-          group: undefined,
+          group: [],
           label: synthetic.label,
         });
         declare(name, s);
@@ -477,33 +487,13 @@ const place = (model: Model): Placement => {
     return s;
   };
 
-  const enclosingGroups = (scope: Scope): ReadonlySet<string> => {
-    const groups = new Set<string>();
-    for (let s: Scope | undefined = scope; s; s = s.parent) {
-      if (s.group !== undefined) groups.add(s.group);
-    }
-    return groups;
-  };
-
   /** Group for a member: the flattened boundaries around it, then its
-   *  own `group` property unless that only repeats the group of an
-   *  enclosing scope (the loader stamps a group on everything nested
-   *  inside it). */
+   *  own `group` property unless that only repeats them. */
   const effectiveGroup = (
-    scope: Scope,
     path: readonly string[],
     own: string | undefined,
-  ): string | undefined => {
-    const parts = [...path];
-    if (
-      own !== undefined &&
-      !enclosingGroups(scope).has(own) &&
-      own !== joinGroup(path)
-    ) {
-      parts.push(own);
-    }
-    return joinGroup(parts);
-  };
+  ): readonly string[] =>
+    own === undefined || own === path.join("/") ? path : [...path, own];
 
   const placeElement = (
     element: Element,
@@ -516,11 +506,7 @@ const place = (model: Model): Placement => {
     if (moved) out.moved.push(element.name);
     target.members.push({
       node: { type: "element", element },
-      group: effectiveGroup(
-        target,
-        moved ? [] : path,
-        groupOf(element.properties),
-      ),
+      group: effectiveGroup(moved ? [] : path, groupOf(element.properties)),
       label: uniqueLabel(target, element.label, element.name),
     });
     declare(element.name, target);
@@ -537,22 +523,22 @@ const place = (model: Model): Placement => {
       (boundary.kind === "Container" && scope.level <= 1);
     if (!real) {
       out.flattened.push(boundary.name);
-      const inner = effectiveGroup(scope, path, own);
-      const childPath = [...(inner ? [inner] : []), boundary.label];
-      placeChildren(boundary, scope, childPath);
+      placeChildren(boundary, scope, [
+        ...effectiveGroup(path, own),
+        boundary.label,
+      ]);
       return;
     }
     const level = boundary.kind === "System" ? 0 : 1;
     const target = scopeFor(scope, level);
     if (target !== scope) out.moved.push(boundary.name);
-    const group = effectiveGroup(target, target === scope ? path : [], own);
+    const group = effectiveGroup(target === scope ? path : [], own);
     const child: Scope = {
       level: (level + 1) as 1 | 2,
       parent: target,
       name: boundary.name,
       boundary,
       label: uniqueLabel(target, boundary.label, boundary.name),
-      group,
       members: [],
       labels: new Set(),
       synthetic: undefined,
@@ -604,16 +590,66 @@ const place = (model: Model): Placement => {
 /*  Emission                                                           */
 /* ------------------------------------------------------------------ */
 
+/** The kind a loader gives the element, by its technology, name and tags. */
+const readsAs = (
+  element: Element,
+  label: string,
+  tags = element.tags,
+): Element["kind"] => {
+  const infer = COMPONENT_KINDS.has(element.kind)
+    ? inferComponentKind
+    : inferKindFromTechnology;
+  return infer(
+    element.technology,
+    label,
+    // A comma inside a tag makes it two.
+    tags.flatMap((tag) => tag.split(",")),
+  );
+};
+
+/**
+ * The DSL has no database or queue keyword. When neither the technology nor
+ * the name tells, the tag Structurizr users style cylinders by does.
+ */
+const kindTagFor = (element: Element, label: string): string | undefined => {
+  if (readsAs(element, label) === element.kind) return undefined;
+  if (element.kind.endsWith("Db")) return "Database";
+  return element.kind.endsWith("Queue") ? "Queue" : undefined;
+};
+
+/** The same for a container with nested elements. */
+const roleTagFor = (boundary: Boundary, label: string): string | undefined => {
+  if (
+    boundary.role ===
+    inferBoundaryRole(boundary.technology, label, boundary.tags)
+  )
+    return undefined;
+  if (boundary.role === "database") return "Database";
+  return boundary.role === "queue" ? "Queue" : undefined;
+};
+
+/** No tag says "not a database", so these can only be reported. */
+const readAsOtherKind = (members: readonly Placed[]): string[] =>
+  members.flatMap(({ node, label }) => {
+    if (node.type === "scope") return readAsOtherKind(node.scope.members);
+    const { element } = node;
+    if (!/^(?:Container|Component)/u.test(element.kind)) return [];
+    const kindTag = kindTagFor(element, label);
+    const tags = kindTag ? [...element.tags, kindTag] : element.tags;
+    return readsAs(element, label, tags) === element.kind ? [] : [element.name];
+  });
+
 const emitElement = (
   element: Element,
   label: string,
   depth: number,
-  ids: Identifiers,
+  ids: Naming,
 ): readonly string[] => {
   const pad = INDENT.repeat(depth);
   const id = ids.declare(element.name);
   const keyword = dslKindForElement(element.kind);
-  const tags = userTagsForElement(element);
+  const kindTag = kindTagFor(element, label);
+  const tags = [...userTagsForElement(element), ...(kindTag ? [kindTag] : [])];
   const props = extractProperties(element.properties);
   // Container / component (and their Db/Queue specialisations) carry
   // technology; person / softwareSystem ignore it on header per the
@@ -643,18 +679,24 @@ const emitElement = (
 const emitScope = (
   scope: Scope,
   depth: number,
-  ids: Identifiers,
+  ids: Naming,
 ): readonly string[] => {
   const pad = INDENT.repeat(depth);
   const keyword = SCOPE_KEYWORD[scope.level as 1 | 2];
   const boundary = scope.boundary;
+  const isContainer = keyword === "container";
+  const roleTag =
+    boundary && isContainer ? roleTagFor(boundary, scope.label) : undefined;
   const bodyLines = boundary
     ? emitBodyLines(
         {
           description: boundary.description,
-          technology: undefined,
+          technology: isContainer ? boundary.technology : undefined,
           link: boundary.link,
-          tags: userTagsForBoundary(boundary),
+          tags: [
+            ...userTagsForBoundary(boundary),
+            ...(roleTag ? [roleTag] : []),
+          ],
           props: extractProperties(boundary.properties),
         },
         depth + 1,
@@ -671,7 +713,7 @@ const emitScope = (
 const emitPlaced = (
   placed: Placed,
   depth: number,
-  ids: Identifiers,
+  ids: Naming,
 ): readonly string[] =>
   placed.node.type === "element"
     ? emitElement(placed.node.element, placed.label, depth, ids)
@@ -682,33 +724,51 @@ const emitPlaced = (
 const emitMembers = (
   members: readonly Placed[],
   depth: number,
-  ids: Identifiers,
+  ids: Naming,
 ): readonly string[] => {
   const pad = INDENT.repeat(depth);
   const lines: string[] = [];
   const groups = new Map<string, Placed[]>();
   for (const m of members) {
-    if (m.group === undefined) {
+    if (m.group.length === 0) {
       lines.push(...emitPlaced(m, depth, ids));
       continue;
     }
-    const list = groups.get(m.group) ?? [];
+    const name = m.group.join(ids.groupSeparator);
+    const list = groups.get(name) ?? [];
     list.push(m);
-    groups.set(m.group, list);
+    groups.set(name, list);
   }
   for (const [name, placed] of groups) {
-    lines.push(`${pad}group ${quote(name)} {`);
+    lines.push(`${pad}group ${quoteTrimmed(name)} {`);
     for (const m of placed) lines.push(...emitPlaced(m, depth + 1, ids));
     lines.push(`${pad}}`);
   }
   return lines;
 };
 
+const groupsIn = (members: readonly Placed[]): (readonly string[])[] =>
+  members.flatMap(({ node, group }) => [
+    group,
+    ...(node.type === "scope" ? groupsIn(node.scope.members) : []),
+  ]);
+
+/** One that no group name has. */
+const separatorFor = (names: readonly string[]): string => {
+  const isFree = (separator: string): boolean =>
+    names.every((name) => !name.includes(separator));
+  const known = ["/", "|", ">", "~"].find((s) => isFree(s));
+  if (known) return known;
+  let longer = "//";
+  while (!isFree(longer)) longer += "/";
+  return longer;
+};
+
 const emitRelation = (
   fromName: string,
   relation: Relation,
   depth: number,
-  ids: Identifiers,
+  ids: Naming,
 ): readonly string[] => {
   const pad = INDENT.repeat(depth);
   const tags = userTagsForRelation(relation);
@@ -727,7 +787,7 @@ const emitRelation = (
     ids.ref(relation.to),
     ...(description ? [quote(relation.description ?? "")] : []),
     ...(technology ? [quote(relation.technology ?? "")] : []),
-    ...(hasTags ? [quote(tags.join(","))] : []),
+    ...(hasTags ? [quoteTrimmed(tags.join(","))] : []),
   ];
   const head = `${pad}${parts.join(" ")}`;
   // `url`, `properties` and `perspectives` only exist as body
@@ -753,6 +813,18 @@ const issue = (
   message: `${message}: ${subjects.join(", ")}`,
   subjects,
 });
+
+const textsIssue = (changed: FittedModel["changed"]): GenerateIssue => {
+  const why = [...changed].map(
+    ([subject, reasons]) => `${subject} (${reasons.join("; ")})`,
+  );
+  return {
+    source: "structurizr",
+    code: "texts-changed",
+    message: `Structurizr DSL cannot hold some texts as they are; the nearest ones are written: ${why.join(", ")}`,
+    subjects: [...changed.keys()],
+  };
+};
 
 const placementIssues = (p: Placement): readonly GenerateIssue[] => [
   ...(p.flattened.length > 0
@@ -793,10 +865,25 @@ const placementIssues = (p: Placement): readonly GenerateIssue[] => [
     : []),
 ];
 
+/** What has a comma in a tag, by name or `from -> to`. */
+const withSplitTags = (model: Model): string[] => {
+  const isSplit = ({ tags }: { readonly tags: readonly string[] }): boolean =>
+    tags.some((tag) => tag.includes(","));
+  return [
+    ...[...Object.values(model.elements), ...Object.values(model.boundaries)]
+      .filter((e) => isSplit(e))
+      .map((e) => e.name),
+    ...allRelations(model)
+      .filter(({ relation }) => isSplit(relation))
+      .map(({ from, relation }) => `${from.name} -> ${relation.to}`),
+  ];
+};
+
 export const generate = (
-  model: Model,
+  source: Model,
   options?: StructurizrGenerateOptions,
 ): FormatOutput => {
+  const { model, changed } = fitTexts(source);
   const ws = model.workspace;
   // workspace header — name / description positionals + optional `extends`.
   // Positionals are positional: if description is set without name, emit
@@ -811,29 +898,60 @@ export const generate = (
   ].join(" ");
 
   const placement = place(model);
-  const ids = planIdentifiers(placement.names, placement.parents);
+  const groups = groupsIn(placement.root.members);
+  const ids: Naming = {
+    ...planIdentifiers(placement.names, placement.parents),
+    groupSeparator: separatorFor(groups.flat()),
+  };
   // Relationships at model scope. Reference accepts cross-scope
   // relations as long as both endpoints are declared and rejects a
   // second one with the same description between the same pair.
   const dropped: string[] = [];
   const seen = new Set<string>();
-  const relationLines = Object.values(model.elements).flatMap((element) =>
-    element.relations.flatMap((r) => {
-      const key = JSON.stringify([element.name, r.to, r.description ?? ""]);
-      if (!model.elements[r.to] || seen.has(key)) {
-        dropped.push(`${element.name} -> ${r.to}`);
-        return [];
-      }
-      seen.add(key);
-      return emitRelation(element.name, r, 2, ids);
-    }),
-  );
+  const names = new Set(placement.names);
+  const declared = (name: string): boolean => names.has(name);
+  // Those of systems and containers with nested elements go first, the
+  // outermost ones leading: every relation makes Structurizr add implied
+  // ones between the parents, and one written after that is rejected as
+  // a duplicate.
+  const { ancestorsOf } = nestingOf(model);
+  const isUpper = (r: SourcedRelation): boolean =>
+    Boolean(
+      boundaryEnd(model, r.from.name) ?? boundaryEnd(model, r.relation.to),
+    );
+  const depth = (r: SourcedRelation): number =>
+    ancestorsOf(r.from.name).length + ancestorsOf(r.relation.to).length;
+  const all = allRelations(model);
+  const relationLines = [
+    ...all.filter((r) => isUpper(r)).toSorted((x, y) => depth(x) - depth(y)),
+    ...all.filter((r) => !isUpper(r)),
+  ].flatMap(({ from, relation: r }) => {
+    const key = JSON.stringify([from.name, r.to, r.description ?? ""]);
+    if (!declared(from.name) || !declared(r.to) || seen.has(key)) {
+      dropped.push(`${from.name} -> ${r.to}`);
+      return [];
+    }
+    seen.add(key);
+    return emitRelation(from.name, r, 2, ids);
+  });
 
   const content = [
     `${wsHeader} {`,
     "",
     ...(ids.hierarchical ? [`${INDENT}!identifiers hierarchical`, ""] : []),
     `${INDENT}model {`,
+    // Without it Structurizr shows nested groups as one with a long name.
+    ...(groups.some((path) => path.length > 1)
+      ? emitBodyLines(
+          {
+            tags: [],
+            props: extractProperties({
+              "structurizr.groupSeparator": ids.groupSeparator,
+            }),
+          },
+          2,
+        )
+      : []),
     ...emitMembers(placement.root.members, 2, ids),
     ...(relationLines.length > 0 ? ["", ...relationLines] : []),
     `${INDENT}}`,
@@ -842,8 +960,29 @@ export const generate = (
     "",
   ].join("\n");
 
+  const splitTags = withSplitTags(model);
+  const misread = readAsOtherKind(placement.root.members);
   const issues = [
     ...placementIssues(placement),
+    ...(misread.length > 0
+      ? [
+          issue(
+            "kinds-ambiguous",
+            "Structurizr DSL has no keyword for databases and queues; by their technology, name or tags these read back as another kind",
+            misread,
+          ),
+        ]
+      : []),
+    ...(changed.size > 0 ? [textsIssue(changed)] : []),
+    ...(splitTags.length > 0
+      ? [
+          issue(
+            "tags-split",
+            "Structurizr DSL separates tags with commas; a tag that contains one reads back as several",
+            splitTags,
+          ),
+        ]
+      : []),
     ...(dropped.length > 0
       ? [
           issue(

@@ -111,4 +111,67 @@ describe("Structurizr parser — case-insensitive identifier lookup", () => {
       expect.objectContaining({ to: "bank.api", description: "uses" }),
     ]);
   });
+
+  it("ignores the case of every keyword", () => {
+    const { model, parseErrors } = parse(`WORKSPACE "W" {
+  !Const T Java
+  !IDENTIFIERS Hierarchical
+  Name "Named"
+  MODEL {
+    A = SoftwareSystem "A" {
+      DESCRIPTION "da"
+      Tags "t1"
+      TAG "t2"
+      URL "https://a.example"
+      Properties {
+        Name v
+      }
+      PERSPECTIVES {
+        Cost "low"
+      }
+      d = container "D"
+      c = CONTAINER "C" {
+        Technology \${T}
+        THIS -> A.d
+      }
+    }
+  }
+  Views {
+    theme default
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.workspace?.name).toBe("Named");
+    expect(model.boundaries.A).toMatchObject({
+      description: "da",
+      tags: ["t1", "t2"],
+      link: "https://a.example",
+      properties: { Name: "v", "perspective.Cost": "low" },
+    });
+    expect(model.elements["A.c"]).toMatchObject({
+      technology: "Java",
+      relations: [{ to: "A.d" }],
+    });
+  });
+
+  it("keeps identifiers and values that are keywords in another case", () => {
+    const { model, parseErrors } = parse(`workspace {
+  model {
+    NAME = softwareSystem Tags MODEL
+    Views = softwareSystem URL
+    NAME -> Views Description Technology
+    Views {
+      description "reopened"
+    }
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.NAME).toMatchObject({
+      label: "Tags",
+      description: "MODEL",
+      relations: [
+        { to: "Views", description: "Description", technology: "Technology" },
+      ],
+    });
+  });
 });

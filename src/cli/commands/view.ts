@@ -161,10 +161,12 @@ type PackageManager = "pnpm" | "yarn" | "bun" | "npm";
  *  to. Lockfile-first so a repo that ships pnpm-lock.yaml doesn't
  *  accidentally splice an `npm install` against it. Falls back to
  *  npm — universally available. */
-const detectPackageManager = (cwd: string): PackageManager => {
+export const detectPackageManager = (cwd: string): PackageManager => {
   if (existsSync(path.join(cwd, "pnpm-lock.yaml"))) return "pnpm";
   if (existsSync(path.join(cwd, "yarn.lock"))) return "yarn";
-  if (existsSync(path.join(cwd, "bun.lockb"))) return "bun";
+  // `bun.lock` since Bun 1.2, the binary `bun.lockb` before.
+  if (["bun.lock", "bun.lockb"].some((f) => existsSync(path.join(cwd, f))))
+    return "bun";
   return "npm";
 };
 
@@ -283,7 +285,7 @@ const loadCompanion = async (): Promise<ViewCompanionModule> => {
       throw new ToolError("view.companionMissing", fullCompanionInstallHint);
     }
     const pm = detectPackageManager(cwd);
-    let approved = false;
+    let approved: boolean;
     try {
       approved = await promptInstall(pm);
     } catch {
@@ -427,6 +429,5 @@ export const view = cliCommandWithConfig({
   },
   // No config anywhere: open the workbench on its "run aact init"
   // screen rather than failing; it picks the config up once written.
-  executeWithoutConfig: async (ctx) =>
-    executeView(null, ctx.args as ViewArgs, null),
+  executeWithoutConfig: async (ctx) => executeView(null, ctx.args, null),
 });

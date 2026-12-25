@@ -1,0 +1,46 @@
+{
+  "model": {
+    "softwareSystems": [
+      {
+        "id": "1",
+        "name": "B",
+        "properties": {
+          "structurizr.dsl.identifier": "b"
+        },
+        "tags": "Element,Software System"
+      },
+      {
+        "id": "2",
+        "name": "X",
+        "properties": {
+          "structurizr.dsl.identifier": "x"
+        },
+        "tags": "Element,Software System"
+      },
+      {
+        "id": "3",
+        "name": "A",
+        "properties": {
+          "structurizr.dsl.identifier": "a"
+        },
+        "relationships": [
+          {
+            "description": "uses",
+            "destinationId": "1",
+            "id": "4",
+            "sourceId": "3",
+            "tags": "Relationship"
+          },
+          {
+            "description": "uses",
+            "destinationId": "2",
+            "id": "5",
+            "sourceId": "3",
+            "tags": "Relationship"
+          }
+        ],
+        "tags": "Element,Software System"
+      }
+    ]
+  }
+}

@@ -482,3 +482,21 @@ describe("load — end-to-end k8s manifest → Model", () => {
     ).toBe(true);
   });
 });
+
+describe("load — blank aact.element", () => {
+  it("falls back to the name of the manifest", async () => {
+    const dir = await makeTempDir();
+    const file = join(dir, "x.yaml");
+    await dump(
+      file,
+      [
+        "apiVersion: apps/v1",
+        "kind: Deployment",
+        'metadata: { name: orders, annotations: { aact.element: " " } }',
+        "spec: { template: { spec: { containers: [{ image: nginx }] } } }",
+      ].join("\n"),
+    );
+    const { model } = await load(file);
+    expect(Object.keys(model.elements)).toEqual(["orders"]);
+  });
+});

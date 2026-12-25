@@ -6,9 +6,12 @@ import { parseDocument } from "yaml";
 import type { ModelIssue } from "../../model";
 import {
   assertYamlParsed,
+  documentToPlain,
   YAML_PARSE_OPTIONS,
   YamlParseError,
 } from "../_shared/yamlSourceMap";
+import type { Variables } from "./envFiles";
+import { interpolateTree, readVariables } from "./envFiles";
 import type { ParsedComposeFile, ParsedIncludeEntry } from "./types";
 
 /**
@@ -39,27 +42,32 @@ export interface IncludedFile {
   readonly file: string;
   readonly source: string;
   readonly parsed: ParsedComposeFile;
+  /** The files of each `include` entry, later paths over earlier ones. */
+  readonly includes: readonly (readonly IncludedFile[])[];
+  /** What `${NAME}` stands for; `parsed` is interpolated already. */
+  readonly variables: Variables;
+  /** What the paths written in the file are relative to. */
+  readonly projectDir: string;
   /** Возврат `Document` ленивый — caller сам решает нужен ли CST. */
   readonly documentFactory: () => ReturnType<typeof parseDocument>;
 }
 
 export interface ResolveIncludeResult {
+  /** Every file once, included ones before the file that includes them. */
   readonly files: readonly IncludedFile[];
+  /** The entry file and its overrides, in order. */
+  readonly project: readonly IncludedFile[];
   readonly issues: readonly ModelIssue[];
+  /** `.env` files that were looked for and are not there. */
+  readonly absentFiles: readonly string[];
 }
 
 const normalizeIncludeEntry = (
   entry: ParsedIncludeEntry,
-): string | undefined => {
-  if (typeof entry === "string") return entry;
-  if (typeof entry.path === "string") return entry.path;
-  if (Array.isArray(entry.path) && entry.path.length > 0) {
-    // Multi-path include — берём первый файл; merge нескольких в одном
-    // include-entry это phase 1.5. Compose-spec тоже редкое сочетание.
-    const first: unknown = entry.path[0];
-    return typeof first === "string" ? first : undefined;
-  }
-  return undefined;
+): readonly string[] => {
+  const raw: unknown = typeof entry === "string" ? entry : entry?.path;
+  const paths: readonly unknown[] = Array.isArray(raw) ? raw : [raw];
+  return paths.every((item) => typeof item === "string") ? paths : [];
 };
 
 /**
@@ -71,28 +79,76 @@ export const pathKey = (
   platform: NodeJS.Platform = process.platform,
 ): string => (platform === "win32" ? absPath.toLowerCase() : absPath);
 
+/** A compose project: the main one, or one that came with `include`. */
+interface Project {
+  readonly variables: Variables;
+  readonly directory: string;
+}
+
 interface VisitorState {
-  readonly visited: Set<string>;
+  readonly project: Project;
+  /** Read the `.env` of included projects. */
+  readonly implicitEnv: boolean;
+  readonly visited: Map<string, IncludedFile | undefined>;
   readonly stack: readonly string[];
   readonly out: IncludedFile[];
   readonly issues: ModelIssue[];
+  readonly absentFiles: string[];
 }
 
-const loadOne = async (absPath: string): Promise<IncludedFile> => {
+export const loadComposeFile = async (
+  absPath: string,
+  { variables, directory }: Project,
+): Promise<IncludedFile> => {
   const source = await fs.readFile(absPath, "utf8");
   const documentFactory = () => parseDocument(source, YAML_PARSE_OPTIONS);
   const doc = documentFactory();
   assertYamlParsed(doc, absPath, "Compose");
-  const parsed = (doc.toJSON() ?? {}) as ParsedComposeFile;
+  const parsed = (documentToPlain(doc) ?? {}) as ParsedComposeFile;
   return Object.freeze({
     file: absPath,
     source,
-    parsed,
+    parsed: /[$\\]/u.test(source) ? interpolateTree(parsed, variables) : parsed,
+    includes: [],
+    variables,
+    projectDir: directory,
     documentFactory,
   });
 };
 
-const visit = async (absPath: string, state: VisitorState): Promise<void> => {
+/** `include` runs with its own directory and `env_file`; variables of
+ *  the including project win over the included one's. */
+const includedProject = async (
+  entry: ParsedIncludeEntry,
+  firstPath: string,
+  baseDir: string,
+  state: VisitorState,
+): Promise<Project> => {
+  const { project_directory: ownDirectory, env_file: envFile } =
+    typeof entry === "string" ? ({} as Record<string, undefined>) : entry;
+  const directory = path.resolve(
+    baseDir,
+    ownDirectory ?? path.dirname(firstPath),
+  );
+  const outer = state.project.variables;
+  if (envFile === undefined && !state.implicitEnv) {
+    return { variables: outer, directory };
+  }
+  const files =
+    envFile === undefined
+      ? [path.join(directory, ".env")]
+      : [envFile].flat().map((file) => path.resolve(baseDir, file));
+  const optional = envFile === undefined;
+  const read = await readVariables(files, outer, optional);
+  state.issues.push(...read.issues);
+  state.absentFiles.push(...read.absent);
+  return { variables: read.variables, directory };
+};
+
+const visit = async (
+  absPath: string,
+  state: VisitorState,
+): Promise<IncludedFile | undefined> => {
   const key = pathKey(absPath);
   if (state.stack.some((p) => pathKey(p) === key)) {
     const cycle = [...state.stack, absPath].join(" → ");
@@ -102,19 +158,17 @@ const visit = async (absPath: string, state: VisitorState): Promise<void> => {
       code: "include-cycle",
       message: `Compose include cycle detected: ${cycle}`,
     });
-    return;
+    return undefined;
   }
   if (state.visited.has(key)) {
-    // Уже видели — пропускаем, чтобы duplicate include просто
-    // подмешивался один раз; merge всё равно last-write-wins
-    // обеспечит current-wins.
-    return;
+    // Included from two places: loaded once, part of both.
+    return state.visited.get(key);
   }
-  state.visited.add(key);
+  state.visited.set(key, undefined);
 
   let loaded: IncludedFile;
   try {
-    loaded = await loadOne(absPath);
+    loaded = await loadComposeFile(absPath, state.project);
   } catch (error) {
     // A file that exists but does not parse is a tool error (exit 2),
     // like a PlantUML / Structurizr syntax error — not a skippable include.
@@ -131,14 +185,15 @@ const visit = async (absPath: string, state: VisitorState): Promise<void> => {
         error instanceof Error ? error.message : String(error)
       }`,
     });
-    return;
+    return undefined;
   }
 
-  const baseDir = path.dirname(absPath);
+  const baseDir = loaded.projectDir;
   const childStack = Object.freeze([...state.stack, absPath]);
+  const includes: IncludedFile[][] = [];
   for (const rawEntry of loaded.parsed.include ?? []) {
-    const rel = normalizeIncludeEntry(rawEntry);
-    if (!rel) {
+    const paths = normalizeIncludeEntry(rawEntry);
+    if (paths.length === 0) {
       state.issues.push({
         kind: "loader-warning",
         source: "compose",
@@ -147,36 +202,66 @@ const visit = async (absPath: string, state: VisitorState): Promise<void> => {
       });
       continue;
     }
-    const childAbs = path.resolve(baseDir, rel);
-    await visit(childAbs, {
-      ...state,
-      stack: childStack,
-    });
+    const project = await includedProject(rawEntry, paths[0], baseDir, state);
+    // `path: [base.yaml, override.yaml]` — each one over the previous.
+    const entry: IncludedFile[] = [];
+    for (const relative of paths) {
+      const file = await visit(path.resolve(baseDir, relative), {
+        ...state,
+        project,
+        stack: childStack,
+      });
+      if (file) entry.push(file);
+    }
+    includes.push(entry);
   }
 
   // After children — push self. Так получаем DFS post-order:
-  // deepest included file first, entry-file last → last-write-wins
-  // при последующем merge работает корректно.
-  state.out.push(loaded);
+  // deepest included file first, entry-file last.
+  const file: IncludedFile = { ...loaded, includes };
+  state.visited.set(key, file);
+  state.out.push(file);
+  return file;
 };
 
+/**
+ * Load `entryFile` with everything it includes, then each of
+ * `overrides` (relative to the entry file) the same way, in order.
+ */
 export const resolveIncludes = async (
   entryFile: string,
+  overrides: readonly string[] = [],
+  envFiles?: readonly string[],
 ): Promise<ResolveIncludeResult> => {
   const abs = path.resolve(entryFile);
   // Probe entry file существование отдельно — если самой entry нет,
   // это hard error (как у структурайзера и c4-puml). Только нечитаемые
   // ВКЛЮЧЁННЫЕ файлы превращаются в loader-warning.
   await fs.access(abs);
+  const directory = path.dirname(abs);
+  const { variables, issues, absent } = await readVariables(
+    (envFiles ?? [".env"]).map((file) => path.resolve(directory, file)),
+    new Map(),
+    envFiles === undefined,
+  );
   const state: VisitorState = {
-    visited: new Set<string>(),
+    project: { variables, directory },
+    implicitEnv: envFiles === undefined,
+    visited: new Map(),
     stack: [],
     out: [],
-    issues: [],
+    issues: [...issues],
+    absentFiles: [...absent],
   };
-  await visit(abs, state);
+  const project: IncludedFile[] = [];
+  for (const relative of [abs, ...overrides]) {
+    const file = await visit(path.resolve(directory, relative), state);
+    if (file) project.push(file);
+  }
   return {
+    project: Object.freeze(project),
     files: Object.freeze(state.out),
     issues: Object.freeze(state.issues),
+    absentFiles: Object.freeze(state.absentFiles),
   };
 };

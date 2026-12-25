@@ -28,6 +28,9 @@ const makeIncluded = (file: string, source: string): IncludedFile => {
     file,
     source,
     parsed,
+    variables: new Map<string, string>(),
+    projectDir: path.dirname(file),
+    includes: [],
     documentFactory,
   });
 };
@@ -481,24 +484,15 @@ describe("toModel — workspace + edge cases", () => {
     ).toBe(true);
   });
 
-  it("`extends` emits unsupported warning", () => {
-    const { issues } = runToModel(
-      `services:
-  api:
-    image: nginx
-    extends:
-      service: base
-`,
-    );
-    expect(
-      issues.some(
-        (i) =>
-          i.kind === "loader-warning" &&
-          "code" in i &&
-          i.code === "extends-unsupported",
-      ),
-    ).toBe(true);
-  });
+  it.each(["labels: { aact.technology: '' }", "labels: [aact.technology]"])(
+    "an empty technology label means no technology (%s)",
+    (labels) => {
+      const { model } = runToModel(
+        `services:\n  db:\n    image: postgres:16\n    ${labels}\n`,
+      );
+      expect(model.elements.db.technology).toBeUndefined();
+    },
+  );
 
   it("merges multiple files (last-write-wins on service collision)", () => {
     const earlier = makeIncluded(
@@ -521,5 +515,32 @@ describe("toModel — workspace + edge cases", () => {
     const { model } = runToModel("services:\n  api:\n    image: nginx\n");
     expect(model.elements.api.sourceLocation).toBeDefined();
     expect(model.elements.api.sourceLocation?.file).toBe(DEFAULT_ENTRY);
+  });
+});
+
+describe("toModel — small label mistakes", () => {
+  it("an empty link on a provider is no link", () => {
+    const { model } = runToModel(`services:
+  ai:
+    provider: { type: model }
+    labels: { aact.link: "" }
+`);
+    expect(model.elements.ai).not.toHaveProperty("link");
+  });
+
+  it("says that a label written as a mapping in a list is not a string", () => {
+    const { issues } = runToModel(`services:
+  web:
+    image: nginx
+    labels:
+      - aact.kind: Container
+`);
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        code: "malformed-label",
+        message:
+          'Service "web" label entry [0] is not a string and was skipped — write it as "KEY=VALUE"',
+      }),
+    );
   });
 });

@@ -3,10 +3,12 @@ import {
   extractSimpleConstants,
   keepFirstDiagram,
   preParse,
+  stripBlockComments,
   stripDeploymentBlocks,
   stripOpaqueMacros,
   stripPlantumlNative,
   stripPreprocessor,
+  unterminatedBlockComment,
 } from "../../../../src/formats/plantuml/parser/preParse";
 import { timeBudget } from "../../../helpers/timeBudget";
 
@@ -102,6 +104,14 @@ describe("PUML preParse — content stripping", () => {
         message: expect.stringMatching(/common\.puml/),
       }),
     );
+  });
+
+  it("strips layout macros written without parentheses, several in a row", () => {
+    const src = `LAYOUT_TOP_DOWN\n  LAYOUT_WITH_LEGEND \r\nContainer(api, "API")\n`;
+    const { text } = preParse(src, FILE);
+    expect(text).not.toMatch(/LAYOUT/);
+    expect(text).toHaveLength(src.length);
+    expect(text).toContain('Container(api, "API")');
   });
 
   it("strips LAYOUT_WITH_LEGEND() opaque call", () => {
@@ -374,6 +384,20 @@ describe("PUML preParse — extractAttachedProperties", () => {
     });
   });
 
+  it.each([
+    ['$col2="gold", $col1="Tier"', { Tier: "gold" }],
+    ['$col2="gold", "Tier"', { Tier: "gold" }],
+    ["'Zone','eu'", { Zone: "eu" }],
+    ["'a, b', 'c'", { "a, b": "c" }],
+    [`'v "q"', "it's"`, { 'v "q"': "it's" }],
+    [String.raw`"say \"hi\"", "C:\srv"`, { 'say "hi"': String.raw`C:\srv` }],
+  ])("reads AddProperty(%s)", (args, expected) => {
+    const map = extractAttachedProperties(
+      `AddProperty(${args})\nContainer(a, "A")`,
+    );
+    expect(map.get(2)).toEqual(expected);
+  });
+
   it("keeps a bare (unquoted) AddProperty value verbatim", () => {
     // `enabled` is not quoted — unwrapArg's JSON-parse branch is
     // skipped and the bare token survives as the value verbatim.
@@ -460,5 +484,35 @@ describe("PUML preParse — positionAt range computation", () => {
     expect(issues[0].range.end.offset).toBe(src.length);
     // The end position resolves to the final line of the source.
     expect(issues[0].range.end.line).toBeGreaterThan(1);
+  });
+});
+
+describe("PUML block comments and quotes", () => {
+  it.each([
+    [`P('"Orders')\nP("~//'Orders")`],
+    [`P("a", '"/')\nP("b")`],
+    [`P('/')\nP('a/')`],
+    [`P("a /' b '/ c")`],
+    [`P("a") ' see /' below\nP("b")`],
+  ])("keeps %j", (text) => {
+    expect(stripBlockComments(text)).toBe(text);
+    expect(unterminatedBlockComment(text)).toBeUndefined();
+  });
+
+  it.each([
+    [`P('"') `, `/' tail '/`, `\nP("b")`],
+    [`5" `, `/' x '/`, `\nP("b")`],
+    // Goes on to a line that ends in `'/`.
+    ["", `/' a "\nx '/ y\n '/`, ` \nP("b")`],
+    ["", `/' a\nP("b") '/`, " c"],
+  ])("after %j blanks %j", (before, comment, after) => {
+    expect(stripBlockComments(before + comment + after)).toBe(
+      before + comment.replaceAll(/[^\n]/g, " ") + after,
+    );
+  });
+
+  it("does not end the diagram at a label with @enduml", () => {
+    const text = 'Container(a, "A", "@enduml")\nRel(a, a, "x")\n@enduml\n';
+    expect(keepFirstDiagram(text, "x.puml").text).toBe(text);
   });
 });

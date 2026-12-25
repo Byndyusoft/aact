@@ -1,0 +1,59 @@
+{
+  "model": {
+    "people": [
+      {
+        "id": "1",
+        "name": "P",
+        "properties": {
+          "structurizr.dsl.identifier": "p"
+        },
+        "tags": "Element,Person,t1,t2"
+      }
+    ],
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "id": "3",
+            "name": "A",
+            "properties": {
+              "structurizr.dsl.identifier": "a"
+            },
+            "relationships": [
+              {
+                "description": "Notifies",
+                "destinationId": "1",
+                "id": "5",
+                "sourceId": "3",
+                "tags": "Relationship"
+              },
+              {
+                "description": "Calls",
+                "destinationId": "4",
+                "id": "7",
+                "sourceId": "3",
+                "tags": "Relationship,t3,t4"
+              }
+            ],
+            "tags": "Element,Container,t1,t2"
+          },
+          {
+            "id": "4",
+            "name": "B",
+            "properties": {
+              "structurizr.dsl.identifier": "b"
+            },
+            "tags": "Element,Container,t1"
+          }
+        ],
+        "id": "2",
+        "name": "S",
+        "properties": {
+          "structurizr.dsl.identifier": "s"
+        },
+        "relationships": [],
+        "tags": "Element,Software System,t2"
+      }
+    ]
+  }
+}

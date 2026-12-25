@@ -5,6 +5,7 @@ import type {
   BoundaryKind,
   Element,
   Model,
+  Relation,
   SourceLocation,
 } from "./types.ts";
 // Extensionless so the root test suite (no allowImportingTsExtensions)
@@ -51,11 +52,7 @@ export const elementId = (name: string): string => `e:${name}`;
 export const boundaryId = (name: string): string => `b:${name}`;
 
 export type Identity =
-  | "person"
-  | "system"
-  | "container"
-  | "component"
-  | "external";
+  "person" | "system" | "container" | "component" | "external";
 export type Shape = "box" | "person" | "db" | "queue";
 
 export const elementIdentity = (
@@ -262,6 +259,11 @@ const containerLayoutOptions: Record<string, string> = {
 
 type Owner = { kind: "element" | "boundary"; name: string };
 
+const kindOf = (model: Model, name: string): Owner["kind"] | undefined => {
+  if (model.elements[name]) return "element";
+  return model.boundaries[name] ? "boundary" : undefined;
+};
+
 const buildParentMap = (model: Model): Map<string, string> => {
   const parent = new Map<string, string>();
   for (const b of Object.values(model.boundaries)) {
@@ -269,6 +271,53 @@ const buildParentMap = (model: Model): Map<string, string> => {
     for (const el of b.elementNames) parent.set(el, b.name);
   }
   return parent;
+};
+
+export interface SourcedRelation {
+  readonly from: string;
+  readonly relation: Relation;
+}
+
+/** Every relation, those written on a system or container with nested
+ *  elements included. */
+export const allRelations = (model: Model): SourcedRelation[] =>
+  [
+    ...Object.values(model.elements),
+    ...Object.values(model.boundaries),
+  ].flatMap((n) =>
+    (n.relations ?? []).map((relation) => ({ from: n.name, relation })),
+  );
+
+/**
+ * Relations to draw. One written on both levels (`shop -> crm` and
+ * `shop.api -> crm.web`) is the same dependency: only the lower one is
+ * kept, and it is lifted to the visible nodes like any other.
+ */
+const distinctRelations = (
+  model: Model,
+  parentMap: ReadonlyMap<string, string>,
+): SourcedRelation[] => {
+  const relations = allRelations(model);
+  const key = (from: string, to: string): string => JSON.stringify([from, to]);
+  const upwards = (name: string): string[] => {
+    const chain: string[] = [];
+    let n: string | undefined = name;
+    while (n !== undefined && !chain.includes(n)) {
+      chain.push(n);
+      n = parentMap.get(n);
+    }
+    return chain;
+  };
+  const detailed = new Set<string>();
+  for (const { from, relation } of relations) {
+    const targets = upwards(relation.to);
+    for (const [i, source] of upwards(from).entries()) {
+      for (const [j, target] of targets.entries()) {
+        if (i + j > 0) detailed.add(key(source, target));
+      }
+    }
+  }
+  return relations.filter((r) => !detailed.has(key(r.from, r.relation.to)));
 };
 
 /**
@@ -290,46 +339,47 @@ const isCrossBoundary = (
 
 const resolveRelations = (
   model: Model,
-  ownerOf: (elementName: string) => Owner | undefined,
+  ownerOf: (name: string) => Owner | undefined,
 ): ScopeRelation[] => {
   const parentMap = buildParentMap(model);
   const out = new Map<string, ScopeRelation>();
-  for (const el of Object.values(model.elements)) {
-    for (const rel of el.relations) {
-      const from = ownerOf(el.name);
-      const to = ownerOf(rel.to);
-      if (!from || !to) continue;
-      const fromKey = `${from.kind}:${from.name}`;
-      const toKey = `${to.kind}:${to.name}`;
-      if (fromKey === toKey) continue;
-      const ref: RelationRef = {
-        from: el.name,
-        to: rel.to,
-        description: rel.description,
-        technology: rel.technology,
-        sourceLocation: rel.sourceLocation,
-      };
-      const cross = isCrossBoundary(el.name, rel.to, parentMap);
-      const key = `${fromKey}->${toKey}`;
-      const existing = out.get(key);
-      out.set(
-        key,
-        existing
-          ? {
-              ...existing,
-              relations: [...existing.relations, ref],
-              crossBoundary: existing.crossBoundary || cross,
-            }
-          : {
-              from: from.name,
-              to: to.name,
-              fromKind: from.kind,
-              toKind: to.kind,
-              relations: [ref],
-              crossBoundary: cross,
-            },
-      );
-    }
+  for (const { from: source, relation: rel } of distinctRelations(
+    model,
+    parentMap,
+  )) {
+    const from = ownerOf(source);
+    const to = ownerOf(rel.to);
+    if (!from || !to) continue;
+    const fromKey = `${from.kind}:${from.name}`;
+    const toKey = `${to.kind}:${to.name}`;
+    if (fromKey === toKey) continue;
+    const ref: RelationRef = {
+      from: source,
+      to: rel.to,
+      description: rel.description,
+      technology: rel.technology,
+      sourceLocation: rel.sourceLocation,
+    };
+    const cross = isCrossBoundary(source, rel.to, parentMap);
+    const key = `${fromKey}->${toKey}`;
+    const existing = out.get(key);
+    out.set(
+      key,
+      existing
+        ? {
+            ...existing,
+            relations: [...existing.relations, ref],
+            crossBoundary: existing.crossBoundary || cross,
+          }
+        : {
+            from: from.name,
+            to: to.name,
+            fromKind: from.kind,
+            toKind: to.kind,
+            relations: [ref],
+            crossBoundary: cross,
+          },
+    );
   }
   return [...out.values()];
 };
@@ -356,7 +406,7 @@ const collectStandaloneAndRoots = (
 };
 
 /** Owner lookup for Drill mode: visible elements own themselves,
- *  everything inside a visible boundary is owned by it. */
+ *  a visible boundary owns itself and everything inside it. */
 const drillOwnership = (
   model: Model,
   visibleBoundaries: readonly Boundary[],
@@ -366,6 +416,9 @@ const drillOwnership = (
   for (const e of visibleElements)
     owner.set(e.name, { kind: "element", name: e.name });
   const walk = (b: Boundary, top: Boundary): void => {
+    if (!owner.has(b.name)) {
+      owner.set(b.name, { kind: "boundary", name: top.name });
+    }
     for (const n of b.elementNames) {
       if (!owner.has(n)) owner.set(n, { kind: "boundary", name: top.name });
     }
@@ -418,11 +471,12 @@ export const sliceModel = (
  */
 const visibleEndpoint = (
   name: string,
+  startKind: Owner["kind"],
   expanded: ReadonlySet<string>,
   parentMap: ReadonlyMap<string, string>,
 ): Owner => {
   let current = name;
-  let kind: Owner["kind"] = "element";
+  let kind = startKind;
   for (;;) {
     const parent = parentMap.get(current);
     if (parent === undefined || expanded.has(parent)) {
@@ -792,9 +846,10 @@ const layoutNestedIn = async (
 ): Promise<LayoutResult> => {
   const { rootBoundaries, standalone } = collectStandaloneAndRoots(model);
   const parentMap = buildParentMap(model);
-  const relations = resolveRelations(model, (n) =>
-    model.elements[n] ? visibleEndpoint(n, expanded, parentMap) : undefined,
-  );
+  const relations = resolveRelations(model, (n) => {
+    const kind = kindOf(model, n);
+    return kind && visibleEndpoint(n, kind, expanded, parentMap);
+  });
   const tree = buildNestedTree(
     model,
     expanded,
@@ -821,7 +876,7 @@ const layoutNestedIn = async (
 export const ancestorsOf = (model: Model, name: string): string[] => {
   const parentMap = buildParentMap(model);
   const chain: string[] = [];
-  for (let n: string | undefined = name; n !== undefined; ) {
+  for (let n: string | undefined = name; n !== undefined;) {
     if (model.boundaries[n]) chain.push(n);
     n = parentMap.get(n);
   }
@@ -848,7 +903,7 @@ export const drillScope = (
   const parentMap = buildParentMap(model);
   const scopeChain = new Set(ancestorsOf(model, scopeName));
   const inside = (name: string): boolean => {
-    for (let n: string | undefined = name; n !== undefined; ) {
+    for (let n: string | undefined = name; n !== undefined;) {
       if (n === scopeName) return true;
       n = parentMap.get(n);
     }
@@ -856,10 +911,13 @@ export const drillScope = (
   };
   const expanded = new Set([scopeName]);
   const ownerOf = (name: string): Owner | undefined => {
-    if (!model.elements[name]) return undefined;
-    if (inside(name)) return visibleEndpoint(name, expanded, parentMap);
+    const startKind = kindOf(model, name);
+    if (!startKind) return undefined;
+    if (inside(name)) {
+      return visibleEndpoint(name, startKind, expanded, parentMap);
+    }
     let current = name;
-    let kind: Owner["kind"] = "element";
+    let kind = startKind;
     for (;;) {
       const parent = parentMap.get(current);
       if (parent === undefined || scopeChain.has(parent)) {

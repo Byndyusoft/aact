@@ -1,28 +1,16 @@
 import type { Boundary, Element, Model } from "../../model";
-import { getBoundary, getElement } from "../../model";
+import { allRelations, getBoundary, getElement } from "../../model";
 import { boundaryMacroName, c4MacroName } from "../_shared/c4Mapping";
+import { boundaryRoleByName } from "../_shared/kindHeuristics";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { IDENTIFIER_PART_CHARS, IDENTIFIER_START_CHARS } from "./parser/tokens";
 import { quotePlantumlArg, quotePlantumlText } from "./strings";
+import { isContextKind } from "./syntax";
 
 export interface PlantumlGenerateOptions {
   /** Если задано — все root boundaries оборачиваются в outer Boundary с этим label. */
   readonly boundaryLabel?: string;
 }
-
-/**
- * C4-PlantUML stdlib container/component signature:
- *   Container(alias, label, ?techn, ?descr, ?sprite, ?tags, ?link)
- *
- * Context (Person/System) variants:
- *   System(alias, label, ?descr, ?sprite, ?tags, ?link)   // no techn slot
- *
- * Generator выдает positional args для core (alias/label/techn/descr) и
- * named args ($tags=, $sprite=, $link=) для optional metadata — meta
- * сохраняется через loader без потерь.
- */
-const isContextKind = (kind: Element["kind"]): boolean =>
-  kind === "Person" || kind === "System";
 
 const IDENTIFIER_RE = new RegExp(
   `^[${IDENTIFIER_START_CHARS}][${IDENTIFIER_PART_CHARS}]*$`,
@@ -111,6 +99,11 @@ const renderPropertyLines = (
         )
     : [];
 
+/** `+` separates tags and has no escape: inside one it is written as `_`. */
+const writtenTag = (tag: string): string => tag.replaceAll("+", "_");
+const renderTags = (tags: readonly string[]): string =>
+  quotePlantumlText(tags.map((tag) => writtenTag(tag)).join("+"));
+
 /**
  * Properties the loader records for macro details the Model has no
  * field for — the `SystemDb` / `SystemQueue` shape and a relation's
@@ -137,6 +130,18 @@ const macroFor = (element: Element): string => {
   return c4MacroName(element.kind, element.external);
 };
 
+/**
+ * C4-PlantUML stdlib container/component signature:
+ *   Container(alias, label, ?techn, ?descr, ?sprite, ?tags, ?link)
+ *
+ * Context (Person/System) variants:
+ *   System(alias, label, ?descr, ?sprite, ?tags, ?link, ?type)
+ *   — technology goes into `$type`
+ *
+ * Generator выдает positional args для core (alias/label/techn/descr) и
+ * named args ($tags=, $sprite=, $link=) для optional metadata — meta
+ * сохраняется через loader без потерь.
+ */
 const renderElement = (element: Element, aliasOf: AliasOf): string => {
   const macro = macroFor(element);
   const parts: string[] = [
@@ -145,7 +150,7 @@ const renderElement = (element: Element, aliasOf: AliasOf): string => {
   ];
 
   if (isContextKind(element.kind)) {
-    // Person/System: alias, label, descr (no techn)
+    // Person/System: alias, label, descr
     if (element.description) parts.push(quotePlantumlText(element.description));
   } else {
     // Container/Component family: alias, label, techn, descr
@@ -156,11 +161,68 @@ const renderElement = (element: Element, aliasOf: AliasOf): string => {
 
   const named: string[] = [];
   if (element.sprite) named.push(`$sprite=${quotePlantumlArg(element.sprite)}`);
-  if (element.tags.length > 0)
-    named.push(`$tags=${quotePlantumlText(element.tags.join("+"))}`);
+  if (element.tags.length > 0) named.push(`$tags=${renderTags(element.tags)}`);
   if (element.link) named.push(`$link=${quotePlantumlArg(element.link)}`);
+  if (isContextKind(element.kind) && element.technology)
+    named.push(`$type=${quotePlantumlText(element.technology)}`);
 
   return `${macro}(${[...parts, ...named].join(", ")})`;
+};
+
+/** A database or a queue whose name does not say so. */
+const hasOwnRole = ({ role, label, name, tags }: Boundary): boolean =>
+  role !== undefined && boundaryRoleByName(label, name, tags) !== role;
+
+/**
+ * The element whose macro, with a body, holds what the `*_Boundary` macros
+ * have no argument for: `ContainerDb(orders, "Orders", "PostgreSQL") {`.
+ * An empty body would make it a plain element again.
+ */
+const boundaryAsElement = (boundary: Boundary): Element | undefined => {
+  const { role, technology, kind, properties } = boundary;
+  const macro = properties?.[MACRO_PROPERTY];
+  const store = kind === "System" ? undefined : role;
+  const suffix = store === "database" ? "Db" : "Queue";
+  if (!technology && !macro && !(store && hasOwnRole(boundary)))
+    return undefined;
+  if (kind === "Enterprise") return undefined;
+  if (boundary.elementNames.length + boundary.boundaryNames.length === 0)
+    return undefined;
+  const { name, label, description = "", tags, link } = boundary;
+  const plainKind = macro?.startsWith("Person") ? "Person" : kind;
+  return {
+    name,
+    label,
+    kind: store ? `${kind as "Container"}${suffix}` : plainKind,
+    external: macro?.endsWith("_Ext") ?? false,
+    description,
+    technology,
+    tags,
+    link,
+    relations: [],
+    properties,
+  };
+};
+
+/** Without a macro for its role, a container gets a tag that tells it. */
+const roleTags = (boundary: Boundary): string[] =>
+  boundary.kind === "Container" && hasOwnRole(boundary)
+    ? [boundary.role === "database" ? "Database" : "Queue"]
+    : [];
+
+/** What of a boundary neither form of it holds. */
+const lostDetails = (boundary: Boundary): string => {
+  const { role, technology, kind } = boundary;
+  const asElement = boundaryAsElement(boundary) !== undefined;
+  const [tag] = roleTags(boundary);
+  const instead = tag ? ` (the tag \`${tag}\` instead)` : "";
+  const roleHeld = asElement && kind !== "System";
+  return [
+    ...(technology && !asElement ? [`technology \`${technology}\``] : []),
+    ...(hasOwnRole(boundary) && !roleHeld
+      ? [`role \`${role}\`${instead}`]
+      : []),
+  ].join(", ");
 };
 
 const renderBoundary = (
@@ -186,6 +248,16 @@ const renderBoundary = (
       `${inner}${renderElement(c, aliasOf)}`,
     ]);
 
+  const content = [...childBoundaries, ...childContainers, `${indent}}`];
+  const element = boundaryAsElement(boundary);
+  if (element) {
+    return [
+      ...renderPropertyLines(boundary.properties).map((p) => `${indent}${p}`),
+      `${indent}${renderElement(element, aliasOf)} {`,
+      ...content,
+    ].join("\n");
+  }
+
   // Boundary signature: Boundary(alias, label, ?type, ?tags, ?link, ?descr)
   const parts: string[] = [
     aliasOf(boundary.name),
@@ -193,17 +265,15 @@ const renderBoundary = (
   ];
   const named: string[] = [];
   if (generic) named.push(`$type="Component"`);
-  if (boundary.tags.length > 0)
-    named.push(`$tags=${quotePlantumlText(boundary.tags.join("+"))}`);
+  const tags = [...boundary.tags, ...roleTags(boundary)];
+  if (tags.length > 0) named.push(`$tags=${renderTags(tags)}`);
   if (boundary.link) named.push(`$link=${quotePlantumlArg(boundary.link)}`);
   if (boundary.description)
     named.push(`$descr=${quotePlantumlText(boundary.description)}`);
 
   return [
     `${indent}${macro}(${[...parts, ...named].join(", ")}) {`,
-    ...childBoundaries,
-    ...childContainers,
-    `${indent}}`,
+    ...content,
   ].join("\n");
 };
 
@@ -230,7 +300,7 @@ const renderRelation = (
   if (relation.sprite)
     named.push(`$sprite=${quotePlantumlArg(relation.sprite)}`);
   if (relation.tags.length > 0)
-    named.push(`$tags=${quotePlantumlText(relation.tags.join("+"))}`);
+    named.push(`$tags=${renderTags(relation.tags)}`);
   if (relation.link) named.push(`$link=${quotePlantumlArg(relation.link)}`);
 
   return `Rel(${[...parts, ...named].join(", ")})`;
@@ -296,12 +366,10 @@ export const generate = (
     (c) => !boundedNames.has(c.name),
   );
 
-  const relations = Object.values(model.elements).flatMap((element) =>
-    element.relations.flatMap((rel) => [
-      ...renderPropertyLines(rel.properties),
-      renderRelation(element.name, rel, aliasOf),
-    ]),
-  );
+  const relations = allRelations(model).flatMap(({ from, relation }) => [
+    ...renderPropertyLines(relation.properties),
+    renderRelation(from.name, relation, aliasOf),
+  ]);
 
   const content = [
     `@startuml`,
@@ -346,21 +414,74 @@ const stdlibFile = (model: Model): string => {
   return "C4_Context";
 };
 
-/** C4-PlantUML boundaries take no property table — `AddProperty` before
- *  one is printed under the next element instead. */
+/** What the output does not show as it is in the model. C4-PlantUML
+ *  boundaries take no property table — `AddProperty` before one is printed
+ *  under the next element instead. */
 const collectIssues = (model: Model): readonly GenerateIssue[] => {
   const withProperties = Object.values(model.boundaries)
-    .filter((b) => Object.keys(b.properties ?? {}).length > 0)
+    .filter(
+      (b) =>
+        Object.keys(b.properties ?? {}).length > 0 && !boundaryAsElement(b),
+    )
     .map((b) => b.name)
     .toSorted((a, b) => a.localeCompare(b));
-  return withProperties.length > 0
-    ? [
-        {
-          source: "plantuml",
-          code: "boundary-properties-dropped",
-          message: `C4-PlantUML boundaries have no property table; properties not emitted for: ${withProperties.join(", ")}`,
-          subjects: withProperties,
-        },
-      ]
-    : [];
+  const undescribed = Object.values(model.boundaries)
+    .map((b) => ({ subject: b.name, lost: lostDetails(b) }))
+    .filter(({ lost }) => lost !== "")
+    .toSorted((a, b) => a.subject.localeCompare(b.subject));
+  const lost = undescribed.map((b) => `${b.subject}: ${b.lost}`);
+  const retagged = [
+    ...[
+      ...Object.values(model.elements),
+      ...Object.values(model.boundaries),
+    ].map(({ name, tags }) => ({ subject: name, tags })),
+    ...allRelations(model).map(({ from, relation }) => ({
+      subject: `${from.name} -> ${relation.to}`,
+      tags: relation.tags,
+    })),
+  ]
+    .map(({ subject, tags }) => ({
+      subject,
+      changes: tags
+        .filter((tag) => tag.includes("+"))
+        .map((tag) => `\`${tag}\` as \`${writtenTag(tag)}\``)
+        .join(", "),
+    }))
+    .filter(({ changes }) => changes !== "")
+    .toSorted((a, b) => a.subject.localeCompare(b.subject));
+  const written = retagged.map(
+    ({ subject, changes }) => `${subject} (${changes})`,
+  );
+  return [
+    ...(withProperties.length > 0
+      ? [
+          {
+            source: "plantuml",
+            code: "boundary-properties-dropped",
+            message: `C4-PlantUML boundaries have no property table; properties not emitted for: ${withProperties.join(", ")}`,
+            subjects: withProperties,
+          },
+        ]
+      : []),
+    ...(undescribed.length > 0
+      ? [
+          {
+            source: "plantuml",
+            code: "boundary-details-dropped",
+            message: `C4-PlantUML has no place for these on the boundary, not emitted: ${lost.join("; ")}`,
+            subjects: undescribed.map(({ subject }) => subject),
+          },
+        ]
+      : []),
+    ...(retagged.length > 0
+      ? [
+          {
+            source: "plantuml",
+            code: "tags-renamed",
+            message: `C4-PlantUML separates tags with \`+\`, so it cannot be part of one; tags written differently for: ${written.join(", ")}`,
+            subjects: retagged.map(({ subject }) => subject),
+          },
+        ]
+      : []),
+  ];
 };

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 
 import path from "pathe";
 
+import { foldContainers } from "../../../src/formats/_shared/foldContainers";
 import { generate } from "../../../src/formats/compose/generate";
 import { load } from "../../../src/formats/compose/load";
 import { load as loadPlantuml } from "../../../src/formats/plantuml/load";
@@ -57,7 +58,10 @@ describe("compose generate → load → generate is a fixed point", () => {
     expect(generate(reloaded).files).toEqual(first.files);
     for (const [name, el] of Object.entries(reloaded.elements)) {
       if (el.technology === "AI model") continue;
-      const source = model.elements[name];
+      // A container with components is one service.
+      const source =
+        model.elements[name] ??
+        foldContainers(model).workloads.find((w) => w.name === name);
       for (const field of SERVICE_FIELDS) {
         // An empty technology reads back as none (labels can't pin "").
         const want =

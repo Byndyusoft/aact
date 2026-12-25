@@ -17,6 +17,7 @@ import type { IToken } from "chevrotain";
 import { createToken, Lexer } from "chevrotain";
 
 import { skipGrammarValidations } from "../../_shared/grammarValidation";
+import { doubleQuotedEnd, isApostrophe } from "../preprocess/scan";
 
 // ── Whitespace and comments ────────────────────────────────────────────
 
@@ -48,9 +49,23 @@ export const BlockComment = createToken({
 // ── Literals ───────────────────────────────────────────────────────────
 
 /** `"..."` — double-quoted string with backslash escapes. */
+const STRING_RE = /"[^"\\]*"/y;
+
+/** `"…"`; see `doubleQuotedEnd` for a backslash before the last quote. */
 export const StringLiteral = createToken({
   name: "StringLiteral",
-  pattern: /"(?:[^"\\]|\\.)*"/,
+  pattern: {
+    exec: (text: string, offset: number) => {
+      if (text[offset] !== '"') return null;
+      STRING_RE.lastIndex = offset;
+      const end = STRING_RE.test(text)
+        ? STRING_RE.lastIndex
+        : doubleQuotedEnd(text, offset);
+      return end === -1 ? null : [text.slice(offset, end)];
+    },
+  },
+  start_chars_hint: ['"'],
+  line_breaks: true,
 });
 
 /** `(`, `,` or `=` — the tokens after which a macro argument starts. */
@@ -80,11 +95,22 @@ export const SingleStringLiteral = createToken({
   line_breaks: false,
 });
 
+const LINE_COMMENT_RE = /'[^\r\n]*/y;
+
 /** PUML line comment — starts with a single quote `'` and runs to end
- *  of line. Distinct from PUML's block `/' ... '/` form above. */
+ *  of line; the one in `it's` does not. Distinct from PUML's block
+ *  `/' ... '/` form above. */
 export const LineComment = createToken({
   name: "LineComment",
-  pattern: /'[^\r\n]*/,
+  pattern: {
+    exec: (text: string, offset: number) => {
+      if (text[offset] !== "'" || isApostrophe(text, offset)) return null;
+      LINE_COMMENT_RE.lastIndex = offset;
+      return LINE_COMMENT_RE.exec(text);
+    },
+  },
+  start_chars_hint: ["'"],
+  line_breaks: false,
   group: Lexer.SKIPPED,
 });
 
@@ -149,14 +175,15 @@ export const PercentIdentifier = createToken({
 /**
  * Any other run of non-delimiter characters — the `.js` of an
  * unquoted `Node.js` argument (`!unquoted procedure` lets macro
- * arguments go unquoted). Tried last, so every specific token wins.
+ * arguments go unquoted) or the `'s` of `it's`. Tried last, so every
+ * specific token wins.
  * Control and zero-width characters stay out, so a stray U+200B in an
  * alias is a lex error rather than part of a name.
  */
 // Keeping control characters out is the point of this class.
 /* eslint-disable no-control-regex */
 const BARE_TEXT_RE =
-  /[^\s(),{}="'\u0000-\u0008\u000E-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064]+/;
+  /'?[^\s(),{}="'\u0000-\u0008\u000E-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064]+/;
 /* eslint-enable no-control-regex */
 export const BareText = createToken({
   name: "BareText",

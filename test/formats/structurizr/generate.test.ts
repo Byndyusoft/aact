@@ -2,6 +2,7 @@ import { generate } from "../../../src/formats/structurizr/generate";
 import { parseSource } from "../../../src/formats/structurizr/parser";
 import type { Boundary, Element } from "../../../src/model";
 import { buildModel } from "../../../src/model";
+import { makeModel } from "../../helpers/makeModel";
 
 const emit = (model: Parameters<typeof generate>[0]) =>
   generate(model).files[0].content;
@@ -536,7 +537,7 @@ describe("Structurizr generator — DSL → model → DSL → model", () => {
     const dsl = String.raw`workspace {
       !identifiers hierarchical
       model {
-        u = person "User" "path C:\\temp \"quoted\" line\nbreak"
+        u = person "User" "path C:\temp \"quoted\" line\nbreak"
         ss = softwareSystem "SS" {
           api = container "API" "d" {
             ctl = component "Ctl"
@@ -597,7 +598,7 @@ describe("Structurizr generator — DSL → model → DSL → model", () => {
     );
   });
 
-  it("escapes a trailing backslash so the string still terminates", () => {
+  it("puts a space after a trailing backslash so the string still terminates", () => {
     const { model } = buildModel({
       elements: [
         {
@@ -614,10 +615,10 @@ describe("Structurizr generator — DSL → model → DSL → model", () => {
       rootBoundaryNames: [],
     });
     const out = emit(model);
-    expect(out).toContain(String.raw`a = softwareSystem "dir\\"`);
+    expect(out).toContain(String.raw`a = softwareSystem "dir\ "`);
     const back = parseSource(out, "out.dsl");
     expect(back.parseErrors).toEqual([]);
-    expect(back.model.elements["a"].label).toBe("dir\\");
+    expect(back.model.elements["a"].label).toBe(String.raw`dir\ `);
   });
 
   it("rewrites names that are not identifiers and keeps relations pointing at them", () => {
@@ -910,4 +911,245 @@ describe("Structurizr generator — fitting the Model into DSL nesting", () => {
     );
     expect(emit(reloaded.model)).toBe(twice.files[0].content);
   });
+});
+
+describe("Structurizr generator — perspectives with a url", () => {
+  const PERSPECTIVE = `perspectives {
+        perspective "Sec" {
+          description "D"
+          value "V"
+          url "https://e.com"
+        }
+        Cost "Cheap"
+      }`;
+  const PROPERTIES = {
+    "perspective.Sec": "D",
+    "perspective.Sec.value": "V",
+    "perspective.Sec.url": "https://e.com",
+    "perspective.Cost": "Cheap",
+    "perspective.Cost.value": "",
+  };
+
+  it("writes the block form and reads the same back", () => {
+    const { emitted, second } = roundTrip(`workspace {
+  model {
+    s = softwareSystem "S" {
+      ${PERSPECTIVE}
+    }
+  }
+}`);
+    expect(emitted).toMatch(/perspective Sec \{\s+description "D"/);
+    expect(emitted).not.toContain("Sec.url");
+    expect(second.model.elements.s.properties).toEqual(PROPERTIES);
+  });
+
+  it("an archetype passes the url on, and nothing else", () => {
+    const { first } = roundTrip(`workspace {
+  model {
+    archetypes {
+      app = softwareSystem {
+        ${PERSPECTIVE}
+      }
+    }
+    s = app "S"
+  }
+}`);
+    expect(first.model.elements.s.properties).toEqual(PROPERTIES);
+  });
+});
+
+describe("Structurizr — !identifiers", () => {
+  it.each(["hierarchical", "Hierarchical", "HIERARCHICAL"])(
+    "%s is read whatever its case",
+    (scope) => {
+      const { model } = parseSource(
+        `workspace {
+  !identifiers ${scope}
+  model {
+    s = softwareSystem "S" {
+      a = container "A"
+    }
+    t = softwareSystem "T" {
+      a = container "A"
+    }
+  }
+}`,
+        "in.dsl",
+      );
+      expect(Object.keys(model.elements)).toEqual(["s.a", "t.a"]);
+    },
+  );
+});
+
+describe("Structurizr generator — tags with a comma", () => {
+  it("names what gets several tags out of one", () => {
+    const { issues } = generate(
+      makeModel({
+        elements: [
+          {
+            name: "a",
+            tags: ["x,y"],
+            relations: [{ to: "b", tags: ["p, q"] }],
+          },
+          { name: "b", tags: ["x", "y"] },
+        ],
+        boundaries: [
+          { name: "s", elementNames: ["a", "b"], tags: ["one,two"] },
+        ],
+      }),
+    );
+    expect(issues).toEqual([
+      expect.objectContaining({
+        code: "tags-split",
+        subjects: ["a", "s", "a -> b"],
+      }),
+    ]);
+  });
+});
+
+describe("Structurizr generator — groups of one name", () => {
+  it("keeps a group inside a system in a group of the same name", () => {
+    const { model } = parseSource(
+      `workspace {
+  model {
+    group "Payments" {
+      s = softwareSystem "S" {
+        group "Payments" {
+          a = container "A"
+        }
+        b = container "B"
+      }
+    }
+  }
+}`,
+      "in.dsl",
+    );
+    const { model: again } = parseSource(
+      generate(model).files[0].content,
+      "out.dsl",
+    );
+    expect(again.elements.a.properties).toEqual({ group: "Payments" });
+    expect(again.elements.b.properties).toBeUndefined();
+    expect(again.boundaries.s.properties).toEqual({ group: "Payments" });
+  });
+});
+
+describe("Structurizr generator — boundaries in boundaries", () => {
+  const nested = (outer: string, inner: string) =>
+    makeModel({
+      elements: [{ name: "a", kind: "System" }],
+      boundaries: [
+        {
+          name: "o",
+          label: outer,
+          kind: "Enterprise",
+          boundaryNames: ["i"],
+        },
+        { name: "i", label: inner, kind: "Enterprise", elementNames: ["a"] },
+      ],
+      rootBoundaryNames: ["o"],
+    });
+
+  it.each([
+    ["Sales", "Orders", "/"],
+    ["Sales/EU", "Orders", "|"],
+    ["a/b|c", "d>e~f", "//"],
+  ])("declares the separator of %s and %s", (outer, inner, separator) => {
+    const text = generate(nested(outer, inner)).files[0].content;
+    expect(text).toContain(`"structurizr.groupSeparator" "${separator}"`);
+    const { model, parseErrors } = parseSource(text, "out.dsl");
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a.properties).toEqual({
+      group: `${outer}${separator}${inner}`,
+    });
+    expect(model.workspace).toBeUndefined();
+  });
+
+  it("declares none for groups that are not nested", () => {
+    const model = makeModel({
+      elements: [{ name: "a", kind: "System", properties: { group: "x/y" } }],
+    });
+    expect(generate(model).files[0].content).not.toContain("groupSeparator");
+  });
+});
+
+describe("Structurizr generator — texts the DSL has no spelling for", () => {
+  const written = (over: Partial<Element>) => {
+    const { files, issues } = generate(
+      makeModel({ elements: [{ name: "a", label: "A", ...over }] }),
+    );
+    const { model, parseErrors } = parseSource(files[0].content, "out.dsl");
+    expect(parseErrors).toEqual([]);
+    return {
+      element: model.elements.a,
+      changed: issues?.find((i) => i.code === "texts-changed")?.subjects ?? [],
+    };
+  };
+
+  it.each<[string, Partial<Element>, Partial<Element>]>([
+    ["a lone arrow", { label: "->" }, { label: "-> " }],
+    ["a lone brace", { label: "{" }, { label: "{ " }],
+    ["an empty label", { label: " " }, { label: "a" }],
+    ["a backslash and n", { label: String.raw`C:\new` }, { label: "C:\new" }],
+    ["a backslash at the end", { label: "C:\\" }, { label: String.raw`C:\ ` }],
+    ["a relative url", { link: "docs/a.md" }, { link: undefined }],
+    [
+      "names that start a comment or end a block",
+      { properties: { "}": "x", "/*": "y", "!include": "z" } },
+      { properties: { " }": "x", " /*": "y", " !include": "z" } },
+    ],
+    [
+      "an empty property",
+      { properties: { k: "", l: "v" } },
+      { properties: { l: "v" } },
+    ],
+    [
+      "a perspective",
+      {
+        properties: {
+          "perspective.p": "=",
+          "perspective.p.value": "v",
+          "perspective.p.url": "docs",
+        },
+      },
+      { properties: { "perspective.p": "= ", "perspective.p.value": "v" } },
+    ],
+  ])("writes the nearest one and says so: %s", (_, over, expected) => {
+    const { element, changed } = written(over);
+    expect(element).toMatchObject(expected);
+    expect(changed).toEqual(["a"]);
+  });
+
+  it.each<[string, Partial<Element>]>([
+    ["paths", { label: String.raw`\\host\dir`, description: String.raw`a\"b` }],
+    ["tags, which are trimmed", { tags: [String.raw`C:\ `.trim()] }],
+    ["a group, which is trimmed", { properties: { group: "->" } }],
+    ["a brace in the body", { description: "{", technology: "->" }],
+    ["urls", { link: "https://u@[::1]:80/a b?{x}" }],
+    ["a url into the workspace", { link: "{workspace}/diagrams#x" }],
+  ])("keeps %s", (_, over) => {
+    const { element, changed } = written(over);
+    expect(element).toMatchObject(over);
+    expect(changed).toEqual([]);
+  });
+
+  it("names a relation and the workspace", () => {
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "b", technology: "{" }] },
+        { name: "b" },
+      ],
+    });
+    const { issues } = generate({ ...model, workspace: { name: "=" } });
+    const issue = issues?.find((i) => i.code === "texts-changed");
+    expect(issue?.subjects).toEqual(["a -> b", "workspace"]);
+    expect(issue?.message).toContain("a -> b (");
+  });
+
+  it.each(["http://a:b/", "http://[1.2.3.4]/", "http://a b/", "ws://a", "x"])(
+    "leaves out %s, which Structurizr refuses",
+    (link) => {
+      expect(written({ link }).element.link).toBeUndefined();
+    },
+  );
 });

@@ -1,9 +1,7 @@
 /**
  * Structurizr DSL parser (chevrotain CstParser).
  *
- * The accepted surface is the union of grammar.md §1 ("In scope")
- * minus the documented gaps in `grammar.md` ("Remaining gaps") —
- * archetype alias usage and selector body propagation. Everything in
+ * The accepted surface is grammar.md §1 ("In scope"). Everything in
  * §2 (opaque), §3 (deployment), §4 (tokenize-ignore), and §4a (hard-
  * removed) is stripped from the token stream pre-parse (`preParse.ts`)
  * and never reaches the rules below — the grammar stays narrow.
@@ -41,10 +39,14 @@ import { skipGrammarValidations } from "../../_shared/grammarValidation";
 import {
   allTokens,
   BangConst,
+  BangElementSelector,
+  BangElementsSelector,
   BangIdentifiers,
   BangImpliedRelationships,
   BangInclude,
   BangIncludeUrl,
+  BangRelationshipSelector,
+  BangRelationshipsSelector,
   BangVar,
   BareWord,
   Component,
@@ -65,16 +67,13 @@ import {
   Properties,
   RBrace,
   Relationship,
-  Slash,
   SoftwareSystem,
   StringLiteral,
   Tag,
   Tags,
   Technology,
-  TextBlock,
   This,
   Url,
-  UrlLiteral,
   Value,
   Workspace,
 } from "./tokens";
@@ -83,6 +82,9 @@ class StructurizrParser extends CstParser {
   /** Tokens that open a logical line (after `\`-continuations are
    *  joined). Set per parse by {@link parseStructurizrDsl}. */
   public lineStarts: ReadonlySet<IToken> = new Set();
+
+  /** Workspaces in front of the one being loaded. Set per parse. */
+  public parents = 0;
 
   /** Gate for an optional trailing positional. A quoted string is
    *  taken wherever it is (historic behaviour); a bare word only on
@@ -112,9 +114,24 @@ class StructurizrParser extends CstParser {
     this.MANY1(() =>
       this.SUBRULE(this.directive, { LABEL: "leadingDirective" }),
     );
+    // More than one only when a workspace extends others: the loader
+    // puts the parents in front (`parents` counts them).
     this.SUBRULE(this.workspaceBlock);
+    let parents = this.parents;
     this.MANY2(() =>
-      this.SUBRULE1(this.directive, { LABEL: "trailingDirective" }),
+      this.OR([
+        {
+          ALT: () =>
+            this.SUBRULE1(this.directive, { LABEL: "trailingDirective" }),
+        },
+        {
+          GATE: () => parents > 0,
+          ALT: () => {
+            this.SUBRULE1(this.workspaceBlock);
+            parents -= 1;
+          },
+        },
+      ]),
     );
   });
 
@@ -122,17 +139,26 @@ class StructurizrParser extends CstParser {
 
   private workspaceBlock = this.RULE("workspaceBlock", () => {
     this.CONSUME(Workspace);
-    this.OPTION1(() => this.CONSUME1(StringLiteral, { LABEL: "name" }));
-    this.OPTION2(() => this.CONSUME2(StringLiteral, { LABEL: "description" }));
+    // `extends` is a word like any other to the lexer.
+    const isHeader = (): boolean =>
+      this.LA(1).tokenType !== Extends && this.positionalHere();
+    this.OPTION1({
+      GATE: isHeader,
+      DEF: () => this.CONSUME1(Value, { LABEL: "name" }),
+    });
+    this.OPTION2({
+      GATE: isHeader,
+      DEF: () => this.CONSUME2(Value, { LABEL: "description" }),
+    });
     this.OPTION3(() => {
       this.CONSUME(Extends);
       this.OR1([
         { ALT: () => this.CONSUME3(StringLiteral, { LABEL: "extendsTarget" }) },
-        { ALT: () => this.CONSUME(UrlLiteral, { LABEL: "extendsTargetUrl" }) },
-        { ALT: () => this.CONSUME(Identifier, { LABEL: "extendsTargetPath" }) },
+        { ALT: () => this.CONSUME(BareWord, { LABEL: "extendsTarget" }) },
       ]);
     });
-    this.CONSUME(LBrace);
+    // The reference opens the block with or without the brace.
+    this.OPTION4(() => this.CONSUME(LBrace));
     // Workspace-scope body — directives, `properties { ... }`,
     // `model { ... }`, and `name "..."` / `description "..."`
     // overrides may appear in any order. Reference parser
@@ -153,7 +179,7 @@ class StructurizrParser extends CstParser {
   /** `name "<text>"` — workspace body override (last-wins). */
   private workspaceNameStmt = this.RULE("workspaceNameStmt", () => {
     this.CONSUME(Name);
-    this.CONSUME(StringLiteral);
+    this.CONSUME(Value);
   });
 
   /** `description "<text>"` — workspace body override (last-wins). */
@@ -161,7 +187,7 @@ class StructurizrParser extends CstParser {
     "workspaceDescriptionStmt",
     () => {
       this.CONSUME(Description);
-      this.CONSUME(StringLiteral);
+      this.CONSUME(Value);
     },
   );
 
@@ -169,7 +195,7 @@ class StructurizrParser extends CstParser {
 
   private modelBlock = this.RULE("modelBlock", () => {
     this.CONSUME(Model);
-    this.CONSUME(LBrace);
+    this.OPTION(() => this.CONSUME(LBrace));
     this.MANY(() => this.SUBRULE(this.modelBodyItem));
     this.CONSUME(RBrace);
   });
@@ -178,6 +204,7 @@ class StructurizrParser extends CstParser {
     this.OR([
       { ALT: () => this.SUBRULE(this.elementDeclaration) },
       { ALT: () => this.SUBRULE(this.reopenDeclaration) },
+      { ALT: () => this.SUBRULE(this.selectorBlock) },
       { ALT: () => this.SUBRULE(this.relationship) },
       { ALT: () => this.SUBRULE(this.directive) },
       { ALT: () => this.SUBRULE(this.propertiesBlock) },
@@ -191,6 +218,23 @@ class StructurizrParser extends CstParser {
   private reopenDeclaration = this.RULE("reopenDeclaration", () => {
     this.SUBRULE(this.identifierName, { LABEL: "target" });
     this.SUBRULE(this.elementBody);
+  });
+
+  // `[id =] !element <id> { … }` and the other selectors. The keyword
+  // token carries the header (see `foldSelectorHeaders`). The body is an
+  // element body; toModel keeps what the selector allows.
+  private selectorBlock = this.RULE("selectorBlock", () => {
+    this.OPTION1(() => {
+      this.SUBRULE(this.identifierName, { LABEL: "assignedIdentifier" });
+      this.CONSUME(Equals);
+    });
+    this.OR([
+      { ALT: () => this.CONSUME(BangElementSelector) },
+      { ALT: () => this.CONSUME(BangElementsSelector) },
+      { ALT: () => this.CONSUME(BangRelationshipSelector) },
+      { ALT: () => this.CONSUME(BangRelationshipsSelector) },
+    ]);
+    this.OPTION2(() => this.SUBRULE(this.elementBody));
   });
 
   // ── elementDeclaration: optional `id =` + header + optional body ──
@@ -268,6 +312,7 @@ class StructurizrParser extends CstParser {
       this.OR([
         { ALT: () => this.SUBRULE(this.bodyStatement) },
         { ALT: () => this.SUBRULE(this.elementDeclaration) },
+        { ALT: () => this.SUBRULE(this.selectorBlock) },
         { ALT: () => this.SUBRULE(this.relationship) },
       ]);
     });
@@ -295,12 +340,12 @@ class StructurizrParser extends CstParser {
 
   private descriptionStmt = this.RULE("descriptionStmt", () => {
     this.CONSUME(Description);
-    this.CONSUME(StringLiteral);
+    this.CONSUME(Value);
   });
 
   private technologyStmt = this.RULE("technologyStmt", () => {
     this.CONSUME(Technology);
-    this.CONSUME(StringLiteral);
+    this.CONSUME(Value);
   });
 
   private tagsStmt = this.RULE("tagsStmt", () => {
@@ -310,7 +355,10 @@ class StructurizrParser extends CstParser {
     // (`tags "a" "b" "c"`). The lexer keeps each `"..."` as a distinct
     // StringLiteral; the visitor concatenates the values and lets
     // splitTags handle the comma form.
-    this.AT_LEAST_ONE(() => this.CONSUME(StringLiteral));
+    this.AT_LEAST_ONE({
+      GATE: this.positionalHere,
+      DEF: () => this.CONSUME(Value),
+    });
   });
 
   private tagStmt = this.RULE("tagStmt", () => {
@@ -318,16 +366,15 @@ class StructurizrParser extends CstParser {
     // Reference dispatch (`StructurizrDslParser.java:612`) routes both
     // `tag` and `tags` to `ModelItemParser.parseTags` — they are
     // aliases. Accept the same multi-arg + CSV form as tagsStmt.
-    this.AT_LEAST_ONE(() => this.CONSUME(StringLiteral));
+    this.AT_LEAST_ONE({
+      GATE: this.positionalHere,
+      DEF: () => this.CONSUME(Value),
+    });
   });
 
   private urlStmt = this.RULE("urlStmt", () => {
     this.CONSUME(Url);
-    this.OR([
-      { ALT: () => this.CONSUME(StringLiteral) },
-      { ALT: () => this.CONSUME(UrlLiteral) },
-      { ALT: () => this.CONSUME(Identifier) },
-    ]);
+    this.CONSUME(Value);
   });
 
   /**
@@ -343,20 +390,9 @@ class StructurizrParser extends CstParser {
   });
 
   private propertyEntry = this.RULE("propertyEntry", () => {
-    // Key is either a quoted string or a bare identifier.
-    this.OR1([
-      { ALT: () => this.CONSUME1(StringLiteral, { LABEL: "key" }) },
-      { ALT: () => this.CONSUME1(Identifier, { LABEL: "key" }) },
-    ]);
-    // Value can also be a bare `/` — reference fixtures use it for
-    // `structurizr.groupSeparator /`. Identifier covers letters,
-    // digits, `.`, `_`, `-`, `/` mid-token; Slash covers a lone `/`.
-    this.OR2([
-      { ALT: () => this.CONSUME2(StringLiteral, { LABEL: "value" }) },
-      { ALT: () => this.CONSUME(UrlLiteral, { LABEL: "valueUrl" }) },
-      { ALT: () => this.CONSUME2(Identifier, { LABEL: "value" }) },
-      { ALT: () => this.CONSUME(Slash, { LABEL: "valueSlash" }) },
-    ]);
+    // Any word, quoted or not: `name value`, `type "x"`.
+    this.CONSUME1(Value, { LABEL: "key" });
+    this.CONSUME2(Value, { LABEL: "value" });
   });
 
   /**
@@ -431,32 +467,25 @@ class StructurizrParser extends CstParser {
       { ALT: () => this.CONSUME(BangIncludeUrl) },
     ]);
     this.OR1([
-      { ALT: () => this.CONSUME(StringLiteral) },
-      { ALT: () => this.CONSUME(UrlLiteral) },
-      { ALT: () => this.CONSUME(Identifier) },
+      { ALT: () => this.CONSUME(StringLiteral, { LABEL: "target" }) },
+      { ALT: () => this.CONSUME(BareWord, { LABEL: "target" }) },
     ]);
   });
 
   private constDirective = this.RULE("constDirective", () => {
     this.CONSUME(BangConst);
-    // Any bare word names a constant — `!var name abc` is legal even
-    // though `name` is a keyword elsewhere.
-    this.CONSUME(BareWord, { LABEL: "name" });
-    this.OR([
-      { ALT: () => this.CONSUME(Value, { LABEL: "value" }) },
-      { ALT: () => this.CONSUME(TextBlock, { LABEL: "valueTextBlock" }) },
-    ]);
+    // Any word names a constant — `!var name abc` is legal even though
+    // `name` is a keyword elsewhere — quoted or not.
+    this.CONSUME1(Value, { LABEL: "name" });
+    this.CONSUME2(Value, { LABEL: "value" });
   });
 
   private varDirective = this.RULE("varDirective", () => {
     this.CONSUME(BangVar);
-    // Any bare word names a constant — `!var name abc` is legal even
-    // though `name` is a keyword elsewhere.
-    this.CONSUME(BareWord, { LABEL: "name" });
-    this.OR([
-      { ALT: () => this.CONSUME(Value, { LABEL: "value" }) },
-      { ALT: () => this.CONSUME(TextBlock, { LABEL: "valueTextBlock" }) },
-    ]);
+    // Any word names a constant — `!var name abc` is legal even though
+    // `name` is a keyword elsewhere — quoted or not.
+    this.CONSUME1(Value, { LABEL: "name" });
+    this.CONSUME2(Value, { LABEL: "value" });
   });
 
   private identifiersDirective = this.RULE("identifiersDirective", () => {
@@ -487,7 +516,7 @@ class StructurizrParser extends CstParser {
   //
   // Three forms accepted:
   //   1. Explicit:        [id =] source -> destination [desc] [tech] [tags]
-  //   2. Implicit-source:           -> destination [desc] [tech] [tags]
+  //   2. Implicit-source: [id =]    -> destination [desc] [tech] [tags]
   //   3. No-relationship: source -/> destination (deployment-only marker)
   //
   // Form #2 only makes sense inside an element body where the enclosing
@@ -538,6 +567,10 @@ class StructurizrParser extends CstParser {
       },
       {
         ALT: () => {
+          this.OPTION(() => {
+            this.SUBRULE4(this.identifierName, { LABEL: "assignedIdentifier" });
+            this.CONSUME1(Equals);
+          });
           this.OR3([
             { ALT: () => this.CONSUME1(Relationship, { LABEL: "arrow" }) },
             { ALT: () => this.CONSUME1(NoRelationship, { LABEL: "arrow" }) },
@@ -605,11 +638,13 @@ export const physicalLineStarts = (
 export const parseStructurizrDsl = (
   tokens: readonly IToken[],
   lineStarts: ReadonlySet<IToken> = physicalLineStarts(tokens),
+  parents = 0,
 ): {
   cst: ReturnType<typeof parserInstance.workspaceFile>;
   errors: readonly unknown[];
 } => {
   parserInstance.lineStarts = lineStarts;
+  parserInstance.parents = parents;
   parserInstance.input = tokens as IToken[];
   const cst = parserInstance.workspaceFile();
   return {
@@ -617,5 +652,3 @@ export const parseStructurizrDsl = (
     errors: parserInstance.errors,
   };
 };
-
-export { StructurizrParser };

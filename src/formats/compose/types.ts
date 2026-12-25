@@ -12,7 +12,7 @@ import type { ElementKind } from "../../model";
  * что мы получаем из `yaml` пакета после parse. Деривативные от
  * Compose Spec (2026 edition), достаточные для построения C4 Model.
  * Поля которые нам не нужны (resources / restart / healthcheck /
- * env_file / etc.) намеренно не типизированы — нужно будет — добавим.
+ * etc.) намеренно не типизированы — нужно будет — добавим.
  */
 
 /* ------------------------------------------------------------------ */
@@ -85,17 +85,32 @@ export interface ComposeLoadOptions {
   readonly skip?: readonly string[];
 
   /**
-   * Multi-file merge (как `docker compose -f a.yml -f b.yml`).
-   * Phase 1.5 — option принимается, но не применяется (info issue).
+   * Multi-file merge (как `docker compose -f a.yml -f b.yml`): файлы
+   * накладываются на основной по порядку. Пути — относительно
+   * основного compose-файла.
    */
   readonly overrides?: readonly string[];
 
   /**
    * Compose profile filter. Без option — все сервисы. С option —
    * только сервисы matching один из profiles ИЛИ без profiles
-   * вообще. Phase 1.5 — option принимается, но не применяется.
+   * вообще (как `docker compose --profile`); `"*"` — все.
    */
   readonly profiles?: readonly string[];
+
+  /**
+   * Файлы с переменными для `${NAME}` в compose-файлах (как
+   * `docker compose --env-file`), пути — относительно основного
+   * compose-файла. Default — `.env` рядом с ним, если есть; `[]` —
+   * не читать. Переменные окружения shell не используются.
+   */
+  readonly envFiles?: readonly string[];
+
+  /**
+   * Строить relations из `environment`, `env_file` и `links`, а не
+   * только из `depends_on`. Default `true`.
+   */
+  readonly envRelations?: boolean;
 
   /** Provider service (Compose Spec 2026) customization. */
   readonly providers?: {
@@ -167,8 +182,9 @@ export interface ResolvedOptions {
     readonly kind: ElementKind;
   }>;
   readonly skip: readonly string[];
-  readonly overrides: readonly string[];
-  readonly profiles: readonly string[];
+  /** `undefined` — services of every profile. */
+  readonly profiles?: readonly string[];
+  readonly envRelations: boolean;
   readonly providers: {
     readonly defaultTags: readonly string[];
   };
@@ -184,13 +200,11 @@ export interface ResolvedOptions {
 
 /** Mapping form `{ KEY: VALUE }` ИЛИ list form `[ "KEY=VALUE", ... ]`. */
 export type ComposeLabelsRaw =
-  | Readonly<Record<string, string>>
-  | readonly string[];
+  Readonly<Record<string, string>> | readonly string[];
 
 /** Short form `[name]` ИЛИ long form `{ name: { condition, ... } }`. */
 export type ComposeDependsOnRaw =
-  | readonly string[]
-  | Readonly<Record<string, ComposeDependsOnEntry>>;
+  readonly string[] | Readonly<Record<string, ComposeDependsOnEntry>>;
 
 export interface ComposeDependsOnEntry {
   readonly condition?: string;
@@ -210,17 +224,23 @@ export interface ParsedService {
   readonly labels?: ComposeLabelsRaw;
   readonly depends_on?: ComposeDependsOnRaw;
   readonly profiles?: readonly string[];
+  readonly environment?: unknown;
+  readonly env_file?: unknown;
+  /** What the `env_file` files hold; filled in by the loader. */
+  readonly envFileValues?: Readonly<Record<string, string>>;
+  readonly links?: unknown;
   readonly provider?: ComposeProvider;
-  readonly models?: readonly string[];
-  /** `extends:` — Phase 1 emits info-ModelIssue and skips base merge. */
-  readonly extends?: Readonly<{ file?: string; service: string }>;
+  /** Short form `[name]` or long form `{ name: { endpoint_var, ... } }`. */
+  readonly models?: ComposeDependsOnRaw;
+  /** `extends:` — short form (service name) or long form. */
+  readonly extends?: string | Readonly<{ file?: string; service: string }>;
   /** Прочие поля игнорируем; типизируем как unknown для forward-compat. */
   readonly [other: string]: unknown;
 }
 
 /** Top-level `models:` — AI models declaration (Compose Spec 2026). */
 export interface ParsedAiModel {
-  readonly model: string;
+  readonly model?: string;
   readonly [other: string]: unknown;
 }
 
@@ -237,7 +257,12 @@ export interface ParsedComposeFile {
   readonly name?: string;
   readonly version?: string;
   readonly services?: Readonly<Record<string, ParsedService>>;
-  readonly models?: Readonly<Record<string, ParsedAiModel>>;
+  /** An entry left empty is `null`. */
+  readonly models?: Readonly<Record<string, ParsedAiModel | null>>;
   readonly include?: readonly ParsedIncludeEntry[];
   readonly [other: string]: unknown;
 }
+
+/** Descriptions the loader gives to relations: Compose has none. */
+export const DEPENDS_ON_DESC = "depends on";
+export const DEFAULT_MODEL_RELATION_DESC = "uses AI model";

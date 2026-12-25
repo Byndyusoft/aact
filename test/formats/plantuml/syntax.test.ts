@@ -48,6 +48,20 @@ describe("plantumlSyntax.containerDecl — macro from kind + external", () => {
   });
 });
 
+describe("plantumlSyntax — text with double quotes", () => {
+  it(String.raw`goes into single quotes: PlantUML has no \" escape`, () => {
+    expect(
+      plantumlSyntax.relationDecl("a", "b", {
+        description: 'Uses "pay" now',
+        technology: `it's "x"`,
+      }),
+    ).toBe(`Rel(a, b, 'Uses "pay" now', "it's <U+0022>x<U+0022>")`);
+    expect(
+      plantumlSyntax.containerDecl(element({ description: 'Handles "x"' })),
+    ).toBe(`Container(x, "X", "", 'Handles "x"')`);
+  });
+});
+
 describe("plantumlSyntax.addTags", () => {
   const retag = async (decl: string, tags: readonly string[] = ["repo"]) => {
     const source = `@startuml\n${decl}\n@enduml`;
@@ -65,6 +79,27 @@ describe("plantumlSyntax.addTags", () => {
       tags: Object.values(after.elements)[0].tags,
     };
   };
+
+  it.each([
+    [String.raw`Container(r, "R", $tags="team\d")`, String.raw`"team\d+repo"`],
+    [String.raw`Container(r, "R", $tags="a\\b")`, String.raw`"a\\b+repo"`],
+    ['Container(r, "R", $tags="")', '"repo"'],
+  ])("keeps the tags of %s as written", async (decl, tags) => {
+    expect((await retag(decl))?.decl).toBe(`Container(r, "R", $tags=${tags})`);
+  });
+
+  it("splits single-quoted arguments like the loader", async () => {
+    expect((await retag(`Container(r, 'say "a, b', $link='x)')`))?.decl).toBe(
+      `Container(r, 'say "a, b', $link='x)', $tags="repo")`,
+    );
+  });
+
+  it("writes a tag with a quote in a form PlantUML reads", async () => {
+    expect(await retag('Container(r, "R", $tags="a")', ['b"c'])).toEqual({
+      decl: 'Container(r, "R", $tags="a+b<U+0022>c")',
+      tags: ["a", 'b"c'],
+    });
+  });
 
   it("appends a $tags argument when there is none", async () => {
     expect(await retag('Container(r, "R", "Java", "desc")')).toEqual({
@@ -95,6 +130,15 @@ describe("plantumlSyntax.addTags", () => {
     expect((await retag('Container(r, "R", "", "", "", "")'))?.tags).toEqual([
       "repo",
     ]);
+  });
+
+  it("knows which positional is the tags one beside named arguments", async () => {
+    expect(
+      await retag('Container(r, $label="R", "", "", "", "legacy")'),
+    ).toEqual({
+      decl: 'Container(r, $label="R", "", "", "", "legacy+repo")',
+      tags: ["legacy", "repo"],
+    });
   });
 
   it("uses slot 4 for the Person / System family", async () => {
@@ -175,6 +219,28 @@ describe("plantumlSyntax.restyleRelation", () => {
   });
 });
 
+describe("plantumlSyntax.addTags — a backslash before the closing quote", () => {
+  it.each([
+    [
+      String.raw`Container(x, "C:\srv\", "Go")`,
+      String.raw`Container(x, "C:\srv\", "Go", $tags="repo")`,
+    ],
+    [
+      String.raw`Container(x, "X", "a\", "b\", "", "t\")`,
+      String.raw`Container(x, "X", "a\", "b\", "", "t\+repo")`,
+    ],
+  ])("%s", async (call, fixed) => {
+    const source = `@startuml\n${call}\n@enduml\n`;
+    const { model } = await loadPumlString(source);
+    const edits = plantumlSyntax.addTags!(model.elements.x, ["repo"], source)!;
+    const { content } = applyEdits(
+      source,
+      edits.map((e) => ({ kind: "replace" as const, ...e })),
+    );
+    expect(content).toContain(fixed);
+  });
+});
+
 describe("plantumlSyntax.addTags — a positional $CONST is not a named argument", () => {
   it("extends the positional tags slot after a constant label", async () => {
     const source = [
@@ -236,6 +302,49 @@ describe("plantumlSyntax.rewriteRelation", () => {
     );
     return { text, edges };
   };
+
+  it.each([
+    [
+      'Rel($from=a, b, "calls", "HTTPS")',
+      { to: "c" },
+      'Rel($from=a, c, "calls", "HTTPS")',
+    ],
+    [
+      'Rel(a, b, "calls", $techn="HTTPS", "nightly")',
+      { technology: undefined },
+      'Rel(a, b, "calls", $techn="", "nightly")',
+    ],
+    [
+      'Rel(a, b, $techn="HTTPS", "calls")',
+      { technology: undefined },
+      'Rel(a, b, "calls")',
+    ],
+    [
+      'Rel(a, b, $descr="nightly", "calls")',
+      { technology: "gRPC" },
+      'Rel(a, b, $descr="nightly", "calls", "gRPC")',
+    ],
+    [
+      'Rel(a, b, $label="calls")',
+      { technology: "gRPC" },
+      'Rel(a, b, $label="calls", $techn="gRPC")',
+    ],
+    [
+      'RelIndex_U($e_index="4", a, b, "calls")',
+      { to: "c" },
+      'RelIndex_U($e_index="4", a, c, "calls")',
+    ],
+  ])("binds the arguments of %s", async (decl, change, text) => {
+    const out = await roundTrip(decl, change);
+    expect(out?.text).toBe(text);
+    const { description, technology, to } = {
+      ...rel,
+      technology: decl.includes("HTTPS") ? "HTTPS" : undefined,
+      ...change,
+    };
+    expect(out?.edges[0]).toMatchObject({ from: "a", to, description });
+    expect(out?.edges[0].technology || undefined).toBe(technology);
+  });
 
   it("re-sources a Rel_Back without reversing it", async () => {
     const out = await roundTrip('Rel_Back(b, a, "calls", "HTTPS")', {
@@ -324,6 +433,12 @@ describe("plantumlSyntax.rewriteRelation", () => {
     ).toBe('Rel(a, b, "reads", "SQL", $tags="t")');
   });
 
+  it("keeps empty arguments in their places", () => {
+    expect(
+      rewrite('Rel(a, b, "x", )', rel, { ...rel, to: "c", technology: "SQL" }),
+    ).toBe('Rel(a, c, "x", "SQL")');
+  });
+
   it("gives up where in-place editing can't express the change", () => {
     // tags change
     expect(
@@ -334,13 +449,49 @@ describe("plantumlSyntax.rewriteRelation", () => {
     expect(rewrite("Rel_U", rel, rel)).toBeUndefined();
     // a missing endpoint
     expect(rewrite("Rel(a)", rel, rel)).toBeUndefined();
-    // no label slot to change or to put a technology after
+    // no label slot to change
     const noLabel = { ...rel, description: undefined, technology: undefined };
     expect(
       rewrite("Rel(a, b)", noLabel, { ...noLabel, description: "x" }),
     ).toBeUndefined();
+  });
+
+  it("puts a technology where the arguments allow", () => {
+    const bare = { ...rel, description: undefined, technology: undefined };
+    expect(rewrite("Rel(a, b)", bare, { ...bare, technology: "x" })).toBe(
+      'Rel(a, b, $techn="x")',
+    );
     expect(
-      rewrite("Rel(a, b)", noLabel, { ...noLabel, technology: "x" }),
-    ).toBeUndefined();
+      rewrite('Rel($techn="SQL", $from=a, $to=b)', rel, {
+        ...rel,
+        technology: undefined,
+      }),
+    ).toBe('Rel($techn="", $from=a, $to=b)');
+  });
+
+  it("rewrites named arguments in place", () => {
+    const before = { from: "a", to: "b", description: "x", tags: [] };
+    expect(
+      rewrite('Rel($from=a, $to = "b", $label="x", $link="l")', before, {
+        ...before,
+        to: "c",
+        description: "y",
+      }),
+    ).toBe('Rel($from=a, $to = c, $label="y", $link="l")');
+  });
+
+  it("knows which end of a BiRel it is asked about", () => {
+    const before = { from: "web", to: "db", description: "x", tags: [] };
+    const after = { ...before, to: "repo" };
+    expect(rewrite('BiRel_L(db, web, "x")', before, after)).toBe(
+      'Rel_R(web, repo, "x")',
+    );
+    expect(
+      rewrite('BiRel(db, web, "x")', before, {
+        ...before,
+        from: "acl",
+        keepBidirectional: true,
+      }),
+    ).toBe('BiRel(db, acl, "x")');
   });
 });

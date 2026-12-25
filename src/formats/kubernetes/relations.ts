@@ -1,7 +1,9 @@
 import type { Relation } from "../../model";
+import { hostsInEnvVar } from "../_shared/envRefs";
 import { parseCsvTags } from "../_shared/tags";
-import { getPodSpec } from "./classify";
+import { getPodSpec, getPodTemplate } from "./classify";
 import type { ServiceMap } from "./serviceMap";
+import { resolveService, resolveServiceVar } from "./serviceMap";
 import type { ParsedManifest, ResolvedAnnotationKeys } from "./types";
 
 /**
@@ -10,11 +12,11 @@ import type { ParsedManifest, ResolvedAnnotationKeys } from "./types";
  * Стратегия:
  *  1. `aact.depends-on` annotation (CSV element names) — authoritative.
  *     Если задан, используем ТОЛЬКО его, не парсим env-vars.
- *  2. Env-var heuristic: для каждого var с suffix'ом `_HOST` / `_URL`
- *     / `_ENDPOINT` / `_SERVICE` / `_SVC` / `_DB_URL` /
- *     `_DATABASE_URL` мы extract'им service-name из value и ищем его
- *     в `serviceMap`. Match → Relation к workload'у который этот
- *     Service exposes.
+ *  2. Env-var heuristic: `env[].value`, а также значения из ConfigMap и
+ *     Secret (`envFrom`, `configMapKeyRef`, `secretKeyRef`), если их
+ *     манифесты есть среди загруженных. Hosts из значения достаёт
+ *     `hostsInEnvVar`; те, что совпали с именем Service, дают Relation к
+ *     workload'у который этот Service exposes.
  *
  * Подход согласован с реальностью k8s — service discovery там через
  * env / DNS, а не explicit edges в манифестах. Heuristic noisy на
@@ -24,102 +26,212 @@ import type { ParsedManifest, ResolvedAnnotationKeys } from "./types";
  * автоматически (Set on target name + skip self).
  */
 
-const SERVICE_VAR_SUFFIXES: readonly string[] = Object.freeze([
-  "_HOST",
-  "_URL",
-  "_ENDPOINT",
-  "_SERVICE",
-  "_SVC",
-  "_DB_URL",
-  "_DATABASE_URL",
-  "_BASE_URL",
-  "_API_URL",
-  "_ADDR",
-  "_ADDRESS",
-]);
+/** The value of `metadata.namespace` when the manifest names none: the
+ *  namespace is the pod's own, whichever that is. No Service or namespace
+ *  can be called so. */
+const OWN_NAMESPACE = "_own_";
+
+interface ServiceAddress {
+  readonly name: string;
+  readonly namespace?: string;
+}
 
 /**
- * Extract service name candidates из env-value. Поддерживаем:
- *   bare:           "orders-svc"
- *   DNS:            "orders-svc.shop.svc.cluster.local"
- *   URL:            "http://orders-svc:8080/api/v1"
- *   URL with creds: "postgresql://user:pass@orders-db:5432/orders"
+ * Services a host may stand for inside the cluster:
+ *   orders-svc                               → orders-svc, own namespace
+ *   orders-svc.shop / orders-svc.shop.svc…   → orders-svc in shop
+ *   kafka-0.kafka[.shop[.svc…]] (StatefulSet) → kafka, in shop
+ * A public domain (`api.example.com`) is none of them.
  */
-const extractServiceCandidates = (value: string): readonly string[] => {
-  if (value.length === 0) return [];
-  // Strip URL scheme + auth: `scheme://[user[:pass]@]host[:port]/...`
-  let host = value;
-  const schemeMatch = /^[a-z][\w+.-]*:\/\/(.+)$/i.exec(value);
-  if (schemeMatch) host = schemeMatch[1];
-  // Strip auth (user:pass@)
-  const atIdx = host.indexOf("@");
-  if (atIdx !== -1) host = host.slice(atIdx + 1);
-  // Strip path / query / fragment
-  for (const sep of ["/", "?", "#"]) {
-    const idx = host.indexOf(sep);
-    if (idx !== -1) host = host.slice(0, idx);
+const serviceCandidates = (
+  host: string,
+  { statefulSets, operated }: ServiceMap,
+): readonly ServiceAddress[] => {
+  const parts = host.split(".");
+  if (parts.length === 1) return [{ name: host }];
+  // A Service name has no dots, but an external one is matched as written.
+  const isPod = /-\d+$/u.test(parts[0]);
+  if (parts.length === 2) {
+    return [
+      { name: host },
+      { name: parts[0], namespace: parts[1] },
+      ...(isPod ? [{ name: parts[1] }] : []),
+    ];
   }
-  // Strip port
-  const colonIdx = host.indexOf(":");
-  if (colonIdx !== -1) host = host.slice(0, colonIdx);
-  // host now: `orders-svc` или `orders-svc.shop.svc.cluster.local`
-  // — оба формата возвращают полное имя + первый segment как candidate.
-  if (host.length === 0) return [];
-  const candidates = [host];
-  const dotIdx = host.indexOf(".");
-  if (dotIdx > 0) candidates.push(host.slice(0, dotIdx));
-  return candidates;
+  if (parts[2] === "svc") return [{ name: parts[0], namespace: parts[1] }];
+  if (parts.length === 3 && isPod) {
+    // `eu-1.orders.dev` is a website: no such pod behind Service `orders`.
+    // What an operator creates is not in the manifests, but called after
+    // the resource: `main-broker-0.main-kafka-brokers` of Kafka `main`.
+    const [pod, name, namespace] = parts;
+    const set = pod.replace(/-\d+$/u, "");
+    const isKnown =
+      set === name ||
+      statefulSets?.has(set) === true ||
+      [...(operated ?? [])].some((resource) =>
+        [set, name].every(
+          (n) => n === resource || n.startsWith(`${resource}-`),
+        ),
+      );
+    return isKnown ? [{ name, namespace }] : [];
+  }
+  if (parts[3] === "svc") return [{ name: parts[1], namespace: parts[2] }];
+  return [];
 };
 
-const isServiceVar = (name: string): boolean => {
-  for (const suffix of SERVICE_VAR_SUFFIXES) {
-    if (name.endsWith(suffix)) return true;
+type StringMap = Readonly<Record<string, string>>;
+
+/** `ConfigMap` / `Secret` contents by kind, namespace and name. */
+export type ConfigSources = ReadonlyMap<string, StringMap>;
+
+const configKey = (
+  kind: string,
+  namespace: string | undefined,
+  name: string,
+): string => `${kind}/${namespace ?? "default"}/${name}`;
+
+const asObject = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+
+const strings = (value: unknown): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(asObject(value)).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
+
+/** Secret values are only matched against Service names; they never
+ *  reach the model or the output. */
+export const collectConfigSources = (
+  manifests: readonly ParsedManifest[],
+): ConfigSources => {
+  const sources = new Map<string, StringMap>();
+  for (const { kind, metadata, raw } of manifests) {
+    if (kind !== "ConfigMap" && kind !== "Secret") continue;
+    const data = strings(raw.data);
+    if (kind === "Secret") {
+      for (const [key, value] of Object.entries(data)) {
+        data[key] = Buffer.from(value, "base64").toString("utf8");
+      }
+      Object.assign(data, strings(raw.stringData));
+    }
+    sources.set(configKey(kind, metadata.namespace, metadata.name), data);
   }
-  return false;
+  return sources;
+};
+
+const NO_SOURCES: ConfigSources = new Map();
+
+/** `$(NAME)` in an `env` value, as the kubelet expands it: `$$` is a `$`,
+ *  a name that is not known stays as written. */
+const expandVars = (
+  value: string,
+  lookup: (name: string) => string | undefined,
+): string =>
+  value.replaceAll(/\$\$|\$\(([^)]*)\)/gu, (raw, name: string | undefined) =>
+    name === undefined ? "$" : (lookup(name) ?? raw),
+  );
+
+/** `fieldRef`, for the fields a manifest gives. The name of a pod is only
+ *  known when the manifest is the pod. */
+const fieldValue = (
+  manifest: ParsedManifest,
+  ref: unknown,
+): string | undefined => {
+  const { fieldPath } = asObject(ref);
+  if (fieldPath === "metadata.namespace") {
+    return manifest.metadata.namespace ?? OWN_NAMESPACE;
+  }
+  if (fieldPath === "metadata.name" && manifest.kind === "Pod") {
+    return manifest.metadata.name;
+  }
+  const match = /^metadata\.(labels|annotations)\['([^']*)'\]$/u.exec(
+    typeof fieldPath === "string" ? fieldPath : "",
+  );
+  if (!match) return undefined;
+  const { metadata } =
+    manifest.kind === "Pod" ? manifest : getPodTemplate(manifest);
+  return strings(asObject(metadata)[match[1]])[match[2]];
 };
 
 const getContainerEnvVars = (
   manifest: ParsedManifest,
-): ReadonlyArray<{ name: string; value: string }> => {
+  sources: ConfigSources,
+  serviceMap: ServiceMap,
+): ReadonlyArray<readonly [name: string, value: string]> => {
   const podSpec = getPodSpec(manifest);
-  if (!podSpec) return [];
-  const containers = podSpec.containers;
+  const containers = podSpec?.containers;
   if (!Array.isArray(containers)) return [];
-  const out: Array<{ name: string; value: string }> = [];
-  for (const container of containers) {
-    if (!container || typeof container !== "object") continue;
-    const env = (container as Record<string, unknown>).env;
-    if (!Array.isArray(env)) continue;
-    for (const entry of env) {
-      if (!entry || typeof entry !== "object") continue;
-      const e = entry as Record<string, unknown>;
-      if (typeof e.name === "string" && typeof e.value === "string") {
-        out.push({ name: e.name, value: e.value });
+  const source = (kind: string, ref: unknown): StringMap => {
+    const { name } = asObject(ref);
+    if (typeof name !== "string") return {};
+    return (
+      sources.get(configKey(kind, manifest.metadata.namespace, name)) ?? {}
+    );
+  };
+  const serviceVar = (name: string): string | undefined =>
+    podSpec?.enableServiceLinks === false
+      ? undefined
+      : resolveServiceVar(serviceMap, name, manifest.metadata.namespace);
+  return containers.flatMap((container) => {
+    const { env, envFrom } = asObject(container);
+    // `env` wins over `envFrom` on the same name, as in Kubernetes.
+    // `undefined`: the value is not in the manifests.
+    const vars = new Map<string, string | undefined>();
+    for (const item of Array.isArray(envFrom) ? envFrom : []) {
+      const { prefix, configMapRef, secretRef } = asObject(item);
+      const values = {
+        ...source("ConfigMap", configMapRef),
+        ...source("Secret", secretRef),
+      };
+      for (const [key, value] of Object.entries(values)) {
+        vars.set(`${typeof prefix === "string" ? prefix : ""}${key}`, value);
       }
     }
-  }
-  return out;
+    for (const item of Array.isArray(env) ? env : []) {
+      const { name, value, valueFrom } = asObject(item);
+      if (typeof name !== "string") continue;
+      const { configMapKeyRef, secretKeyRef, fieldRef } = asObject(valueFrom);
+      const { key } = asObject(configMapKeyRef ?? secretKeyRef);
+      const referenced =
+        typeof key === "string"
+          ? (source("ConfigMap", configMapKeyRef)[key] ??
+            source("Secret", secretKeyRef)[key])
+          : fieldValue(manifest, fieldRef);
+      vars.set(
+        name,
+        // Variables further down the list are not known yet.
+        typeof value === "string"
+          ? expandVars(value, (n) =>
+              vars.has(n) ? vars.get(n) : serviceVar(n),
+            )
+          : referenced,
+      );
+    }
+    return [...vars].map(([name, value]) => [name, value ?? ""] as const);
+  });
 };
 
-/**
- * Resolve один env value → set of target element names через ServiceMap.
- * Один env var может разрешаться в несколько workload'ов если несколько
- * Service'ов имеют такое же name (теоретически возможно в разных ns —
- * сейчас flat lookup).
- */
+/** Elements one env value leads to, seen from a workload in `from`. */
 const resolveEnvValueTargets = (
+  name: string,
   value: string,
   serviceMap: ServiceMap,
-): readonly string[] => {
-  const targets = new Set<string>();
-  for (const candidate of extractServiceCandidates(value)) {
-    const matched = serviceMap.byName.get(candidate);
-    if (matched) {
-      for (const name of matched) targets.add(name);
-    }
-  }
-  return [...targets];
-};
+  from: string | undefined,
+): readonly string[] => [
+  ...new Set(
+    hostsInEnvVar(name, value)
+      .flatMap((host) => serviceCandidates(host, serviceMap))
+      .flatMap((service) =>
+        resolveService(
+          serviceMap,
+          service.name,
+          service.namespace === OWN_NAMESPACE ? undefined : service.namespace,
+          from,
+        ),
+      ),
+  ),
+];
 
 const makeRelation = (to: string): Relation =>
   Object.freeze({
@@ -138,6 +250,7 @@ export const buildRelationsFor = (
   sourceElementName: string,
   serviceMap: ServiceMap,
   annotationKeys: ResolvedAnnotationKeys,
+  sources: ConfigSources = NO_SOURCES,
 ): readonly Relation[] => {
   const annotations = manifest.metadata.annotations;
   const explicit = annotations[annotationKeys.dependsOn];
@@ -151,9 +264,17 @@ export const buildRelationsFor = (
 
   // Env-var heuristic
   const targets = new Set<string>();
-  for (const env of getContainerEnvVars(manifest)) {
-    if (!isServiceVar(env.name)) continue;
-    for (const target of resolveEnvValueTargets(env.value, serviceMap)) {
+  for (const [name, value] of getContainerEnvVars(
+    manifest,
+    sources,
+    serviceMap,
+  )) {
+    for (const target of resolveEnvValueTargets(
+      name,
+      value,
+      serviceMap,
+      manifest.metadata.namespace,
+    )) {
       if (target !== sourceElementName) targets.add(target);
     }
   }

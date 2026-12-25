@@ -141,83 +141,43 @@ describe("Structurizr parser — auxiliary directives (!docs / !script / etc)", 
     expect(opaqueBlocks.some((b) => b.name.startsWith("!script"))).toBe(true);
   });
 
-  it("strips `!element <ref> { ... }` selector block", () => {
-    const src = `workspace {
+  it("skips `!plugin` and `!script` without a block", () => {
+    const { model, parseErrors } = parse(`workspace {
+      !plugin com.example.Plugin
+      !script "scripts/a b.groovy"
+      !Script test.kts
       model {
-        api = container "API"
-        !element api {
-          tag "auto"
+        s = softwareSystem "S" {
+          !script test.rb
+          a = container "A"
         }
+        !script test.groovy
+        s {
+          description "Reopened"
+        }
+        !plugin com.example.Plugin {
+          name Java
+        }
+        p = person "P" {
+          !script test.groovy
+        }
+        p -> a {
+          !script test.groovy
+          tags "x"
+        }
+        !plugin com.example.Plugin
       }
-    }`;
-    const { issues, parseErrors } = parse(src);
-    expect(parseErrors).toEqual([]);
-    expect(issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "loader-warning",
-          code: "selector-body-not-applied",
-        }),
-      ]),
-    );
-  });
-
-  it("strips `!relationships <selector> { ... }` selector block", () => {
-    const src = `workspace {
-      model {
-        a = container "A"
-        b = container "B"
-        a -> b
-        !relationships "*" {
-          tags "auto"
-        }
+      views {
+        !script test.groovy
       }
-    }`;
-    const { issues, parseErrors } = parse(src);
-    expect(parseErrors).toEqual([]);
-    expect(issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "loader-warning",
-          code: "selector-body-not-applied",
-        }),
-      ]),
-    );
-  });
-
-  it("strips selector blocks whatever the selector expression is", () => {
-    // `group` lexes as a keyword, `==` as two `=` — the header is
-    // skipped up to the `{` on the same line regardless.
-    const src = `workspace {
-      model {
-        user = person "User"
-        group = group "Group" {
-          softwareSystem "A"
-        }
-        !elements group {
-          user -> this "Uses"
-        }
-        !elements element.type==SoftwareSystem {
-          tag "x"
-        }
-      }
-    }`;
-    const { model, parseErrors, opaqueBlocks } = parse(src);
-    expect(parseErrors).toEqual([]);
-    expect(opaqueBlocks.map((b) => b.name)).toEqual(["!elements", "!elements"]);
-    expect(Object.keys(model.elements)).toHaveLength(2);
-    expect(model.elements.user?.relations).toEqual([]);
-  });
-
-  it("leaves a selector without a same-line `{` to the parser", () => {
-    const { parseErrors } = parse(`workspace {
-      model {
-        !element api
-        {
-        }
-      }
+      !script test.groovy
     }`);
-    expect(parseErrors.length).toBeGreaterThan(0);
+    expect(parseErrors).toEqual([]);
+    expect(model.boundaries.s).toMatchObject({
+      description: "Reopened",
+      elementNames: ["a"],
+    });
+    expect(model.elements.p?.relations[0]?.tags).toEqual(["x"]);
   });
 
   it("strips `archetypes { ... }` block (declaration parses cleanly)", () => {
@@ -253,6 +213,106 @@ describe("Structurizr parser — auxiliary directives (!docs / !script / etc)", 
   });
 });
 
+describe("Structurizr parser — keywords as values", () => {
+  it.each([
+    "views",
+    "styles",
+    "configuration",
+    "branding",
+    "terminology",
+    "theme",
+    "themes",
+    "archetypes",
+    "enterprise",
+    "deploymentEnvironment",
+    "deploymentNode",
+    "deploymentGroup",
+    "infrastructureNode",
+    "softwareSystemInstance",
+    "containerInstance",
+    "instanceOf",
+    "healthCheck",
+    "properties",
+    "perspectives",
+    "model",
+    "!docs",
+    "!adrs",
+    "!decisions",
+    "!script",
+    "!plugin",
+    "!components",
+    "!ref",
+    "!extend",
+    "!constant",
+    "!element",
+    "!relationships",
+    "!include",
+    "!const",
+    "!identifiers",
+  ])("reads `%s` as a word behind the first of a statement", (word) => {
+    const { model, parseErrors, opaqueBlocks, infoBlocks } = parse(`workspace {
+  model {
+    p = person "P" "Buys" ${word}
+    s = softwareSystem ${word} ${word} {
+      description ${word}
+      tags a ${word}
+      c = container "C" "d" ${word} "core" {
+        url https://example.com
+      }
+    }
+    p -> s ${word} ${word} {
+      tags x ${word}
+    }
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect([...opaqueBlocks, ...infoBlocks]).toEqual([]);
+    expect(model.elements.p).toMatchObject({
+      tags: [word],
+      relations: [
+        { to: "s", description: word, technology: word, tags: ["x", word] },
+      ],
+    });
+    expect(model.boundaries.s).toMatchObject({
+      label: word,
+      description: word,
+      tags: ["a", word],
+    });
+    expect(model.elements.c).toMatchObject({
+      technology: word,
+      tags: ["core"],
+      link: "https://example.com",
+    });
+  });
+
+  it("still cuts out a block behind `id =` and on one line", () => {
+    const { model, parseErrors, opaqueBlocks, infoBlocks } = parse(`workspace {
+  model { a = person "A"
+    live = deploymentEnvironment "Live" { n = deploymentNode "N" { } }
+  }
+  views { styles { theme default } } configuration { scope none }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["a"]);
+    expect(opaqueBlocks.map((b) => b.name)).toEqual(["views", "configuration"]);
+    expect(infoBlocks).toHaveLength(1);
+  });
+
+  it("does not count braces in the comments of a script", () => {
+    const { model, parseErrors } = parse(`workspace {
+  !script groovy {
+    run() // a {
+    list { it } # {
+  }
+  model {
+    a = person "A"
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["a"]);
+  });
+});
+
 describe("Structurizr parser — hard-removed constructs", () => {
   it("reports `!ref` with the modern replacement hint", () => {
     const src = `workspace {
@@ -280,7 +340,7 @@ describe("Structurizr parser — hard-removed constructs", () => {
     const { parseErrors } = parse(src);
     const ext = parseErrors.find((e) => e.message.includes("!extend"));
     expect(ext).toBeDefined();
-    expect(ext?.message).toMatch(/workspace extends/);
+    expect(ext?.message).toMatch(/`!element`/);
   });
 
   it("reports `!constant` with rename hint to `!const`", () => {

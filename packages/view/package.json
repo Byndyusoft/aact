@@ -1,6 +1,6 @@
 {
   "name": "@aact/view",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Local architecture workbench for aact — browser-based live viewer of the normalised C4 Model.",
   "type": "module",
   "license": "GPL-3.0",
@@ -47,22 +47,22 @@
     "typecheck:ui": "tsc --noEmit -p ui/tsconfig.json"
   },
   "peerDependencies": {
-    "aact": "^3.2.0"
+    "aact": "^3.3.0"
   },
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@tsconfig/svelte": "^5.0.9",
-    "@xyflow/svelte": "^1.7.1",
+    "@xyflow/svelte": "^2.1.0",
     "aact": "workspace:^",
-    "elkjs": "^0.11.1",
-    "svelte": "^5.57.3",
-    "typescript": "5.9.3",
-    "vite": "^8.3.8"
+    "elkjs": "^0.12.2",
+    "svelte": "^5.63.0",
+    "typescript": "6.0.3",
+    "vite": "^8.4.6"
   },
   "dependencies": {
-    "chokidar": "^5.0.0",
+    "chokidar": "^6.0.1",
     "crossws": "^0.4.17",
-    "h3": "^2.0.8",
+    "h3": "^2.1.2",
     "listhen": "^1.10.1"
   }
 }

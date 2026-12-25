@@ -1,5 +1,12 @@
+import { ancestorsIn, buildParentIndex } from "./nesting";
 import { meaningfulTags } from "./tags";
-import type { Boundary, Element, Model, WorkspaceMetadata } from "./types";
+import type {
+  Boundary,
+  Element,
+  Model,
+  Relation,
+  WorkspaceMetadata,
+} from "./types";
 import type { ModelIssue } from "./validate";
 import { validateModel } from "./validate";
 
@@ -13,15 +20,59 @@ const withMeaningfulTags = (e: Element): Element =>
   Object.freeze({
     ...e,
     tags: Object.freeze(meaningfulTags(e.tags)),
-    relations: Object.freeze(
-      e.relations.map((r) =>
-        Object.freeze({ ...r, tags: Object.freeze(meaningfulTags(r.tags)) }),
-      ),
-    ),
+    relations: relationsWithMeaningfulTags(e.relations),
   });
 
-const boundaryWithMeaningfulTags = (b: Boundary): Boundary =>
-  Object.freeze({ ...b, tags: Object.freeze(meaningfulTags(b.tags)) });
+const relationsWithMeaningfulTags = (
+  relations: readonly Relation[],
+): readonly Relation[] =>
+  Object.freeze(
+    relations.map((r) =>
+      Object.freeze({ ...r, tags: Object.freeze(meaningfulTags(r.tags)) }),
+    ),
+  );
+
+const boundaryWithMeaningfulTags = ({ relations, ...b }: Boundary): Boundary =>
+  Object.freeze({
+    ...b,
+    tags: Object.freeze(meaningfulTags(b.tags)),
+    ...(relations && relations.length > 0
+      ? { relations: relationsWithMeaningfulTags(relations) }
+      : {}),
+  });
+
+/**
+ * Drops relations between a system or container and something nested in
+ * it. The whole does not depend on its own part, Structurizr rejects
+ * such a relation, and keeping it would read as a cycle.
+ */
+const withoutRelationsToOwnParts = (
+  input: ModelBuildInput,
+  issues: ModelIssue[],
+): Pick<ModelBuildInput, "elements" | "boundaries"> => {
+  const elementNames = new Set(input.elements.map((e) => e.name));
+  const parents = buildParentIndex(input.boundaries);
+  const contains = (outer: string, inner: string): boolean =>
+    !elementNames.has(outer) && ancestorsIn(parents, inner).includes(outer);
+  const clean = <T extends Element | Boundary>(node: T): T => {
+    const kept = node.relations?.filter((r) => {
+      if (!contains(node.name, r.to) && !contains(r.to, node.name)) return true;
+      issues.push({
+        kind: "relation-to-own-part",
+        from: node.name,
+        to: r.to,
+      });
+      return false;
+    });
+    return kept?.length === node.relations?.length
+      ? node
+      : { ...node, relations: kept };
+  };
+  return {
+    elements: input.elements.map((e) => clean(e)),
+    boundaries: input.boundaries.map((b) => clean(b)),
+  };
+};
 
 /**
  * Все loader'ы (PlantUML, Structurizr, Kubernetes, future Mermaid/Compose/
@@ -56,14 +107,13 @@ export interface ModelBuildResult {
 
 export const buildModel = (input: ModelBuildInput): ModelBuildResult => {
   const issues: ModelIssue[] = [...(input.preIssues ?? [])];
+  const { elements, boundaries } = withoutRelationsToOwnParts(input, issues);
 
   const elementMap: Record<string, Element> = Object.create(null) as Record<
     string,
     Element
   >;
-  for (const e of [...input.elements].toSorted((a, b) =>
-    a.name.localeCompare(b.name),
-  )) {
+  for (const e of elements.toSorted((a, b) => a.name.localeCompare(b.name))) {
     if (e.name in elementMap) {
       issues.push({ kind: "duplicate-element-name", name: e.name });
       continue;
@@ -75,9 +125,7 @@ export const buildModel = (input: ModelBuildInput): ModelBuildResult => {
     string,
     Boundary
   >;
-  for (const b of [...input.boundaries].toSorted((x, y) =>
-    x.name.localeCompare(y.name),
-  )) {
+  for (const b of boundaries.toSorted((x, y) => x.name.localeCompare(y.name))) {
     if (b.name in boundaryMap) {
       issues.push({ kind: "duplicate-boundary-name", name: b.name });
       continue;

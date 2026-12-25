@@ -361,3 +361,72 @@ describe("aact view geometry", () => {
     ).toBe("M 0 0 L 97 0 Q 100 0 100 3 L 100 3 Q 100 6 103 6 L 200 6");
   });
 });
+
+describe("relationships written on a system with containers", () => {
+  const nested: Model = {
+    elements: {
+      user: el("user", "Person", [{ to: "shop", tags: [] }]),
+      api: el("api", "Container", [
+        { to: "crm", tags: [] },
+        { to: "db", tags: [] },
+      ]),
+      db: el("db", "ContainerDb"),
+      crm_api: el("crm_api", "Container"),
+    },
+    boundaries: {
+      shop: {
+        name: "shop",
+        label: "Shop",
+        kind: "System",
+        tags: [],
+        elementNames: ["api", "db"],
+        boundaryNames: [],
+        relations: [{ to: "crm", tags: [] }],
+      },
+      crm: {
+        name: "crm",
+        label: "CRM",
+        kind: "System",
+        tags: [],
+        elementNames: ["crm_api"],
+        boundaryNames: [],
+      },
+    },
+    rootBoundaryNames: ["shop", "crm"],
+  };
+  const pairs = (
+    relations: readonly {
+      from: string;
+      to: string;
+      relations: readonly unknown[];
+    }[],
+  ) => relations.map((r) => `${r.from}->${r.to} x${r.relations.length}`).sort();
+
+  it("draws them between the systems, once", () => {
+    const { relations } = sliceModel(nested, [{ kind: "landscape" }]);
+    // shop -> crm is detailed by api -> crm.
+    expect(pairs(relations)).toEqual(["shop->crm x1", "user->shop x1"]);
+  });
+
+  it("shows only what is known about the inside of a scope", () => {
+    const { relations, neighbourBoundaries } = drillScope(nested, "shop");
+    expect(pairs(relations)).toEqual(["api->crm x1", "api->db x1"]);
+    expect(neighbourBoundaries.map((b) => b.name)).toEqual(["crm"]);
+  });
+
+  it("ends them at the frame of an expanded system", async () => {
+    const { edges, nodes } = await layoutNested(
+      nested,
+      new Set(["shop", "crm"]),
+    );
+    expect(edges.map((e) => `${e.source}->${e.target}`).sort()).toEqual([
+      "e:api->b:crm",
+      "e:api->e:db",
+      "e:user->b:shop",
+    ]);
+    for (const edge of edges) {
+      expect((edge.data as EdgeData).points?.length).toBeGreaterThan(1);
+    }
+    expect(nodes).toHaveLength(6);
+  });
+});

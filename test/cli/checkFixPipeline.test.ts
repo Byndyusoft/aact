@@ -135,7 +135,12 @@ describe("check --fix — a fix lands whole or not at all", () => {
     expect(after).not.toContain("orphan");
     expect(result.data.fixesApplied?.count).toBe(1);
     expect(result.data.fixesApplied?.skipped).toEqual([
-      { index: 1, ruleId: "second", description: "second fix" },
+      {
+        index: 1,
+        ruleId: "second",
+        description: "second fix",
+        fixableOnRerun: false,
+      },
     ]);
     const conflicts = result.diagnostics?.filter(
       (d) => d.kind === "fix.editConflict",
@@ -336,6 +341,36 @@ describe("check --fix — CRLF sources", () => {
       fix: true,
     });
     expect(await readFile(file, "utf8")).not.toContain("\r");
+  });
+});
+
+describe("check --fix — a UTF-8 BOM", () => {
+  it.each([
+    [
+      "a.puml",
+      '@startuml\nContainer(orders, "Orders")\nContainerDb(orders_db, "DB")\nRel(orders, orders_db, "reads")\n@enduml\n',
+    ],
+    [
+      "a.dsl",
+      'workspace {\n  model {\n    s = softwareSystem "Shop" {\n      orders = container "Orders"\n      orders_db = container "DB" "" "" "Database"\n      orders -> orders_db "reads"\n    }\n  }\n}\n',
+    ],
+  ])("keeps it in %s and still lands every edit", async (name, text) => {
+    const file = path.join(dir, name);
+    await writeFile(file, `\uFEFF${text}`);
+    const result = await executeCheck(
+      {
+        source: {
+          type: name.endsWith(".dsl") ? "structurizr" : "plantuml",
+          path: file,
+        },
+        rules: { crud: true },
+      },
+      { fix: true },
+    );
+    expect(result.exitCode).toBe(0);
+    const after = await readFile(file, "utf8");
+    expect(after.startsWith("\uFEFF")).toBe(true);
+    expect(after).toContain("orders_repo");
   });
 });
 
@@ -983,5 +1018,385 @@ describe("check --fix — the source must stay what the model was built from", (
       executeCheck(pumlConfig(file, { rules: { crud: true } }), { fix: true }),
     ).rejects.toMatchObject({ kind: "fix.sourceNotUtf8" });
     expect((await readFile(file)).equals(before)).toBe(true);
+  });
+});
+
+describe("check --fix — constructs made by a macro", () => {
+  it("fixes declarations and leaves the macro and its calls alone", async () => {
+    const macro = [
+      "!procedure $svc($id)",
+      'Container($id, "$id", "Go")',
+      'ContainerDb($id##_db, "$id DB", "PostgreSQL")',
+      'Rel($id, $id##_db, "Reads")',
+      "!endprocedure",
+      '$svc("orders")',
+      "",
+    ].join("\n");
+    const file = await source(
+      "a.puml",
+      `${macro}Container(plain, "Plain")\nContainerDb(plain_db, "DB")\nRel(plain, plain_db, "reads")\n`,
+    );
+    const result = await executeCheck(
+      pumlConfig(file, { rules: { crud: true } }),
+      { fix: true },
+    );
+    expect(result.data.fixesApplied?.count).toBe(1);
+    const after = await readFile(file, "utf8");
+    expect(after).toContain(macro);
+    expect(after).toContain("Rel(plain, plain_repo");
+    expect(result.data.violations.map((v) => v.target)).toEqual(["orders"]);
+  });
+});
+
+describe("check --fix — systems and containers with nested elements", () => {
+  const fixed = async (
+    name: string,
+    text: string,
+    rules: AactConfig["rules"],
+  ) => {
+    const file = await source(name, text);
+    const type = name.endsWith(".puml") ? "plantuml" : "structurizr";
+    const result = await executeCheck(
+      { source: { type, path: file }, rules },
+      { fix: true },
+    );
+    return {
+      text: await readFile(file, "utf8"),
+      skipped: (result.diagnostics ?? [])
+        .filter((d) => d.kind === "fix.skipped")
+        .map((d) => d.message),
+    };
+  };
+
+  it("applies a fix that changes a relations-not-detailed hint", async () => {
+    const { text } = await fixed(
+      "a.puml",
+      `System_Boundary(shop, "Shop") {
+  Container_Boundary(api, "API") {
+    Component(ctrl, "Controller")
+  }
+  Container(repo, "Repo", $tags="repo")
+  Boundary(store, "Store") {
+    ContainerDb(shop_db, "Shop DB")
+  }
+}
+Rel(repo, shop_db, "reads", "SQL")
+Rel(api, store, "reads", "SQL")
+Rel(ctrl, shop_db, "reads", "SQL")
+`,
+      { crud: true },
+    );
+    expect(text).toContain("Rel(ctrl, repo,");
+    expect(text).toContain('Rel(api, store, "reads", "SQL")');
+  });
+
+  it("points at an ACL drawn with its components instead of adding one", async () => {
+    const before = `Container(orders, "Orders")
+Container_Boundary(crm_acl, "CRM ACL", $tags="acl") {
+  Component(client, "Client")
+}
+System_Ext(crm, "CRM")
+Rel(orders, crm, "x")
+Rel(client, crm, "calls", "HTTPS")
+`;
+    const { text, skipped } = await fixed("b.puml", before, { acl: true });
+    expect(text).toContain(before);
+    expect(skipped).toEqual([
+      expect.stringContaining('"crm_acl" already fronts crm'),
+    ]);
+  });
+
+  it("does not declare an ACL under the name of a boundary", async () => {
+    const { text, skipped } = await fixed(
+      "c.puml",
+      `Container(orders, "Orders")
+System_Boundary(crm_acl, "Something else") {
+  Container(x, "X")
+}
+System_Ext(crm, "CRM")
+Rel(orders, crm, "x")
+`,
+      { acl: { tag: "adapter", namePatterns: [] } },
+    );
+    expect(text.match(/crm_acl/g)).toHaveLength(1);
+    expect(skipped).toEqual([expect.stringContaining("already exists")]);
+  });
+
+  it("says so when the external system has containers", async () => {
+    const { skipped } = await fixed(
+      "d.dsl",
+      `workspace {
+  model {
+    crm = softwareSystem "CRM" "" "External" {
+      web = container "Web"
+    }
+    orders = softwareSystem "Orders"
+    orders -> crm "Syncs"
+  }
+}
+`,
+      { acl: true },
+    );
+    expect(skipped).toEqual([expect.stringContaining("skipping orders → crm")]);
+  });
+
+  it("declares a new ACL next to the container, not inside another", async () => {
+    const { text } = await fixed(
+      "e.dsl",
+      `workspace {
+  model {
+    crm = softwareSystem "CRM" "" "External"
+    shop = softwareSystem "Shop" {
+      api = container "API" {
+        ctl = component "Controller"
+      }
+      web = container "Web"
+    }
+    ctl -> crm "Reads"
+    web -> crm "Reads"
+  }
+}
+`,
+      { acl: true },
+    );
+    expect(text).toContain('      crm_acl = container "CRM ACL"');
+    expect(text).toContain("ctl -> crm_acl");
+    expect(text).toContain("web -> crm_acl");
+  });
+
+  it("reuses an ACL although the provider calls the service back", async () => {
+    const { text, skipped } = await fixed(
+      "i.puml",
+      `Container(a, "A")
+Container(pay, "Pay", $tags="acl")
+System_Ext(stripe, "Stripe")
+Rel(pay, stripe, "pays")
+Rel(stripe, a, "webhook")
+Rel(pay, a, "events", $tags="async")
+Rel(a, stripe, "refunds")
+`,
+      { acl: true, acyclic: true },
+    );
+    expect(skipped).toEqual([]);
+    expect(text).toContain('Rel(a, pay, "refunds")');
+  });
+
+  it("gives one name to one new repo only", async () => {
+    const { text } = await fixed(
+      "j.puml",
+      `Container(a, "A")
+Container(b, "B")
+ContainerDb(orders_db, "O")
+ContainerDb(orders_database, "O2")
+Rel(a, orders_db, "x")
+Rel(b, orders_database, "x")
+`,
+      { crud: true },
+    );
+    expect(text.match(/Container\(orders_repo/g)).toHaveLength(1);
+    expect(text).toContain('Rel(b, orders_database, "x")');
+  });
+
+  it("writes one relation from the ACL for callers that want the same", async () => {
+    const { text } = await fixed(
+      "n.dsl",
+      `workspace {
+  model {
+    stripe = softwareSystem "Stripe" "" "External"
+    shop = softwareSystem "Shop" {
+      a = container "A"
+      b = container "B"
+      c = container "C"
+      d = container "D"
+    }
+    a -> stripe "Pays" "HTTPS"
+    b -> stripe "Pays" "HTTPS"
+    c -> stripe "Pays" "gRPC"
+    d -> stripe "Refunds"
+  }
+}
+`,
+      { acl: true },
+    );
+    const onward = text.match(/stripe_acl -> stripe .*/g);
+    expect(onward).toEqual([
+      'stripe_acl -> stripe "Pays" "HTTPS"',
+      'stripe_acl -> stripe "Pays (gRPC)" "gRPC"',
+      'stripe_acl -> stripe "Refunds"',
+    ]);
+    expect(text.match(/[abcd] -> stripe_acl/g)).toHaveLength(4);
+  });
+
+  it.each([{ crud: true }, { dbPerService: true }])(
+    "does not repeat a relation the caller already has: %o",
+    async (rules) => {
+      const { text } = await fixed(
+        "o.dsl",
+        `workspace {
+  model {
+    shop = softwareSystem "Shop" {
+      api = container "API"
+      orders_repo = container "Repo" "" "" "repo"
+      db = container "DB" "" "PostgreSQL"
+    }
+    api -> orders_repo "Reads"
+    api -> db "Reads" "SQL"
+    orders_repo -> db "Reads" "SQL"
+  }
+}
+`,
+        rules,
+      );
+      expect(text.match(/api -> orders_repo "Reads"/g)).toHaveLength(1);
+      expect(text).not.toContain("api -> db");
+    },
+  );
+
+  it("keeps a new repo together with every fix that calls it", async () => {
+    // The ACL and the repo both go right after `storage`; one has to wait,
+    // and whoever calls the repo waits with it.
+    const { text, skipped } = await fixed(
+      "k.puml",
+      `System_Ext(billing, "Billing")
+Container(a, "A")
+Container(b, "B")
+ContainerDb(journal, "Journal")
+ContainerDb(aggregate_storage, "Storage")
+Rel(a, journal, "stores")
+Rel(a, aggregate_storage, "updates")
+Rel(b, aggregate_storage, "recomputes")
+Rel(aggregate_storage, billing, "provides")
+`,
+      { acl: true, crud: true },
+    );
+    expect(text).toContain("billing_acl");
+    const declares = text.includes("Container(aggregate_storage_repo");
+    expect(/Rel\([ab], aggregate_storage_repo/.test(text)).toBe(declares);
+    expect(skipped).toEqual([]);
+  });
+
+  it.each([
+    ["a name with spaces", "Service 1 Database"],
+    ["a name that looks like an identifier", "Database"],
+  ])("does not refer to an element without one: %s", async (_, label) => {
+    const dsl = `workspace {
+  model {
+    shop = softwareSystem "Shop" {
+      api = container "API"
+      container "${label}" {
+        api -> this "Reads"
+      }
+    }
+  }
+}
+`;
+    const { text, skipped } = await fixed("l.dsl", dsl, { crud: true });
+    expect(text).toBe(dsl);
+    expect(skipped).toEqual([
+      expect.stringContaining(`"${label}" is declared without an identifier`),
+    ]);
+  });
+
+  it.each(["api -> db", "db -> api", "1: api -> db"])(
+    "does not take away a relation a dynamic view shows: %s",
+    async (step) => {
+      const dsl = `workspace {
+  model {
+    shop = softwareSystem "Shop" {
+      api = container "API" {
+        ctl = component "Controller"
+      }
+      web = container "Web"
+      db = container "DB" "" "PostgreSQL"
+      logs = container "Logs" "" "PostgreSQL"
+    }
+    ctl -> db "Reads"
+    web -> logs "Writes"
+  }
+  views {
+    # dynamic shop { web -> logs }
+    dynamic shop "Sign in" "How {it} works" {
+      ${step} "select -> from"
+    }
+  }
+}
+`;
+      const { text, skipped } = await fixed("m.dsl", dsl, { crud: true });
+      expect(text).toContain('ctl -> db "Reads"');
+      expect(text).toContain('web -> logs_repo "Writes"');
+      expect(skipped).toEqual([
+        expect.stringContaining('a dynamic view shows "ctl -> db"'),
+      ]);
+    },
+  );
+
+  it("puts an ACL shared by two containers next to them", async () => {
+    const { text } = await fixed(
+      "h.dsl",
+      `workspace {
+  model {
+    crm = softwareSystem "CRM" "" "External"
+    shop = softwareSystem "Shop" {
+      api = container "API" {
+        ctl = component "Controller"
+      }
+      web = container "Web" {
+        page = component "Page"
+      }
+    }
+    api -> web "Renders"
+    ctl -> crm "Reads"
+    page -> crm "Reads"
+  }
+}
+`,
+      { acl: true, acyclic: true },
+    );
+    expect(text).toContain('\n      crm_acl = container "CRM ACL"');
+    expect(text).toContain("ctl -> crm_acl");
+    expect(text).toContain("page -> crm_acl");
+    expect(text.indexOf("crm_acl =")).toBeLessThan(
+      text.indexOf("ctl -> crm_acl"),
+    );
+  });
+
+  it.each([
+    ["one that calls the system", 'Rel(crm_acl, crm, "calls")\n'],
+    ["one known by its name", ""],
+  ])("does not close a cycle through an ACL — %s", async (_, calls) => {
+    const { text, skipped } = await fixed(
+      "f.puml",
+      `Container(orders, "Orders")
+Container(crm_acl, "CRM ACL", $tags="acl")
+System_Ext(crm, "CRM")
+Rel(orders, crm, "x")
+Rel(crm_acl, orders, "notifies")
+${calls}`,
+      { acl: true },
+    );
+    expect(text).toContain('Rel(orders, crm, "x")');
+    expect(skipped).toEqual([
+      expect.stringContaining("would create a dependency cycle"),
+    ]);
+  });
+
+  it("does not close a cycle through the container around a repo", async () => {
+    const { text, skipped } = await fixed(
+      "g.puml",
+      `Container(web, "Web")
+Container_Boundary(core, "Core") {
+  Component(core_repo, "Repo", $tags="repo")
+}
+ContainerDb(core_db, "DB")
+Rel(core, web, "notifies")
+Rel(core_repo, core_db, "SQL")
+Rel(web, core_db, "SQL")
+`,
+      { crud: true },
+    );
+    expect(text).toContain('Rel(web, core_db, "SQL")');
+    expect(skipped).toEqual([
+      expect.stringContaining("would create a dependency cycle"),
+    ]);
   });
 });

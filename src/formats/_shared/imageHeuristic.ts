@@ -1,4 +1,5 @@
 import type { ElementKind } from "../../model";
+import { interpolate } from "./interpolate";
 
 /**
  * Container-image → C4 ElementKind эвристика.
@@ -157,23 +158,20 @@ export interface CompiledPattern {
 const escapeRegex = (input: string): string =>
   input.replaceAll(/[.+?^${}()|[\]\\]/g, String.raw`\$&`);
 
-const compilePattern = (
-  pattern: string,
-  kind: ElementKind,
-): CompiledPattern => {
-  if (!pattern.includes("*")) {
-    return Object.freeze({ pattern, kind });
-  }
-  const regexSrc = `^${pattern
-    .split("*")
-    .map((segment) => escapeRegex(segment))
-    .join(".*")}$`;
-  return Object.freeze({
-    pattern,
-    kind,
-    regex: new RegExp(regexSrc),
-  });
-};
+const globRegex = (pattern: string): RegExp =>
+  new RegExp(
+    `^${pattern
+      .split("*")
+      .map((segment) => escapeRegex(segment))
+      .join(".*")}$`,
+  );
+
+const compilePattern = (pattern: string, kind: ElementKind): CompiledPattern =>
+  Object.freeze(
+    pattern.includes("*")
+      ? { pattern, kind, regex: globRegex(pattern) }
+      : { pattern, kind },
+  );
 
 /**
  * Объединяет user patterns с defaults. User patterns идут ПЕРВЫМИ —
@@ -230,16 +228,8 @@ export const inferKindFromImage = (
  * Glob pattern matcher для skip / других name-based filter'ов.
  * Шарит ту же `*` семантику что и imageHeuristic.
  */
-export const matchesGlob = (input: string, pattern: string): boolean => {
-  if (!pattern.includes("*")) return input === pattern;
-  const regex = new RegExp(
-    `^${pattern
-      .split("*")
-      .map((segment) => escapeRegex(segment))
-      .join(".*")}$`,
-  );
-  return regex.test(input);
-};
+export const matchesGlob = (input: string, pattern: string): boolean =>
+  pattern.includes("*") ? globRegex(pattern).test(input) : input === pattern;
 
 /* ------------------------------------------------------------------ */
 /*  Image string parsing                                              */
@@ -279,21 +269,15 @@ export interface ParsedImage {
   readonly digest: string;
 }
 
-const ENV_VAR_RE = /^\$\{([A-Z0-9_]+)(?::-([^}]*))?\}$/i;
+const WHOLE_VAR_RE = /^\$(?:(\w+)|\{(\w+)\})$/u;
 
 /**
- * Развёрнутая обработка env-var interpolation (compose-specific
- * нотация, но безвредна для k8s — там просто not-match):
- *   `${POSTGRES_IMAGE:-postgres:13}` → `postgres:13`
- *   `${POSTGRES_IMAGE}`              → `postgres_image` (lowercased
- *                                       var name fallback)
+ * A ref that is nothing but one variable without a default
+ * (`${POSTGRES_IMAGE}`) still hints at the image by its name.
  */
-const expandEnvVar = (input: string): string => {
-  const m = ENV_VAR_RE.exec(input.trim());
-  if (!m) return input;
-  const [, varName, defaultValue] = m;
-  if (defaultValue && defaultValue.length > 0) return defaultValue;
-  return (varName ?? "").toLowerCase();
+const expandWholeVar = (ref: string): string => {
+  const whole = WHOLE_VAR_RE.exec(ref);
+  return whole ? (whole[1] ?? whole[2]).toLowerCase() : ref;
 };
 
 const KNOWN_REGISTRY_HOSTS: readonly string[] = Object.freeze([
@@ -320,8 +304,15 @@ const hasRegistryPrefix = (firstSegment: string): boolean => {
  * Парсит image ref в структурированную форму. Безопасна на любом
  * input'е (env-var interp, malformed strings) — никогда не бросает.
  */
-export const parseImage = (input: string): ParsedImage => {
-  const expanded = expandEnvVar(input);
+export const parseImage = (input: string): ParsedImage =>
+  Object.freeze({
+    ...parseInterpolatedImage(interpolate(input)),
+    raw: input,
+  });
+
+/** `parseImage` for a ref whose variables are already replaced. */
+export const parseInterpolatedImage = (input: string): ParsedImage => {
+  const expanded = expandWholeVar(input.trim());
   const raw = input;
 
   // Split digest (`@sha256:...`) сначала — `@` гарантированно
@@ -364,6 +355,11 @@ export const parseImage = (input: string): ParsedImage => {
     digest,
   });
 };
+
+/** A bare technology label (`PostgreSQL`, `Node.js`) isn't an image; only
+ *  treat it as one when it carries an image marker (`:tag` or `registry/`). */
+export const looksLikeImage = (tech: string): boolean =>
+  !tech.includes(" ") && (tech.includes(":") || tech.includes("/"));
 
 /**
  * Human-friendly technology string без digest:

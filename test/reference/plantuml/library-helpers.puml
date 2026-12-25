@@ -1,0 +1,23 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+!unquoted procedure Rel_R_Dashed($from, $to, $label, $techn="", $descr="", $sprite="", $tags="", $link="")
+$getRel($right("-","..>>"), $from, $to, $label, $techn, $descr, $sprite, $tags, $link)
+!endprocedure
+!unquoted procedure BiRel_U_Dashed($from, $to, $label, $techn="", $descr="", $sprite="", $tags="", $link="")
+  $getRel($up("<<..","..>>"), $from, $to, $label, $techn, $descr, $sprite, $tags, $link)
+!endprocedure
+!unquoted procedure System1C($alias, $label, $descr="", $sprite="", $tags="", $link="", $type="", $baseShape="rectangle")
+  ' $type reuses $techn definition of $tags
+  $getElementLine($baseShape, "system_1C", $alias, $label, $type, $descr, $sprite, $tags, $link)
+!endprocedure
+!unquoted procedure Store($alias, $label, $techn="")
+  $getElementLine("database", "external_container", $alias, $label, $techn, "", "", "", "")
+!endprocedure
+Container(web, "Web")
+Container(api, "API", "Go")
+System1C(erp, "1C: ERP (main)", "Keeps, books", $tags="core")
+Store(store, "Store", "SQL")
+Rel_R_Dashed(web, api, "events (all)", "Kafka", $descr="nightly")
+BiRel_U_Dashed(api, erp, "both, ways")
+Rel_R_Dashed(erp, store, "")
+@enduml

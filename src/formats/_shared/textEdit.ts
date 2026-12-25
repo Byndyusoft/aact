@@ -32,27 +32,3 @@ export const lineIndent = (source: string, offset: number): string => {
   const lineStart = source.lastIndexOf("\n", offset - 1) + 1;
   return /^[ \t]*/.exec(source.slice(lineStart, offset))?.[0] ?? "";
 };
-
-/**
- * Offsets (relative to `text`) of the characters `predicate` accepts,
- * skipping everything inside `"…"` strings. `escapes` says whether a
- * backslash escapes the next character inside a string.
- */
-export const offsetsOutsideQuotes = (
-  text: string,
-  escapes: boolean,
-): number[] => {
-  const out: number[] = [];
-  let inString = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inString) {
-      if (escapes && ch === "\\") i++;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') inString = true;
-    else out.push(i);
-  }
-  return out;
-};

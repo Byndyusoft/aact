@@ -69,6 +69,10 @@ const CAPABILITIES_MATRIX: ReadonlyArray<{
       "compose.yml",
       "docker-compose.yaml",
       "docker-compose.yml",
+      "compose[.-]*.yaml",
+      "compose[.-]*.yml",
+      "docker-compose[.-]*.yaml",
+      "docker-compose[.-]*.yml",
     ],
   },
 ];

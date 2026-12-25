@@ -40,7 +40,11 @@ if (canLoad(format)) {
 ```
 
 `Model` — это `elements` / `boundaries` (Record по имени) + `rootBoundaryNames`.
-Помощники `allElements(model)` / `allBoundaries(model)` дают плоские массивы.
+Связи лежат в `relations` элемента, а если связь написана на системе или контейнере
+со вложенными элементами — в `relations` boundary. `Relation.to` может быть и тем, и
+другим.
+Помощники `allElements(model)` / `allBoundaries(model)` дают плоские массивы, а
+`allRelations(model)` — все связи сразу.
 
 ## Прогнать встроенное правило
 

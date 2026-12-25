@@ -3,10 +3,15 @@ import { tmpdir } from "node:os";
 
 import path from "pathe";
 
+import { generate as generateCompose } from "../../src/formats/compose/generate";
+import { load as loadCompose } from "../../src/formats/compose/load";
+import { generate as generateKubernetes } from "../../src/formats/kubernetes/generate";
+import { load as loadKubernetes } from "../../src/formats/kubernetes/load";
 import { load as loadPlantuml } from "../../src/formats/plantuml/load";
 import { load as loadStructurizr } from "../../src/formats/structurizr/load";
 import type { Element, Model, Relation } from "../../src/model";
 import { allElements } from "../../src/model";
+import { makeModel } from "../helpers/makeModel";
 
 /**
  * F4 — same architecture в PUML и Structurizr должна produce equivalent
@@ -444,5 +449,84 @@ describe("Cross-format Model equivalence (F4)", () => {
     expect([...pumlModel.elements.svc.tags].toSorted()).toEqual(
       [...structModel.elements.svc.tags].toSorted(),
     );
+  });
+});
+
+describe("a tag with a plus", () => {
+  const tags = ["C++", "a+b"];
+
+  it("is one tag in workspace.json", async () => {
+    const file = await writeStructurizr("plus", {
+      model: {
+        softwareSystems: [{ id: "1", name: "S", tags: tags.join(",") }],
+      },
+    });
+    const { model } = await loadStructurizr(file);
+    expect(allElements(model)[0].tags).toEqual(tags);
+  });
+
+  it.each([
+    ["compose", generateCompose, loadCompose],
+    ["kubernetes", generateKubernetes, loadKubernetes],
+  ])("survives generate and load of %s", async (name, generate, load) => {
+    const { files } = generate(
+      makeModel({ elements: [{ name: "api", tags, technology: "Go" }] }),
+    );
+    const file = path.join(tmpDir, `plus-${name}.yaml`);
+    await writeFile(file, files[0].content, "utf8");
+    const { model } = await load(file);
+    expect(model.elements.api.tags).toEqual(tags);
+  });
+
+  it("is two in PlantUML", async () => {
+    const file = await writePuml(
+      "plus",
+      '@startuml\nContainer(a, "A", $tags="x+y")\n@enduml',
+    );
+    const { model } = await loadPlantuml(file);
+    expect(model.elements.a.tags).toEqual(["x", "y"]);
+  });
+});
+
+describe("a tag with a comma", () => {
+  it.each([
+    ["compose", generateCompose, loadCompose],
+    ["kubernetes", generateKubernetes, loadKubernetes],
+  ])(
+    "stays one tag in %s, and generate says how",
+    async (name, generate, load) => {
+      const { files, issues } = generate(
+        makeModel({
+          elements: [
+            { name: "api", tags: ["a,b", "c"] },
+            { name: "web", tags: ["c"] },
+          ],
+        }),
+      );
+      expect(issues).toEqual([
+        {
+          source: name,
+          code: "tags-renamed",
+          message: expect.stringContaining("api (`a,b` as `a_b`)") as string,
+          subjects: ["api"],
+        },
+      ]);
+      const file = path.join(tmpDir, `comma-${name}.yaml`);
+      await writeFile(file, files[0].content, "utf8");
+      const { model } = await load(file);
+      expect(model.elements.api.tags).toEqual(["a_b", "c"]);
+    },
+  );
+
+  it("is reported for a namespace", () => {
+    const { issues } = generateKubernetes(
+      makeModel({
+        elements: [{ name: "api" }],
+        boundaries: [{ name: "shop", elementNames: ["api"], tags: ["a,b"] }],
+      }),
+    );
+    expect(issues?.map((i) => [i.code, i.subjects])).toEqual([
+      ["tags-renamed", ["shop"]],
+    ]);
   });
 });

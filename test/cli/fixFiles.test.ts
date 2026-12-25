@@ -19,6 +19,7 @@ import {
   withInterruptRestore,
   writeFileAtomic,
 } from "../../src/cli/fixFiles";
+import { canSymlink } from "../helpers/canSymlink";
 
 let dir: string;
 beforeEach(async () => {
@@ -70,15 +71,18 @@ describe("writeFileAtomic", () => {
     },
   );
 
-  it("writes through a symlink, keeping the link", async () => {
-    const target = path.join(dir, "real.puml");
-    const link = path.join(dir, "link.puml");
-    await writeFile(target, "old");
-    await symlink(target, link);
-    await writeFileAtomic(link, "new");
-    expect((await lstat(link)).isSymbolicLink()).toBe(true);
-    expect(await readFile(target, "utf8")).toBe("new");
-  });
+  it.skipIf(!canSymlink)(
+    "writes through a symlink, keeping the link",
+    async () => {
+      const target = path.join(dir, "real.puml");
+      const link = path.join(dir, "link.puml");
+      await writeFile(target, "old");
+      await symlink(target, link);
+      await writeFileAtomic(link, "new");
+      expect((await lstat(link)).isSymbolicLink()).toBe(true);
+      expect(await readFile(target, "utf8")).toBe("new");
+    },
+  );
 
   it("creates a file that doesn't exist yet", async () => {
     const file = path.join(dir, "new.puml");

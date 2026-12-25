@@ -1,3 +1,5 @@
+import { fc, test } from "@fast-check/vitest";
+
 import { acyclicRule } from "../../src/rules";
 import { makeModel } from "../helpers/makeModel";
 
@@ -146,6 +148,53 @@ describe("acyclicRule — only our own software, async breaks cycles", () => {
       ],
     });
     expect(acyclicRule.check(model)).toEqual([]);
+  });
+
+  test.prop([fc.option(fc.boolean(), { nil: undefined })])(
+    "async relations count only with includeAsync (default false)",
+    (includeAsync) => {
+      const model = makeModel({
+        elements: [
+          { name: "orders", relations: [{ to: "billing", tags: ["async"] }] },
+          { name: "billing", relations: [{ to: "orders", tags: ["async"] }] },
+        ],
+      });
+      expect(
+        acyclicRule.check(model, { includeAsync }).map((v) => v.message),
+      ).toEqual(
+        includeAsync
+          ? ["participates in a dependency cycle: billing → orders → billing"]
+          : [],
+      );
+    },
+  );
+
+  it("includeAsync sees ping-pong through a broker, still not people / external systems", () => {
+    const model = makeModel({
+      elements: [
+        { name: "a", relations: [{ to: "broker", tags: ["async"] }] },
+        {
+          name: "broker",
+          kind: "ContainerQueue",
+          relations: [
+            { to: "a", tags: ["async"] },
+            { to: "b", tags: ["async"] },
+          ],
+        },
+        { name: "b", relations: [{ to: "broker", tags: ["async"] }] },
+        { name: "c", relations: [{ to: "ext", tags: ["async"] }] },
+        {
+          name: "ext",
+          external: true,
+          relations: [{ to: "c", tags: ["async"] }],
+        },
+      ],
+    });
+    expect(
+      acyclicRule.check(model, { includeAsync: true }).map((v) => v.message),
+    ).toEqual([
+      "participates in a dependency cycle: a → broker → a; 3 elements depend on each other: a, b, broker",
+    ]);
   });
 
   it("a sync cycle between our containers is still reported", () => {

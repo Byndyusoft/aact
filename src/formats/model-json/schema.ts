@@ -51,6 +51,7 @@ const SourceLocationSchema = v.object({
   file: v.string(),
   start: SourcePositionSchema,
   end: SourcePositionSchema,
+  generated: v.optional(v.literal(true)),
 });
 
 const PropertiesSchema = v.record(v.string(), v.string());
@@ -87,10 +88,13 @@ const BoundarySchema = v.object({
   name: v.optional(v.string()),
   label: v.optional(v.string()),
   kind: v.picklist(BOUNDARY_KINDS),
+  role: v.optional(v.picklist(["database", "queue"])),
+  technology: v.optional(v.string()),
   description: v.optional(v.string()),
   tags: StringList,
   elementNames: StringList,
   boundaryNames: StringList,
+  relations: v.optional(v.array(RelationSchema)),
   link: v.optional(v.string()),
   properties: v.optional(PropertiesSchema),
   sourceLocation: v.optional(SourceLocationSchema),
@@ -121,7 +125,7 @@ const describe = (value: unknown): string => {
   return typeof value === "object" ? "an object" : typeof value;
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** `a.b` for identifier-like keys, `a["x y"]` otherwise. */

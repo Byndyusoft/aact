@@ -145,7 +145,7 @@
       "properties": {
         "to": {
           "type": "string",
-          "description": "Имя целевого element. Lookup через `model.elements[rel.to]` или helper `targetOf(model, rel)`."
+          "description": "Name of the target: an element (`model.elements[rel.to]`, helper `targetOf(model, rel)`) or, when the target has nested elements, a boundary (`model.boundaries[rel.to]`)."
         },
         "description": {
           "type": "string",
@@ -203,6 +203,11 @@
         },
         "end": {
           "$ref": "#/definitions/SourcePosition"
+        },
+        "generated": {
+          "type": "boolean",
+          "const": true,
+          "description": "The construct was produced by a macro or a loop, so the range is the code that produced it (`$service(\"orders\")`), not a declaration that can be edited on its own. `check --fix` leaves such constructs alone."
         }
       },
       "required": [
@@ -236,6 +241,18 @@
     "Boundary": {
       "type": "object",
       "properties": {
+        "role": {
+          "type": "string",
+          "enum": [
+            "database",
+            "queue"
+          ],
+          "description": "What a container with nested elements is, when it is a store: a database drawn with its tables, a queue with its topics. Its kind is `Container` all the same. Loaders tell it the way they tell `ContainerDb` and `ContainerQueue`."
+        },
+        "technology": {
+          "type": "string",
+          "description": "Technology of a container that has nested elements."
+        },
         "name": {
           "type": "string"
         },
@@ -268,6 +285,13 @@
             "type": "string"
           },
           "description": "Имена вложенных boundaries. Lookup через `model.boundaries[name]`."
+        },
+        "relations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Relation"
+          },
+          "description": "Relations written on the system or container itself although it has nested elements (`shop -> stripe` where `shop` has containers). Absent when there are none."
         },
         "link": {
           "type": "string"

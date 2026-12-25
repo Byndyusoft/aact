@@ -1,0 +1,43 @@
+{
+  "model": {
+    "people": [
+      {
+        "id": "1",
+        "name": "User",
+        "properties": {
+          "structurizr.dsl.identifier": "user"
+        },
+        "relationships": [
+          {
+            "description": "uses",
+            "destinationId": "3",
+            "id": "4",
+            "sourceId": "1",
+            "tags": "Relationship"
+          }
+        ],
+        "tags": "Element,Person"
+      }
+    ],
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "id": "3",
+            "name": "API",
+            "properties": {
+              "structurizr.dsl.identifier": "api"
+            },
+            "tags": "Element,Container"
+          }
+        ],
+        "id": "2",
+        "name": "Shop",
+        "properties": {
+          "structurizr.dsl.identifier": "shop"
+        },
+        "tags": "Element,Software System,calls-shop"
+      }
+    ]
+  }
+}

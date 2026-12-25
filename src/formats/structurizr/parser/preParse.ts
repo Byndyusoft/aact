@@ -28,8 +28,9 @@ import type { TokenType } from "chevrotain";
 import { tokenMatcher } from "chevrotain";
 
 import type { SourceLocation } from "../../../model";
-import { unwrapStringLiteral } from "./strings";
+import { tokenText } from "./strings";
 import {
+  ArchetypeRelationship,
   Archetypes,
   BangAdrs,
   BangComponents,
@@ -39,11 +40,13 @@ import {
   BangElementSelector,
   BangElementsSelector,
   BangExtendHardError,
+  BangInclude,
   BangPlugin,
   BangRefHardError,
   BangRelationshipSelector,
   BangRelationshipsSelector,
   BangScript,
+  BareWord,
   Branding,
   Component,
   Configuration,
@@ -53,30 +56,45 @@ import {
   DeploymentGroup,
   DeploymentNode,
   Description,
+  DIRECTIVES,
   Element,
   EnterpriseHardError,
   Equals,
+  Extends,
   Group,
   HealthCheck,
   Identifier,
+  ImpliedRelationships,
   InfrastructureNode,
   InstanceOf,
   LBrace,
+  Model,
+  Name,
+  NoRelationship,
   Person,
   Perspectives,
   Properties,
   RBrace,
+  Relationship,
   SoftwareSystem,
   SoftwareSystemInstance,
   StringLiteral,
+  StructurizrLexer,
   Styles,
   Tag,
   Tags,
   Technology,
   Terminology,
+  TextBlock,
   Theme,
   Themes,
+  This,
+  Url,
+  UrlLiteral,
+  Value,
   Views,
+  Word,
+  Workspace,
 } from "./tokens";
 
 export interface OpaqueBlock {
@@ -109,6 +127,11 @@ export interface ArchetypeAlias {
   readonly defaults: ArchetypeDefaults;
 }
 
+/** A kind keyword or an arrow with the defaults of its archetype. */
+export interface ArchetypedToken extends IToken {
+  readonly archetypeDefaults?: ArchetypeDefaults;
+}
+
 export interface ArchetypeDefaults {
   readonly description?: string;
   readonly technology?: string;
@@ -139,7 +162,7 @@ export interface ParsedInfoBlock {
   readonly range: SourceLocation;
 }
 
-const OPAQUE_KEYWORDS = [
+const OPAQUE_KEYWORDS = new Set<TokenType>([
   Views,
   Styles,
   Configuration,
@@ -148,11 +171,8 @@ const OPAQUE_KEYWORDS = [
   Themes,
   Theme,
   // `archetypes { ... }` block — reference declares alias→base-kind
-  // mappings with default positional values here. aact strips the
-  // block so archetype-bearing fixtures parse; alias usages
-  // (`<alias> <id> "name"`) in the model body remain unrecognised by
-  // the grammar today (the inverse declaration form requires bigger
-  // grammar surgery — documented as a known gap in grammar.md).
+  // mappings with default positional values here. By the time the block
+  // is stripped `extractAndApplyArchetypes` has read it.
   Archetypes,
   // Block-form `!directives`: each opens a `{ ... }` body that the
   // linter does not interpret. Reference grammar lets these appear at
@@ -161,18 +181,7 @@ const OPAQUE_KEYWORDS = [
   BangScript,
   BangPlugin,
   BangComponents,
-  // Selector blocks (`!element <ref> { ... }`, `!relationship <ref>
-  // { ... }`, and the plural `!elements` / `!relationships` with
-  // selector expressions). Reference parsers attach the body
-  // statements to the selected elements / relationships. aact strips
-  // the block so selector-bearing fixtures parse; applying the body
-  // to selected elements is a known follow-up (documented in
-  // grammar.md).
-  BangElementSelector,
-  BangElementsSelector,
-  BangRelationshipSelector,
-  BangRelationshipsSelector,
-];
+]);
 
 /**
  * Deployment-family keywords. These ARE parsed by the reference DSL,
@@ -180,7 +189,7 @@ const OPAQUE_KEYWORDS = [
  * blocks and emit one info-issue per occurrence so users know what
  * was skipped.
  */
-const DEPLOYMENT_KEYWORDS = [
+const DEPLOYMENT_KEYWORDS = new Set<TokenType>([
   DeploymentEnvironment,
   DeploymentNode,
   DeploymentGroup,
@@ -189,24 +198,24 @@ const DEPLOYMENT_KEYWORDS = [
   ContainerInstance,
   InstanceOf,
   HealthCheck,
-];
+]);
 
 const DEPLOYMENT_HINT =
   "Deployment-family constructs are recognised but not modelled by aact yet. The block was skipped so the rest of the workspace still parses.";
 
-const HARD_REMOVED = new Map<unknown, { construct: string; hint: string }>([
+const HARD_REMOVED = new Map<TokenType, { construct: string; hint: string }>([
   [
     BangRefHardError,
     {
       construct: "!ref",
-      hint: "Removed in Structurizr DSL 1.0 — use `!extend` or a direct identifier reference instead.",
+      hint: "Removed in Structurizr DSL 1.0 — use `!element` or `!relationship` instead.",
     },
   ],
   [
     BangExtendHardError,
     {
       construct: "!extend",
-      hint: 'Removed in Structurizr DSL 1.0 — workspace extension is now via `workspace extends "..."`.',
+      hint: "Removed in Structurizr DSL 1.0 — use `!element` or `!relationship` instead.",
     },
   ],
   [
@@ -226,10 +235,10 @@ const HARD_REMOVED = new Map<unknown, { construct: string; hint: string }>([
 ]);
 
 const isOpaqueKeyword = (token: IToken): boolean =>
-  OPAQUE_KEYWORDS.some((k) => tokenMatcher(token, k));
+  OPAQUE_KEYWORDS.has(token.tokenType);
 
 const isDeploymentKeyword = (token: IToken): boolean =>
-  DEPLOYMENT_KEYWORDS.some((k) => tokenMatcher(token, k));
+  DEPLOYMENT_KEYWORDS.has(token.tokenType);
 
 /**
  * Find the opening `{` of a block introduced by `tokens[keywordIdx]`.
@@ -238,7 +247,7 @@ const isDeploymentKeyword = (token: IToken): boolean =>
  *   deploymentEnvironment "Production" {
  *   views "Some Name" {
  *
- * Skip ahead over `StringLiteral` and `Identifier` tokens. Returns the
+ * Skip ahead over strings and plain words. Returns the
  * index of the `{` token, or -1 if no opening brace is found before
  * any other significant token.
  */
@@ -249,7 +258,11 @@ const findOpeningBrace = (
   for (let k = keywordIdx + 1; k < tokens.length; k++) {
     const tk = tokens[k];
     if (tokenMatcher(tk, LBrace)) return k;
-    if (tokenMatcher(tk, StringLiteral) || tokenMatcher(tk, Identifier)) {
+    if (
+      tokenMatcher(tk, StringLiteral) ||
+      tokenMatcher(tk, Identifier) ||
+      tokenMatcher(tk, Word)
+    ) {
       continue;
     }
     return -1;
@@ -262,9 +275,7 @@ const findOpeningBrace = (
  * `tokens[keywordIdx]`, whatever sits in between — or -1. The
  * reference parser is line-based, so a block's header never spans
  * lines once `\`-continuations are joined. Used where the header
- * carries arbitrary arguments: selector expressions
- * (`!elements element.type==Container {`, `!element group {`) and
- * deployment headers.
+ * carries arbitrary arguments, as in deployment headers.
  */
 const findOpeningBraceOnLine = (
   tokens: readonly IToken[],
@@ -279,12 +290,104 @@ const findOpeningBraceOnLine = (
   return -1;
 };
 
+/**
+ * Last token of `!plugin <class>` or `!script <file>`, whose block of
+ * parameters is optional. Its arguments end with the line, so the next
+ * statement never lends it a block; a `{` alone on the next line opens one.
+ */
+const endOfRunnable = (tokens: readonly IToken[], start: number): number => {
+  const line = tokens[start].startLine;
+  let i = start + 1;
+  while (
+    i < tokens.length &&
+    tokens[i].startLine === line &&
+    tokenMatcher(tokens[i], Value)
+  ) {
+    i++;
+  }
+  if (tokens[i]?.tokenType !== LBrace) return i - 1;
+  return tokens[start].tokenType === BangScript
+    ? endOfScript(tokens, i)
+    : findMatchingBrace(tokens, i, tokens.length);
+};
+
+/** The `}` of an inline script, whose code may say `x() // not a {`. */
+const endOfScript = (tokens: readonly IToken[], openIdx: number): number => {
+  let depth = 0;
+  let commentLine: number | undefined;
+  for (let i = openIdx; i < tokens.length; i++) {
+    const { tokenType, image, startLine } = tokens[i];
+    if (startLine === commentLine) continue;
+    if (tokenType === LBrace) depth += 1;
+    else if (tokenType === RBrace) depth -= 1;
+    else if (/^(?:#|\/\/)/u.test(image)) commentLine = startLine;
+    if (depth === 0) return i;
+  }
+  return -1;
+};
+
 const SELECTOR_KEYWORDS = new Set<TokenType>([
   BangElementSelector,
   BangElementsSelector,
   BangRelationshipSelector,
   BangRelationshipsSelector,
 ]);
+
+/** Header text of a selector block, carried by its keyword token. */
+export interface SelectorToken extends IToken {
+  readonly expression?: string;
+}
+
+/**
+ * Fold each selector header (`!elements element.type==Container {`) into
+ * its keyword token: the expression has its own syntax, which the DSL
+ * tokens do not cover. `headers` are the folded ranges — lexer errors
+ * inside them are not errors.
+ */
+export const foldSelectorHeaders = (
+  tokens: readonly IToken[],
+  text: string,
+  file: string,
+): { tokens: IToken[]; headers: SourceLocation[] } => {
+  const out: IToken[] = [];
+  const headers: SourceLocation[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const keyword = tokens[i];
+    i++;
+    if (!SELECTOR_KEYWORDS.has(keyword.tokenType)) {
+      out.push(keyword);
+      continue;
+    }
+    while (
+      i < tokens.length &&
+      tokens[i].startLine === keyword.startLine &&
+      !tokenMatcher(tokens[i], LBrace)
+    ) {
+      i++;
+    }
+    const last = tokens[i - 1];
+    const from = keyword.startOffset + keyword.image.length;
+    const brace = tokens[i];
+    let to = text.indexOf("\n", from);
+    if (brace?.startLine === keyword.startLine) to = brace.startOffset;
+    else if (to === -1) to = text.length;
+    const raw = text.slice(from, to).trim();
+    const folded: SelectorToken = {
+      ...keyword,
+      endOffset: last.endOffset,
+      endLine: last.endLine,
+      endColumn: last.endColumn,
+      expression: /^"[^"]*"$/u.test(raw) ? raw.slice(1, -1) : raw,
+    };
+    out.push(folded);
+    headers.push({
+      ...rangeOfTokens(keyword, last, file),
+      end: { line: keyword.startLine!, col: 1, offset: to },
+    });
+  }
+  return { tokens: out, headers };
+};
 
 const rangeOfTokens = (
   first: IToken,
@@ -329,24 +432,15 @@ export const stripOpaqueBlocks = (
       i++;
       continue;
     }
-    const braceIdx = SELECTOR_KEYWORDS.has(t.tokenType)
-      ? findOpeningBraceOnLine(tokens, i)
-      : findOpeningBrace(tokens, i);
-    if (braceIdx < 0) {
-      out.push(t);
-      i++;
-      continue;
+    let j: number;
+    if (tokenMatcher(t, BangPlugin) || tokenMatcher(t, BangScript)) {
+      j = endOfRunnable(tokens, i);
+    } else {
+      const brace = findOpeningBrace(tokens, i);
+      j = brace < 0 ? -1 : findMatchingBrace(tokens, brace, tokens.length);
     }
-    let depth = 1;
-    let j = braceIdx + 1;
-    while (j < tokens.length && depth > 0) {
-      if (tokenMatcher(tokens[j], LBrace)) depth++;
-      else if (tokenMatcher(tokens[j], RBrace)) depth--;
-      if (depth === 0) break;
-      j++;
-    }
-    if (depth !== 0) {
-      // Unbalanced — fall back to passing tokens through so the parser
+    if (j < 0) {
+      // No block, or an unbalanced one — fall back to passing tokens through so the parser
       // surfaces a real error rather than us silently swallowing the
       // tail of the file.
       out.push(t);
@@ -379,8 +473,28 @@ const ARCHETYPE_BASE_KEYWORDS: ReadonlyMap<string, TokenType> = new Map([
   ["element", Element],
 ]);
 
+interface ArchetypeBlock {
+  readonly start: number;
+  readonly brace: number;
+  readonly end: number;
+}
+
+/** The `archetypes { … }` blocks: one per workspace, so more than one
+ *  when a workspace extends another. */
+const archetypeBlocks = (tokens: readonly IToken[]): ArchetypeBlock[] => {
+  const blocks: ArchetypeBlock[] = [];
+  for (const [start, token] of tokens.entries()) {
+    if (!tokenMatcher(token, Archetypes)) continue;
+    const brace = findOpeningBrace(tokens, start);
+    if (brace < 0) continue;
+    const end = findMatchingBrace(tokens, brace, tokens.length);
+    if (end >= 0) blocks.push({ start, brace, end });
+  }
+  return blocks;
+};
+
 /**
- * Reads the first `archetypes { ... }` block from the token stream,
+ * Reads the `archetypes { ... }` blocks from the token stream,
  * extracts alias declarations of the form
  * `<aliasName> = <baseKeyword|otherAlias> [ { defaults? } ]`, and walks
  * the rest of the stream substituting each alias-as-kind usage with
@@ -389,48 +503,26 @@ const ARCHETYPE_BASE_KEYWORDS: ReadonlyMap<string, TokenType> = new Map([
  * `application = container { … }` becomes `springBoot → container`
  * with merged defaults).
  *
- * The substituted token carries a custom `payload` describing the
- * alias name and the defaults to apply — the visitor reads it when
- * building the element AST node so toModel can merge the defaults
- * onto the resulting Container without altering Source positions.
+ * The substituted token carries the defaults to apply — the visitor
+ * reads them when building the element AST node so toModel can merge
+ * the defaults onto the resulting Container without altering Source
+ * positions.
  *
  * Out of scope (deliberate):
- *   - Kind-default form `softwaresystem { description "X" }` inside
- *     `archetypes { … }` with no alias name (applies defaults to ALL
- *     declarations of that kind).
- *   - Relationship archetypes `https = -> { … }` — requires a new
- *     `--<alias>->` lexer token and is rare in practice.
+ *   - `metadata` defaults and deployment-node archetypes.
  */
 export const extractAndApplyArchetypes = (
-  tokens: readonly IToken[],
+  source: readonly IToken[],
 ): {
   tokens: IToken[];
   aliasMap: ReadonlyMap<string, ArchetypeAlias>;
 } => {
   const aliasMap = new Map<string, ArchetypeAlias>();
+  const relationshipMap = new Map<string, ArchetypeDefaults>();
+  const { tokens, usages } = plainRelationshipArrows(source);
 
-  // Find the archetypes block. There's at most one in a workspace per
-  // the reference parser (`ArchetypesParser` is dispatched once).
-  const archetypesIdx = tokens.findIndex((t) => tokenMatcher(t, Archetypes));
-  if (archetypesIdx === -1) {
-    return { tokens: [...tokens], aliasMap };
-  }
-  const braceIdx = findOpeningBrace(tokens, archetypesIdx);
-  if (braceIdx < 0) {
-    return { tokens: [...tokens], aliasMap };
-  }
-  // Find the matching close brace for the archetypes block.
-  let depth = 1;
-  let blockEnd = braceIdx + 1;
-  while (blockEnd < tokens.length && depth > 0) {
-    if (tokenMatcher(tokens[blockEnd], LBrace)) depth++;
-    else if (tokenMatcher(tokens[blockEnd], RBrace)) depth--;
-    if (depth === 0) break;
-    blockEnd++;
-  }
-  if (depth !== 0) {
-    return { tokens: [...tokens], aliasMap };
-  }
+  const blocks = archetypeBlocks(tokens);
+  if (blocks.length === 0) return { tokens: [...tokens], aliasMap };
 
   // Walk the block contents and extract every declaration. Two forms:
   //
@@ -444,16 +536,20 @@ export const extractAndApplyArchetypes = (
   // The two forms are distinguished by whether `Equals` follows the
   // first identifier-like token.
   const kindDefaults = new Map<string, ArchetypeDefaults>();
-  let i = braceIdx + 1;
-  while (i < blockEnd) {
-    const advance = tryConsumeArchetypeDecl(
-      tokens,
-      i,
-      blockEnd,
-      aliasMap,
-      kindDefaults,
-    );
-    i = advance ?? i + 1;
+  for (const { brace, end } of blocks) {
+    let i = brace + 1;
+    while (i < end) {
+      const advance = tryConsumeArchetypeDecl(
+        tokens,
+        i,
+        end,
+        aliasMap,
+        kindDefaults,
+        relationshipMap,
+        usages,
+      );
+      i = advance ?? i + 1;
+    }
   }
 
   // Token-stream substitution pass. The archetypes block stays in
@@ -468,7 +564,7 @@ export const extractAndApplyArchetypes = (
   //     element. The token type doesn't change.
   const out: IToken[] = [];
   for (const [k, t] of tokens.entries()) {
-    if (k >= archetypesIdx && k <= blockEnd) {
+    if (blocks.some((block) => k >= block.start && k <= block.end)) {
       out.push(t);
       continue;
     }
@@ -478,22 +574,24 @@ export const extractAndApplyArchetypes = (
         out.push(t);
         continue;
       }
-      // Only substitute at element-kind position — previous non-trivial
-      // token must be `Equals`.
-      const prev = out.at(-1);
-      if (!prev || !tokenMatcher(prev, Equals)) {
+      if (!isKindPosition(t, out.at(-1), tokens[k + 1])) {
         out.push(t);
         continue;
       }
-      out.push(rewriteAsKeyword(t, alias));
+      out.push(withDefaults(retag(t, alias.baseTokenType), alias.defaults));
+      continue;
+    }
+    if (tokenMatcher(t, Relationship)) {
+      const defaults = relationshipMap.get(usages.get(t) ?? ARROW);
+      out.push(defaults ? withDefaults(t, defaults) : t);
       continue;
     }
     // Kind-default propagation: any keyword token whose lowercased
     // name matches a kind-default decl in `archetypes { … }`.
     const kindKey = t.tokenType.name.toLowerCase();
     const kindDefault = kindDefaults.get(kindKey);
-    if (kindDefault && isKindKeywordUsage(t, out)) {
-      out.push(attachKindDefault(t, kindKey, kindDefault));
+    if (kindDefault && isKindPosition(t, out.at(-1), tokens[k + 1])) {
+      out.push(withDefaults(t, kindDefault));
       continue;
     }
     out.push(t);
@@ -502,35 +600,21 @@ export const extractAndApplyArchetypes = (
 };
 
 /**
- * A base-keyword token (`person` / `softwareSystem` / …) is being used
- * to declare an element — not inside the archetypes block itself
- * (already filtered) and not as an identifier (already filtered by
- * tokenType.name check upstream). Two valid positions:
- *   1. After `Equals` (form `<id> = container "X"`)
- *   2. As the first non-trivial token of an element scope (anonymous
- *      form `container "X"` — rare but valid per `ContainerParser`).
- * We approximate (2) with "previous non-trivial token is `LBrace` or
- * `RBrace`" which covers model-body and element-body scopes.
+ * Whether `token` stands where the kind of a declared element does:
+ *   1. after `Equals` (`<id> = container "X"`)
+ *   2. first on its line and followed by a name (`container "X"`), the
+ *      form without an identifier.
  */
-const isKindKeywordUsage = (token: IToken, emitted: IToken[]): boolean => {
-  const prev = emitted.at(-1);
+const isKindPosition = (
+  token: IToken,
+  prev: IToken | undefined,
+  next: IToken | undefined,
+): boolean => {
   if (!prev) return false;
   if (tokenMatcher(prev, Equals)) return true;
-  if (tokenMatcher(prev, LBrace)) return true;
-  if (tokenMatcher(prev, RBrace)) return true;
-  return false;
-};
-
-const attachKindDefault = (
-  token: IToken,
-  aliasName: string,
-  defaults: ArchetypeDefaults,
-): IToken => {
-  const aliasShape: ArchetypeAlias = {
-    baseTokenType: token.tokenType,
-    defaults,
-  };
-  return rewriteAsKeyword(token, aliasShape, aliasName);
+  const startsLine =
+    tokenMatcher(prev, LBrace) || (prev.endLine ?? 0) < (token.startLine ?? 0);
+  return startsLine && next !== undefined && tokenMatcher(next, Value);
 };
 
 /**
@@ -546,15 +630,25 @@ const tryConsumeArchetypeDecl = (
   blockEnd: number,
   aliasMap: Map<string, ArchetypeAlias>,
   kindDefaults: Map<string, ArchetypeDefaults>,
+  relationshipMap: Map<string, ArchetypeDefaults>,
+  usages: ReadonlyMap<IToken, string>,
 ): number | undefined => {
   const head = tokens[start];
   const headImage = head.image.toLowerCase();
+  const relationship = consumeRelationshipDecl(
+    tokens,
+    start,
+    blockEnd,
+    relationshipMap,
+    usages,
+  );
+  if (relationship !== undefined) return relationship;
   if (
     head.tokenType.name === "Identifier" &&
     start + 2 < blockEnd &&
     tokenMatcher(tokens[start + 1], Equals)
   ) {
-    return consumeAliasDecl(tokens, start, blockEnd, aliasMap);
+    return consumeAliasDecl(tokens, start, blockEnd, aliasMap, kindDefaults);
   }
   if (
     ARCHETYPE_BASE_KEYWORDS.has(headImage) &&
@@ -566,26 +660,89 @@ const tryConsumeArchetypeDecl = (
   return undefined;
 };
 
+const ARROW = "->";
+
+/**
+ * Turn every `--https->` into the plain `->` the grammar knows, and
+ * remember which archetype each one names. An archetype that is never
+ * declared is a plain relationship, as in the reference parser.
+ */
+const plainRelationshipArrows = (
+  source: readonly IToken[],
+): { tokens: readonly IToken[]; usages: ReadonlyMap<IToken, string> } => {
+  const usages = new Map<IToken, string>();
+  const tokens = source.map((t) => {
+    if (!tokenMatcher(t, ArchetypeRelationship)) return t;
+    const plain = retag(t, Relationship);
+    usages.set(plain, t.image.slice(2, -2).toLowerCase());
+    return plain;
+  });
+  return { tokens, usages };
+};
+
+/**
+ * `-> { … }` (defaults of every plain relationship), `https = -> { … }`
+ * and the chained `https = --sync-> { … }`. Returns the index after the
+ * declaration, or undefined when this is another kind of declaration.
+ */
+const consumeRelationshipDecl = (
+  tokens: readonly IToken[],
+  start: number,
+  blockEnd: number,
+  relationshipMap: Map<string, ArchetypeDefaults>,
+  usages: ReadonlyMap<IToken, string>,
+): number | undefined => {
+  const named = start + 2 < blockEnd && tokenMatcher(tokens[start + 1], Equals);
+  const arrowIdx = named ? start + 2 : start;
+  const arrow = tokens[arrowIdx];
+  if (!tokenMatcher(arrow, Relationship)) return undefined;
+  const parent = relationshipMap.get(usages.get(arrow) ?? ARROW);
+  let next = arrowIdx + 1;
+  let defaults = inheritedDefaults(named ? parent : undefined);
+  if (next < blockEnd && tokenMatcher(tokens[next], LBrace)) {
+    const bodyEnd = findMatchingBrace(tokens, next, blockEnd);
+    if (bodyEnd < 0) return next + 1;
+    defaults = mergeArchetypeDefaults(
+      defaults,
+      parseArchetypeBody(tokens, next + 1, bodyEnd),
+    );
+    next = bodyEnd + 1;
+  }
+  const name = named ? tokens[start].image.toLowerCase() : ARROW;
+  relationshipMap.set(name, defaults);
+  return next;
+};
+
+/** What an archetype takes from the one it extends: description,
+ *  technology and tags — not properties or perspectives (reference
+ *  `StructurizrDslParser.extendArchetype`). */
+const inheritedDefaults = (
+  parent: ArchetypeDefaults | undefined,
+): ArchetypeDefaults => ({
+  ...EMPTY_DEFAULTS,
+  description: parent?.description,
+  technology: parent?.technology,
+  tags: parent?.tags ?? [],
+});
+
 const consumeAliasDecl = (
   tokens: readonly IToken[],
   start: number,
   blockEnd: number,
   aliasMap: Map<string, ArchetypeAlias>,
+  kindDefaults: ReadonlyMap<string, ArchetypeDefaults>,
 ): number | undefined => {
   const aliasName = tokens[start].image;
-  const rhs = tokens[start + 2];
-  const rhsImage = rhs.image.toLowerCase();
-  const baseTokenType = resolveBaseType(rhs, rhsImage, aliasMap);
+  const rhsImage = tokens[start + 2].image.toLowerCase();
+  const baseTokenType = resolveBaseType(rhsImage, aliasMap);
   if (!baseTokenType) {
-    // Unrecognised RHS — likely a relationship archetype (`->`) or
-    // a kind we don't model. Skip past the `<id> = <rhs>` triple.
+    // Unrecognised RHS — a kind we don't model. Skip past the `<id> = <rhs>` triple.
     return start + 3;
   }
   let next = start + 3;
-  let defaults: ArchetypeDefaults = {
-    ...EMPTY_DEFAULTS,
-    tags: parentTags(rhs, rhsImage, aliasMap),
-  };
+  let defaults = inheritedDefaults(
+    aliasMap.get(rhsImage)?.defaults ?? kindDefaults.get(rhsImage),
+  );
   if (next < blockEnd && tokenMatcher(tokens[next], LBrace)) {
     const bodyEnd = findMatchingBrace(tokens, next, blockEnd);
     if (bodyEnd > next) {
@@ -623,37 +780,13 @@ const consumeKindDefault = (
  * or another alias previously declared in the same block.
  */
 const resolveBaseType = (
-  rhs: IToken,
   rhsImageLower: string,
   aliasMap: ReadonlyMap<string, ArchetypeAlias>,
 ): TokenType | undefined => {
-  // Direct base keyword as a parsed keyword token.
-  const direct = ARCHETYPE_BASE_KEYWORDS.get(rhsImageLower);
-  if (direct && rhs.tokenType !== Identifier) return direct;
-  // Direct base keyword spelled in lowercase (lexed as Identifier).
-  if (direct && rhs.tokenType === Identifier) return direct;
-  // Chained alias — look up earlier declaration.
-  const chained = aliasMap.get(rhsImageLower);
-  if (chained) return chained.baseTokenType;
-  return undefined;
-};
-
-/**
- * When an alias chains to another alias, inherit the parent alias's
- * tags as the starting tag list for the child's defaults. Direct base
- * keywords contribute no inherited tags.
- */
-const parentTags = (
-  rhs: IToken,
-  rhsImageLower: string,
-  aliasMap: ReadonlyMap<string, ArchetypeAlias>,
-): readonly string[] => {
-  if (
-    rhs.tokenType !== Identifier &&
-    ARCHETYPE_BASE_KEYWORDS.has(rhsImageLower)
-  )
-    return [];
-  return aliasMap.get(rhsImageLower)?.defaults.tags ?? [];
+  return (
+    ARCHETYPE_BASE_KEYWORDS.get(rhsImageLower) ??
+    aliasMap.get(rhsImageLower)?.baseTokenType
+  );
 };
 
 const findMatchingBrace = (
@@ -725,21 +858,16 @@ const stepArchetypeBody = (
   cb: ArchetypeBodyCallbacks,
 ): number | undefined => {
   const t = tokens[i];
-  if (tokenMatcher(t, Description) && i + 1 < end) {
-    const v = tokens[i + 1];
-    if (tokenMatcher(v, StringLiteral)) {
-      cb.onDescription(unwrapStringLiteral(v.image));
-      return i + 2;
-    }
+  const value = i + 1 < end ? valueText(tokens[i + 1], t) : undefined;
+  if (tokenMatcher(t, Description) && value !== undefined) {
+    cb.onDescription(value);
+    return i + 2;
   }
-  if (tokenMatcher(t, Technology) && i + 1 < end) {
-    const v = tokens[i + 1];
-    if (tokenMatcher(v, StringLiteral)) {
-      cb.onTechnology(unwrapStringLiteral(v.image));
-      return i + 2;
-    }
+  if (tokenMatcher(t, Technology) && value !== undefined) {
+    cb.onTechnology(value);
+    return i + 2;
   }
-  if ((tokenMatcher(t, Tag) || tokenMatcher(t, Tags)) && i + 1 < end) {
+  if (tokenMatcher(t, Tag) || tokenMatcher(t, Tags)) {
     return consumeTagsArgs(tokens, i + 1, end, cb.onTags);
   }
   if (
@@ -772,8 +900,16 @@ const stepArchetypeBody = (
   return undefined;
 };
 
+/** Text of an argument of the statement `head` is in. A quoted string is
+ *  one wherever it is, as in the grammar; anything else on its line only. */
+const valueText = (token: IToken, head: IToken): string | undefined =>
+  tokenMatcher(token, StringLiteral) ||
+  (tokenMatcher(token, Value) && token.startLine === head.startLine)
+    ? tokenText(token)
+    : undefined;
+
 /**
- * Consume `<StringLiteral> [StringLiteral …]` after `tag` / `tags`.
+ * Consume the values after `tag` / `tags`.
  * Each value may be a CSV list (`tags "a,b,c"` and `tags "a" "b" "c"`
  * are both valid per the reference).
  */
@@ -785,13 +921,13 @@ const consumeTagsArgs = (
 ): number => {
   let j = start;
   const collected: string[] = [];
-  while (j < end && tokenMatcher(tokens[j], StringLiteral)) {
-    const raw = unwrapStringLiteral(tokens[j].image);
+  for (; j < end; j++) {
+    const raw = valueText(tokens[j], tokens[start - 1]);
+    if (raw === undefined) break;
     for (const piece of raw.split(",")) {
       const trimmed = piece.trim();
       if (trimmed) collected.push(trimmed);
     }
-    j++;
   }
   onTags(collected);
   return j;
@@ -799,9 +935,7 @@ const consumeTagsArgs = (
 
 /**
  * Parse `<key> <value>` pairs inside `properties { … }`. Key + value
- * may each be a quoted `StringLiteral` or a bare `Identifier`
- * (`structurizr.groupSeparator /` and similar). Identifiers are
- * stored as-is.
+ * may each be quoted or a bare word.
  */
 const parsePropertiesIntoMap = (
   tokens: readonly IToken[],
@@ -812,14 +946,12 @@ const parsePropertiesIntoMap = (
   let i = start;
   while (i + 1 < end) {
     const keyTok = tokens[i];
-    const valTok = tokens[i + 1];
-    if (!isStringOrIdent(keyTok) || !isStringOrIdent(valTok)) {
+    const value = valueText(tokens[i + 1], keyTok);
+    if (!tokenMatcher(keyTok, Value) || value === undefined) {
       i++;
       continue;
     }
-    const key = unwrapMaybeString(keyTok);
-    const value = unwrapMaybeString(valTok);
-    out[key] = value;
+    out[tokenText(keyTok)] = value;
     i += 2;
   }
 };
@@ -827,7 +959,7 @@ const parsePropertiesIntoMap = (
 /**
  * Parse `<name> <description> [value]` per-line inside `perspectives {
  * … }`. Mirrors the load-side convention from
- * `load.ts:toProperties` — stored as `perspective.<name>` (the
+ * `json.ts:toProperties` — stored as `perspective.<name>` (the
  * description) plus `perspective.<name>.value` when the optional
  * value slot was supplied.
  */
@@ -840,7 +972,7 @@ const parsePerspectivesIntoMap = (
   let i = start;
   while (i + 1 < end) {
     const nameTok = tokens[i];
-    if (!isStringOrIdent(nameTok)) {
+    if (!tokenMatcher(nameTok, Value)) {
       i++;
       continue;
     }
@@ -852,16 +984,21 @@ const parsePerspectivesIntoMap = (
       i = parsePerspectiveBlockIntoMap(tokens, i + 1, end, out);
       continue;
     }
-    const descTok = tokens[i + 1];
-    if (!tokenMatcher(descTok, StringLiteral)) {
+    const description = valueText(tokens[i + 1], nameTok);
+    if (description === undefined) {
       i++;
       continue;
     }
-    const name = unwrapMaybeString(nameTok);
-    out[`perspective.${name}`] = unwrapStringLiteral(descTok.image);
+    const name = tokenText(nameTok);
+    out[`perspective.${name}`] = description;
+    // One entry per line.
     const valTok = i + 2 < end ? tokens[i + 2] : undefined;
-    if (valTok && tokenMatcher(valTok, StringLiteral)) {
-      out[`perspective.${name}.value`] = unwrapStringLiteral(valTok.image);
+    if (
+      valTok &&
+      tokenMatcher(valTok, Value) &&
+      valTok.startLine === nameTok.startLine
+    ) {
+      out[`perspective.${name}.value`] = tokenText(valTok);
       i += 3;
     } else {
       i += 2;
@@ -880,13 +1017,13 @@ const parsePerspectiveBlockIntoMap = (
   end: number,
   out: Record<string, string>,
 ): number => {
-  const name = unwrapMaybeString(tokens[nameIndex]);
+  const name = tokenText(tokens[nameIndex]);
   const fields: Record<string, string> = {};
   let i = nameIndex + 2;
   while (i < end && tokens[i].tokenType.name !== "RBrace") {
     const value = tokens[i + 1] as IToken | undefined;
     if (value && i + 1 < end && value.tokenType.name !== "RBrace") {
-      fields[tokens[i].image.toLowerCase()] = unwrapMaybeString(value);
+      fields[tokens[i].image.toLowerCase()] = tokenText(value);
       i += 2;
     } else {
       i++;
@@ -897,14 +1034,6 @@ const parsePerspectiveBlockIntoMap = (
   if ("url" in fields) out[`perspective.${name}.url`] = fields.url;
   return i + 1;
 };
-
-const isStringOrIdent = (token: IToken): boolean =>
-  tokenMatcher(token, StringLiteral) || token.tokenType.name === "Identifier";
-
-const unwrapMaybeString = (token: IToken): string =>
-  tokenMatcher(token, StringLiteral)
-    ? unwrapStringLiteral(token.image)
-    : token.image;
 
 const mergeArchetypeDefaults = (
   base: ArchetypeDefaults,
@@ -923,32 +1052,11 @@ const EMPTY_DEFAULTS: ArchetypeDefaults = {
   perspectives: {},
 };
 
-/**
- * Re-tag an alias `Identifier` token as the alias's base keyword token
- * so the chevrotain parser dispatches to the correct element rule.
- * Attaches a non-standard `aliasUsage` property so the visitor can
- * recover the alias name + defaults at AST-build time.
- *
- * For kind-default usage (`container "X"` matching a kind-default
- * decl), the token type stays the same and `nameOverride` carries
- * the kind keyword as the alias-name (purely informational — the
- * `defaults` are what flows downstream).
- */
-const rewriteAsKeyword = (
+/** Attaches the archetype defaults the visitor puts on the AST node. */
+const withDefaults = (
   token: IToken,
-  alias: ArchetypeAlias,
-  nameOverride?: string,
-): IToken => {
-  const idxKey = "tokenTypeIdx";
-  const aliasName = nameOverride ?? token.image;
-  return {
-    ...token,
-    tokenType: alias.baseTokenType,
-    [idxKey]: (alias.baseTokenType as TokenType & { tokenTypeIdx?: number })
-      .tokenTypeIdx,
-    aliasUsage: { name: aliasName, defaults: alias.defaults },
-  } as IToken;
-};
+  defaults: ArchetypeDefaults,
+): ArchetypedToken => ({ ...token, archetypeDefaults: defaults });
 
 /**
  * Inline directive keywords that take 1–2 positional args and NO body:
@@ -958,61 +1066,438 @@ const rewriteAsKeyword = (
  * sees orphan identifiers/strings after the directive and reports
  * grammar errors. The pass walks the token stream; when it spots an
  * inline-directive keyword, it skips ahead over up to two trailing
- * `StringLiteral`/`Identifier`/`TextBlock` tokens.
+ * values.
  */
 const INLINE_DIRECTIVES = [BangDocs, BangDecisions, BangAdrs];
 
 const isInlineDirective = (token: IToken): boolean =>
   INLINE_DIRECTIVES.some((k) => tokenMatcher(token, k));
 
-const isInlineDirectiveArg = (token: IToken): boolean => {
-  const name = token.tokenType.name;
+const isInlineDirectiveArg = (token: IToken): boolean =>
+  tokenMatcher(token, Value);
+
+/** Every keyword by its lower-case spelling. */
+const KEYWORDS: ReadonlyMap<string, TokenType> = new Map(
+  [
+    Workspace,
+    Model,
+    Archetypes,
+    Person,
+    SoftwareSystem,
+    Container,
+    Component,
+    Group,
+    Element,
+    Name,
+    Description,
+    Technology,
+    Tags,
+    Tag,
+    Url,
+    Properties,
+    Perspectives,
+    DeploymentEnvironment,
+    DeploymentNode,
+    DeploymentGroup,
+    InfrastructureNode,
+    SoftwareSystemInstance,
+    ContainerInstance,
+    InstanceOf,
+    HealthCheck,
+    Views,
+    Styles,
+    Configuration,
+    Branding,
+    Terminology,
+    Themes,
+    Theme,
+    EnterpriseHardError,
+    ImpliedRelationships,
+  ].map((type) => [
+    type === EnterpriseHardError ? "enterprise" : type.name.toLowerCase(),
+    type,
+  ]),
+);
+
+/** Keywords of what `id =` can declare. */
+const ASSIGNABLE = new Set<TokenType>([
+  Person,
+  SoftwareSystem,
+  Container,
+  Component,
+  Group,
+  Element,
+  ...DEPLOYMENT_KEYWORDS,
+]);
+
+/** These are read as keywords wherever they stand. */
+const ANYWHERE = new Set<TokenType>([
+  Person,
+  SoftwareSystem,
+  Container,
+  Component,
+  Group,
+]);
+
+/** Statements that never open a block: `Name {` reopens an element. */
+const WITHOUT_BLOCK = new Set<TokenType>([
+  Name,
+  Description,
+  Technology,
+  Tags,
+  Tag,
+  Url,
+  ImpliedRelationships,
+]);
+
+/** Whether `token` begins a statement, given the token in front of it. */
+const startsStatement = (token: IToken, prev: IToken | undefined): boolean =>
+  prev === undefined ||
+  prev.tokenType === LBrace ||
+  prev.tokenType === RBrace ||
+  (prev.endLine ?? 0) < (token.startLine ?? 0);
+
+/**
+ * The keyword a word in another case stands for. The reference compares
+ * keywords ignoring case, but only the first word of a statement (after
+ * `id =`), so `softwareSystem NAME` and `NAME = …` stay what they are.
+ */
+const keywordFor = (
+  tokens: readonly IToken[],
+  i: number,
+  prev: IToken | undefined,
+): TokenType | undefined => {
+  const token = tokens[i];
+  const word = token.image.toLowerCase();
+  if (word === "this") {
+    return isArrow(prev) || isArrow(tokens.at(i + 1)) ? This : undefined;
+  }
+  if (word === "extends") {
+    return prev?.tokenType === Workspace ? Extends : undefined;
+  }
+  const keyword = KEYWORDS.get(word);
+  if (keyword === undefined || ANYWHERE.has(keyword)) return keyword;
+  if (prev?.tokenType === Equals) {
+    return ASSIGNABLE.has(keyword) ? keyword : undefined;
+  }
+  if (!startsStatement(token, prev)) return undefined;
+  return WITHOUT_BLOCK.has(keyword) && tokens[i + 1]?.tokenType === LBrace
+    ? undefined
+    : keyword;
+};
+
+/** `model = container "Model"`, `model -> views`: next to `=` or an arrow
+ *  a keyword is an identifier. `this` keeps its meaning. */
+const isNameSlot = (tokens: readonly IToken[], i: number): boolean => {
+  const { tokenType, image } = tokens[i];
+  if (
+    !/^\w/u.test(image) ||
+    image.toLowerCase() === "this" ||
+    !tokenType.CATEGORIES?.includes(BareWord)
+  )
+    return false;
+  const next = tokens.at(i + 1);
   return (
-    name === "StringLiteral" || name === "TextBlock" || name === "Identifier"
+    next?.tokenType === Equals ||
+    isArrow(next) ||
+    (i > 0 && isArrow(tokens[i - 1]))
   );
 };
 
+const isArrow = (token: IToken | undefined): boolean =>
+  token?.tokenType === Relationship ||
+  token?.tokenType === ArchetypeRelationship;
+
 /**
- * Reference DSL fixtures (big-bank-plc.dsl) mix camelCase and
- * lowercase keyword spellings: `softwareSystem` next to
- * `softwaresystem`, `softwareSystemInstance` next to
- * `softwaresysteminstance`, etc. The reference parser's tokeniser is
- * whitespace-only and dispatches on `equalsIgnoreCase`. Our
- * chevrotain lexer keeps keyword regexes case-sensitive (so uppercase
- * idiomatic constants like `NAME`/`FOO` don't accidentally match the
- * `name`/`foo` keywords), which means lowercase keyword spellings
- * fall through to `Identifier`.
- *
- * This pass walks the token stream once, and for every `Identifier`
- * whose lowercased image matches a known keyword spelling, rewrites
- * its `tokenType` to that keyword. The lookup table is built from
- * the keyword strings the parser cares about.
+ * Follows the braces of a token stream and tells, for each token in turn,
+ * how many words a line has at most in the `properties` or `perspectives`
+ * block it stands in; 0 outside of one. Every word there is a plain key or
+ * value.
  */
-const CASE_INSENSITIVE_KEYWORDS: ReadonlyMap<string, TokenType> = new Map([
-  ["person", Person],
-  ["softwaresystem", SoftwareSystem],
-  ["container", Container],
-  ["component", Component],
-  ["group", Group],
+const pairBlocks = (): ((
+  token: IToken,
+  prev: IToken | undefined,
+  beforePrev: IToken | undefined,
+) => number) => {
+  const blocks: number[] = [];
+  return (token, prev, beforePrev) => {
+    const most = blocks.at(-1) ?? 0;
+    if (token.tokenType === LBrace) {
+      const opener =
+        prev !== undefined && startsStatement(prev, beforePrev)
+          ? prev.image.toLowerCase()
+          : "";
+      if (most > 0 || opener === "properties") blocks.push(2);
+      else blocks.push(opener === "perspectives" ? 3 : 0);
+    } else if (token.tokenType === RBrace) blocks.pop();
+    return most;
+  };
+};
+
+/** Keywords with a value right behind them: `description ->z` and
+ *  `container =x` are neither a relationship nor an assignment. */
+const TAKES_VALUE = new Set<TokenType>([
+  Workspace,
+  Person,
+  SoftwareSystem,
+  Container,
+  Component,
+  Group,
+  Element,
+  Name,
+  Description,
+  Technology,
+  Tags,
+  Tag,
+  Url,
 ]);
 
-export const normalizeKeywordCase = (tokens: readonly IToken[]): IToken[] => {
-  return tokens.map((t) => {
-    if (t.tokenType.name !== "Identifier") return t;
-    const keyword = CASE_INSENSITIVE_KEYWORDS.get(t.image.toLowerCase());
-    if (!keyword) return t;
-    // Re-tag the token. Chevrotain matches tokens via the numeric
-    // `tokenTypeIdx` for speed, so we must update BOTH that and the
-    // `tokenType` reference. Copy rather than mutate so the original
-    // lexer array isn't disturbed.
-    const idxKey = "tokenTypeIdx";
-    return {
-      ...t,
-      tokenType: keyword,
-      [idxKey]: (keyword as TokenType & { tokenTypeIdx?: number }).tokenTypeIdx,
-    } as IToken;
+const takesValue = ({ image }: IToken): boolean => {
+  const keyword = KEYWORDS.get(image.toLowerCase());
+  return keyword !== undefined && TAKES_VALUE.has(keyword);
+};
+
+/**
+ * `id=person "X"` and `id =person "X"`: the reference wants spaces around
+ * the `=`, aact also reads it without them.
+ */
+const splitAssignments = (tokens: readonly IToken[]): readonly IToken[] => {
+  if (!tokens.some((t) => t.tokenType === Word && t.image.includes("="))) {
+    return tokens;
+  }
+  const inPairs = pairBlocks();
+  return tokens.flatMap((token, i): readonly IToken[] => {
+    const prev = tokens.at(i - 1);
+    const first = i > 0 ? prev : undefined;
+    const second = i > 1 ? tokens[i - 2] : undefined;
+    if (inPairs(token, first, second) > 0 || token.tokenType !== Word)
+      return [token];
+    const parts = /^([\w.-]*)(=)(.*)$/su.exec(token.image);
+    if (!parts) return [token];
+    const isWhole = parts[1] !== "" && startsStatement(token, first);
+    const isRest =
+      parts[1] === "" &&
+      first !== undefined &&
+      startsStatement(first, second) &&
+      !takesValue(first);
+    if (!isWhole && !isRest) return [token];
+    let at = 0;
+    return parts.slice(1).flatMap((part) => {
+      const shift = at;
+      at += part.length;
+      return StructurizrLexer.tokenize(part).tokens.map((t) => ({
+        ...t,
+        startOffset: token.startOffset + shift + t.startOffset,
+        endOffset: token.startOffset + shift + t.endOffset!,
+        startLine: token.startLine,
+        endLine: token.endLine,
+        startColumn: token.startColumn! + shift + t.startOffset,
+        endColumn: token.startColumn! + shift + t.endOffset!,
+      }));
+    });
   });
 };
+
+/** `web -> "db"` is `web -> db`, and so is `"web" -> db` on its own line. */
+const isQuotedEnd = (tokens: readonly IToken[], i: number): boolean => {
+  const { tokenType, image, startLine } = tokens[i];
+  if (tokenType !== StringLiteral || !/^"[\w.-]+"$/u.test(image)) return false;
+  const before = tokens.at(i - 1);
+  if (i > 0 && isArrow(before)) return true;
+  return isArrow(tokens[i + 1]) && (i === 0 || before?.startLine !== startLine);
+};
+
+const OPERATORS = new Set<TokenType>([
+  Equals,
+  Relationship,
+  NoRelationship,
+  ArchetypeRelationship,
+]);
+
+const isGlued = (token: IToken, next: IToken | undefined): boolean =>
+  next !== undefined && token.endOffset! + 1 === next.startOffset;
+
+/** Whether the statement `token` is in goes on with `next`. */
+const continuesLine = (token: IToken, next: IToken | undefined): boolean =>
+  next !== undefined &&
+  next.tokenType !== RBrace &&
+  !startsStatement(next, token);
+
+/**
+ * `=` and arrows are operators only as the first or second word of a
+ * statement (after `id =`); anywhere else they are words: `softwareSystem
+ * "A" =`, `tags ->z`. One written against a word is one word with it.
+ */
+const plainOperators = (tokens: readonly IToken[]): readonly IToken[] => {
+  if (!tokens.some((t) => OPERATORS.has(t.tokenType))) return tokens;
+  const inPairs = pairBlocks();
+  const out: IToken[] = [];
+  let index = 0;
+  let isAssigned = false;
+  let head: IToken | undefined;
+  let last = -1;
+  for (const [i, token] of tokens.entries()) {
+    // Part of the word before it.
+    if (i <= last) continue;
+    const prev = i > 0 ? tokens[i - 1] : undefined;
+    const isPair = inPairs(token, prev, i > 1 ? tokens[i - 2] : undefined) > 0;
+    if (startsStatement(token, prev)) {
+      index = 0;
+      isAssigned = false;
+      head = token;
+    }
+    const at = index;
+    index += 1;
+    if (!OPERATORS.has(token.tokenType)) {
+      out.push(token);
+      continue;
+    }
+    const next = tokens.at(i + 1);
+    if (isPair) {
+      // A lone operator is left to `asPairWord`, which reports a third word.
+      if (!isGlued(token, next)) {
+        out.push(token);
+        continue;
+      }
+    } else if (token.tokenType === Equals) {
+      if (at === 1 && !isAssigned && continuesLine(token, next)) {
+        out.push(token);
+        isAssigned = true;
+        index = 0;
+        head = next;
+        continue;
+      }
+    } else if (
+      at === 0 ||
+      (at === 1 &&
+        continuesLine(token, next) &&
+        ((token.tokenType === Relationship && !isGlued(token, next)) ||
+          !takesValue(head!)))
+    ) {
+      out.push(token);
+      continue;
+    }
+    last = i;
+    while (
+      isGlued(tokens[last], tokens[last + 1]) &&
+      (OPERATORS.has(tokens[last + 1].tokenType) ||
+        tokenMatcher(tokens[last + 1], BareWord))
+    ) {
+      last += 1;
+    }
+    out.push(joined(tokens.slice(i, last + 1)));
+  }
+  return out;
+};
+
+const joined = (tokens: readonly IToken[]): IToken => {
+  const last = tokens.at(-1)!;
+  return {
+    ...retag(tokens[0], Word),
+    image: tokens.map((t) => t.image).join(""),
+    endOffset: last.endOffset,
+    endLine: last.endLine,
+    endColumn: last.endColumn,
+  };
+};
+
+/** Give every word the token type it has where it stands. */
+export const normalizeKeywordCase = (source: readonly IToken[]): IToken[] => {
+  const tokens = plainOperators(splitAssignments(source));
+  const inPairs = pairBlocks();
+  const out: IToken[] = [];
+  for (const [i, token] of tokens.entries()) {
+    const prev = out.at(-1);
+    const most = inPairs(token, prev, out.at(-2));
+    out.push(
+      most > 0 ? asPairWord(tokens, i, most) : normalized(tokens, i, prev),
+    );
+  }
+  return out;
+};
+
+/**
+ * What a pass below cuts out of the token stream or rejects. The reference
+ * looks at the first word of a statement only, so a tag `enterprise`, a
+ * technology `configuration` or a description `!docs` is a plain word.
+ */
+const STATEMENT_ONLY = new Set<TokenType>([
+  ...OPAQUE_KEYWORDS,
+  ...DEPLOYMENT_KEYWORDS,
+  ...DIRECTIVES,
+  EnterpriseHardError,
+]);
+
+const normalized = (
+  tokens: readonly IToken[],
+  i: number,
+  prev: IToken | undefined,
+): IToken => {
+  const token = tokens[i];
+  if (isQuotedEnd(tokens, i))
+    return { ...retag(token, Identifier), image: token.image.slice(1, -1) };
+  if (isNameSlot(tokens, i))
+    return token.tokenType === Identifier ? token : retag(token, Identifier);
+  if (
+    STATEMENT_ONLY.has(token.tokenType) &&
+    prev?.tokenType !== Equals &&
+    !startsStatement(token, prev)
+  )
+    return retag(token, Word);
+  if (token.tokenType !== Identifier) return token;
+  const keyword = keywordFor(tokens, i, prev);
+  return keyword ? retag(token, keyword) : token;
+};
+
+const PLAIN_WORDS = new Set<TokenType>([
+  StringLiteral,
+  TextBlock,
+  UrlLiteral,
+  Identifier,
+  Word,
+  LBrace,
+  RBrace,
+]);
+
+/** Read before the entries of a block, in the reference as well. */
+const READ_FIRST = new Set<TokenType>([BangInclude, BangPlugin, BangScript]);
+
+/** A keyword in `properties { … }` is a word like any other, and so is an
+ *  operator as the key or the value: `separator ->`. */
+const asPairWord = (
+  tokens: readonly IToken[],
+  i: number,
+  most: number,
+): IToken => {
+  const token = tokens[i];
+  if (PLAIN_WORDS.has(token.tokenType)) return token;
+  const isFirst = startsStatement(token, i > 0 ? tokens[i - 1] : undefined);
+  if (isFirst && READ_FIRST.has(token.tokenType)) return token;
+  if (!OPERATORS.has(token.tokenType)) return retag(token, Word);
+  // A line with a word too many is an error, so it keeps its operator.
+  let first = i;
+  while (first > 0 && !startsStatement(tokens[first], tokens[first - 1]))
+    first -= 1;
+  let last = i;
+  while (continuesLine(tokens[last], tokens.at(last + 1))) last += 1;
+  const words = last - first + 1;
+  const isAssignment =
+    token.tokenType === Equals && i === first + 1 && words > 2;
+  return words >= 2 && words <= most && !isAssignment
+    ? retag(token, Word)
+    : token;
+};
+
+/**
+ * Chevrotain matches tokens via the numeric `tokenTypeIdx` for speed, so
+ * BOTH that and the `tokenType` reference are set. A copy, so the original
+ * lexer array isn't disturbed.
+ */
+const retag = (token: IToken, tokenType: TokenType): IToken => ({
+  ...token,
+  tokenType,
+  tokenTypeIdx: tokenType.tokenTypeIdx!,
+});
 
 export const stripInlineDirectives = (tokens: readonly IToken[]): IToken[] => {
   const out: IToken[] = [];
@@ -1087,15 +1572,8 @@ export const stripDeploymentBlocks = (
         j++;
       }
     } else {
-      let depth = 1;
-      j = braceIdx + 1;
-      while (j < tokens.length && depth > 0) {
-        if (tokenMatcher(tokens[j], LBrace)) depth++;
-        else if (tokenMatcher(tokens[j], RBrace)) depth--;
-        if (depth === 0) break;
-        j++;
-      }
-      if (depth !== 0) {
+      j = findMatchingBrace(tokens, braceIdx, tokens.length);
+      if (j < 0) {
         out.push(t);
         i++;
         continue;
@@ -1145,7 +1623,7 @@ export const findHardRemovedTokens = (
   let i = 0;
   while (i < tokens.length) {
     const t = tokens[i];
-    const meta = hardRemovedMeta(t);
+    const meta = HARD_REMOVED.get(t.tokenType);
     if (!meta) {
       out.push(t);
       i++;
@@ -1167,15 +1645,8 @@ export const findHardRemovedTokens = (
       i++;
       continue;
     }
-    let depth = 1;
-    let j = braceIdx + 1;
-    while (j < tokens.length && depth > 0) {
-      if (tokenMatcher(tokens[j], LBrace)) depth++;
-      else if (tokenMatcher(tokens[j], RBrace)) depth--;
-      if (depth === 0) break;
-      j++;
-    }
-    if (depth !== 0) {
+    const j = findMatchingBrace(tokens, braceIdx, tokens.length);
+    if (j < 0) {
       // Unbalanced — leave the rest of the stream alone so the parser
       // produces a normal "missing }" error.
       i++;
@@ -1186,10 +1657,3 @@ export const findHardRemovedTokens = (
 
   return { tokens: out, errors };
 };
-
-const hardRemovedMeta = (
-  t: IToken,
-): { construct: string; hint: string } | undefined =>
-  [...HARD_REMOVED.entries()].find(([tok]) =>
-    tokenMatcher(t, tok as Parameters<typeof tokenMatcher>[1]),
-  )?.[1];

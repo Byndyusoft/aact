@@ -110,6 +110,25 @@ describe("executeCheck — exit code matrix", () => {
     mockLoadFormat.mockResolvedValue(fakeFormat("plantuml"));
   });
 
+  it("refuses a model without elements and quotes the loader's notes", async () => {
+    mockLoadModel.mockResolvedValue({
+      model: makeModel({ elements: [] }),
+      issues: Array.from({ length: 7 }, (_, i) => ({
+        kind: "loader-warning" as const,
+        source: "plantuml" as const,
+        code: "preparse-info",
+        message: `note ${i}`,
+      })),
+    });
+    await expect(executeCheck(plantumlConfig, {})).rejects.toMatchObject({
+      name: "ToolError",
+      kind: "model.empty",
+      message: expect.stringMatching(
+        /No elements found[\s\S]*note 0[\s\S]*note 4[\s\S]*and 2 more/,
+      ),
+    });
+  });
+
   it("exitCode 0 on clean model", async () => {
     mockLoadModel.mockResolvedValue({ model: cleanModel(), issues: [] });
     const result = await executeCheck(plantumlConfig, {});
@@ -888,6 +907,41 @@ describe("renderCheckText", () => {
     );
     expect(output()).toMatch(
       /^::error file=\/abs\/arch\.dsl,line=42,col=5,title=acl::my_service: calls external/m,
+    );
+  });
+
+  it("escapes what would end an annotation or its properties", () => {
+    const { sink, output } = captureSink();
+    renderGha(
+      buildEnvelope({
+        command: "check",
+        exitCode: 1,
+        data: {
+          mode: "check",
+          violations: [
+            {
+              ruleId: "my:rule",
+              target: "svc",
+              targetKind: "element" as const,
+              message: "50% done\nsecond, line",
+              severity: "error",
+              sourceLocation: {
+                file: String.raw`C:\a,b.puml`,
+                start: { line: 1, col: 1, offset: 0 },
+                end: { line: 1, col: 2, offset: 1 },
+              },
+            },
+          ],
+          suggestedFixes: [],
+          summary: { failed: 1, passed: 0, violations: 1 },
+          rules: [],
+        },
+        meta: { durationMs: 1, configPath: null, source: null },
+      }),
+      sink,
+    );
+    expect(output()).toContain(
+      "::error file=C%3A\\a%2Cb.puml,line=1,col=1,title=my%3Arule::svc: 50%25 done%0Asecond, line\n",
     );
   });
 

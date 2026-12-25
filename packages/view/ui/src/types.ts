@@ -57,6 +57,11 @@ export interface Boundary {
   readonly tags: readonly string[];
   readonly elementNames: readonly string[];
   readonly boundaryNames: readonly string[];
+  /** A database or a queue drawn with what is inside it. */
+  readonly role?: "database" | "queue";
+  readonly technology?: string;
+  /** Relations written on it although it has nested elements. */
+  readonly relations?: readonly Relation[];
   readonly link?: string;
   readonly properties?: Readonly<Record<string, string>>;
   readonly sourceLocation?: SourceLocation;
@@ -77,6 +82,11 @@ export interface ModelIssue {
   readonly message?: string;
   readonly element?: string;
   readonly boundary?: string;
+  /** `relations-not-detailed`: the relations it is about. */
+  readonly relations?: readonly {
+    readonly from: string;
+    readonly to: string;
+  }[];
 }
 
 /** A rule violation, as `aact check --json` reports it. */
@@ -148,11 +158,7 @@ export interface FieldChange {
 }
 
 export type ChangeAction =
-  | "added"
-  | "removed"
-  | "modified"
-  | "renamed"
-  | "moved";
+  "added" | "removed" | "modified" | "renamed" | "moved";
 export type ChangeSeverity = "structural" | "semantic" | "cosmetic";
 
 interface ChangeBase {

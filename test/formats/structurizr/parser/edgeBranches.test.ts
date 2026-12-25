@@ -149,10 +149,7 @@ describe("Structurizr parser — archetypes block recovery", () => {
     );
   });
 
-  it("skips a perspective whose description slot is not a string", () => {
-    // `Scalability horizontal` — the description is a bare identifier,
-    // not a quoted string, so that perspective is skipped while the
-    // well-formed one is kept.
+  it("reads a perspective whose description is not quoted", () => {
     const src = `workspace {
       model {
         archetypes {
@@ -172,7 +169,7 @@ describe("Structurizr parser — archetypes block recovery", () => {
     expect(parseErrors).toEqual([]);
     const props = model.elements["api"]?.properties ?? {};
     expect(props["perspective.Security"]).toBe("encrypted in transit");
-    expect(props["perspective.Scalability"]).toBeUndefined();
+    expect(props["perspective.Scalability"]).toBe("horizontal");
   });
 });
 
@@ -348,21 +345,19 @@ describe("Structurizr parser — relationship lowering edge cases", () => {
 });
 
 describe("Structurizr parser — reopen lowering edge cases", () => {
-  it("adds a new child element when reopening a leaf container", () => {
-    // `api` starts as a leaf Container. Reopening it with a new element
-    // declaration routes the newcomer through the standalone element
-    // handler (we land it at model scope rather than promoting `api`).
+  it("turns a reopened leaf container with a new child into a boundary", () => {
     const src = `workspace {
       model {
         api = container "API"
         api {
-          worker = container "Worker"
+          worker = component "Worker"
         }
       }
     }`;
     const { model, parseErrors } = parse(src);
     expect(parseErrors).toEqual([]);
-    expect(model.elements["api"]).toBeDefined();
+    expect(model.elements["api"]).toBeUndefined();
+    expect(model.boundaries["api"]?.elementNames).toEqual(["worker"]);
     expect(model.elements["worker"]?.label).toBe("Worker");
   });
 

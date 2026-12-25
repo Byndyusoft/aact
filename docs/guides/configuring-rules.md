@@ -61,13 +61,14 @@ Built-in
 Часть правил настраивается — передайте объект вместо `true`. Что значат теги и
 имена — в гайде [Моделирование под aact](./modeling.md).
 
-| Правило                                                    | Опции (дефолт)                                                                                                               |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `crud`                                                     | `repoTags` (`["repo","relay"]`), `repoNamePatterns` (по умолчанию ловит `*Repository`/`*Storage`/`*DAO`/`*Store` — см. ниже) |
-| `acl`                                                      | `tag` (`"acl"`), `namePatterns` (по умолчанию `*Adapter`/`*Wrapper`/`*Connector`/… — см. ниже)                               |
-| `apiGateway`                                               | `aclTag` (`"acl"`), `gatewayPattern` (`/gateway/i`), `aclNamePatterns` (дефолты как у `acl`)                                 |
-| `dbPerService`                                             | `ownerTags` (`["repo","relay"]`), `ownerNamePatterns` (дефолты как у `crud`)                                                 |
-| `acyclic`, `cohesion`, `stableDependencies`, `commonReuse` | без опций                                                                                                                    |
+| Правило                                         | Опции (дефолт)                                                                                                               |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `crud`                                          | `repoTags` (`["repo","relay"]`), `repoNamePatterns` (по умолчанию ловит `*Repository`/`*Storage`/`*DAO`/`*Store` — см. ниже) |
+| `acl`                                           | `tag` (`"acl"`), `namePatterns` (по умолчанию `*Adapter`/`*Wrapper`/`*Connector`/… — см. ниже)                               |
+| `apiGateway`                                    | `aclTag` (`"acl"`), `gatewayPattern` (`/gateway/i`), `aclNamePatterns` (дефолты как у `acl`)                                 |
+| `dbPerService`                                  | `ownerTags` (`["repo","relay"]`), `ownerNamePatterns` (дефолты как у `crud`)                                                 |
+| `acyclic`                                       | `includeAsync` (`false`) — учитывать и связи с тегом `async`                                                                 |
+| `cohesion`, `stableDependencies`, `commonReuse` | без опций                                                                                                                    |
 
 ```ts
 rules: {

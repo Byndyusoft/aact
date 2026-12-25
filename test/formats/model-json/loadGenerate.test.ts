@@ -470,6 +470,33 @@ describe("modelJsonFormat.generate — canonical output", () => {
 });
 
 describe("modelJsonFormat — round-trip generate → load yields equivalent Model", () => {
+  it("keeps the mark of a generated construct", async () => {
+    const position = { line: 1, col: 1, offset: 0 };
+    const sourceLocation = {
+      file: "a.puml",
+      start: position,
+      end: position,
+      generated: true,
+    } as const;
+    const original = makeModel({
+      elements: [
+        {
+          name: "a",
+          sourceLocation,
+          relations: [{ to: "a", sourceLocation }],
+        },
+      ],
+    });
+    const [file] = modelJsonFormat.generate!(original).files;
+    const tmp = writeTmp(file.content);
+    const { model } = await modelJsonFormat.load!(tmp);
+    cleanupParent(tmp);
+    expect(model.elements.a.sourceLocation).toEqual(sourceLocation);
+    expect(model.elements.a.relations[0].sourceLocation).toEqual(
+      sourceLocation,
+    );
+  });
+
   it("preserves elements / boundaries / relations through serialise + parse", async () => {
     const original = makeModel({
       elements: [

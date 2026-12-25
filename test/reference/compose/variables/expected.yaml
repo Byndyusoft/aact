@@ -1,0 +1,29 @@
+name: shop
+services:
+  api:
+    container_name: api
+    depends_on:
+      redis:
+        condition: service_started
+        required: true
+    environment:
+      CACHE_URL: redis://redis:6379
+      DB_URL: postgres://db/shop
+    image: ghcr.io/acme/api:1.0
+    labels:
+      aact.label: Costs $$5
+      aact.tags: core,C++
+      aact.technology: Go
+    networks:
+      default: null
+  db:
+    image: postgres:16
+    networks:
+      default: null
+  redis:
+    image: redis:7
+    networks:
+      default: null
+networks:
+  default:
+    name: shop_default

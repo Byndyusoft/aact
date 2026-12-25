@@ -1,0 +1,25 @@
+{
+  "model": {
+    "softwareSystems": [
+      {
+        "id": "1",
+        "name": "Shop",
+        "perspectives": [
+          {
+            "description": "Paid monthly",
+            "name": "Cost"
+          },
+          {
+            "description": "Reviewed \"twice\"",
+            "name": "Security",
+            "value": "High"
+          }
+        ],
+        "properties": {
+          "structurizr.dsl.identifier": "shop"
+        },
+        "tags": "Element,Software System"
+      }
+    ]
+  }
+}

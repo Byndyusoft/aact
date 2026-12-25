@@ -1,0 +1,9 @@
+services:
+  api:
+    image: org/api:${TAG:-${DEFAULT_TAG:-1.0}}
+    labels:
+      aact.technology: '${TECH:-{x}} ${LIMITS:-{"cpu":1}} ${LIMITS:+{y}}'
+    environment:
+      CACHE_URL: ${CACHE_URL:-{}}
+  redis:
+    image: redis:7

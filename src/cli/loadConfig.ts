@@ -3,36 +3,24 @@ import { existsSync } from "node:fs";
 import { loadConfig } from "c12";
 import { createJiti } from "jiti";
 import { basename, dirname, isAbsolute, join, resolve } from "pathe";
+import pm from "picomatch";
 import * as v from "valibot";
 
 import type { AactConfig } from "../config";
 import { AactConfigSchema } from "../config";
 import { knownFormatNames, loadFormat } from "../formats/registry";
 import { canLoad } from "../formats/types";
-import type { RuleDefinition } from "../rules/types";
+import type { RuleDefinition, RuleOptionsIssue } from "../rules/types";
 import { ToolError } from "./output";
 
-/**
- * Simple two-shape matcher для format.defaultPattern:
- *   - "*.puml" → extension match (ends with ".puml")
- *   - "workspace.json" → basename exact match
- *
- * Полноценный glob-engine не нужен — patterns в registry короткие и
- * предсказуемые. Format может объявить массив patterns (compose
- * shipит 4 канонических имени), iterate'ируем и матчим первый
- * подходящий.
- */
+/** `Format.defaultPattern` against a file name. */
 const matchesPattern = (
   filePath: string,
   pattern: string | readonly string[],
-): boolean => {
-  const patterns = typeof pattern === "string" ? [pattern] : pattern;
-  return patterns.some((p) =>
-    p.startsWith("*")
-      ? filePath.endsWith(p.slice(1))
-      : basename(filePath) === p,
-  );
-};
+): boolean =>
+  [pattern]
+    .flat()
+    .some((p) => pm.isMatch(basename(filePath), p, { dot: true }));
 
 /**
  * Validate каждый customRules entry — это `RuleDefinition` (name/description/
@@ -84,9 +72,63 @@ const validateCustomRules = (
         { index: String(i), name: rule.name },
       );
     }
+    if (rule.optionsSchema !== undefined && !isStandardSchema(rule)) {
+      throw new ToolError(
+        "config.invalidCustomRule",
+        `customRules[${i}] "${rule.name}": "optionsSchema" must be a Standard Schema (Valibot, Zod 3.24+, ArkType)`,
+        { index: String(i), name: rule.name },
+      );
+    }
     validated.push(rule as unknown as RuleDefinition);
   }
   return validated;
+};
+
+/** ArkType schemas are functions, the others are objects. */
+const isStandardSchema = (rule: Record<string, unknown>): boolean => {
+  const schema = rule.optionsSchema as RuleDefinition["optionsSchema"] | null;
+  return typeof schema?.["~standard"]?.validate === "function";
+};
+
+const describeOptionsIssue = (
+  ruleName: string,
+  issue: RuleOptionsIssue,
+): string => {
+  const at = ["rules", ruleName, ...(issue.path ?? [])]
+    .map((part) => String(typeof part === "object" ? part.key : part))
+    .join(".");
+  return `${at}: ${issue.message}`;
+};
+
+/**
+ * Check `rules.<name>` of custom rules that declare an `optionsSchema`
+ * and replace the options with the schema's output. `true` / `false`
+ * only switch a rule on and off, so they are not options.
+ */
+const applyOptionsSchemas = async (
+  rules: AactConfig["rules"],
+  customRules: readonly RuleDefinition[] | undefined,
+  configPath: string | undefined,
+): Promise<AactConfig["rules"]> => {
+  if (!rules) return rules;
+  const checked: Record<string, unknown> = { ...rules };
+  for (const { name, optionsSchema } of customRules ?? []) {
+    const options = checked[name];
+    if (!optionsSchema || options === undefined || typeof options === "boolean")
+      continue;
+    const result = await optionsSchema["~standard"].validate(options);
+    if (result.issues) {
+      throw new ToolError(
+        "config.invalidSchema",
+        `aact config failed schema validation: ${result.issues
+          .map((issue) => describeOptionsIssue(name, issue))
+          .join("; ")}`,
+        { ...(configPath ? { path: configPath } : {}), rule: name },
+      );
+    }
+    checked[name] = result.value;
+  }
+  return checked;
 };
 
 const inferSourceType = async (filePath: string): Promise<string> => {
@@ -337,6 +379,14 @@ export const loadAndValidateConfig = async (
     );
   }
 
+  if (isAbsent(raw) && configFile !== null && existsSync(configFile)) {
+    throw new ToolError(
+      "config.missingSource",
+      `${configFile} is empty. Set \`source\` to the architecture file, e.g. \`source: "./architecture.puml"\`.`,
+      { path: configFile },
+    );
+  }
+
   if (isAbsent(raw)) {
     throw new ToolError(
       "config.missingSource",
@@ -375,17 +425,13 @@ const validateLoaded = async (
   configPath: string | undefined,
 ): Promise<LoadedConfig> => {
   const parsed = parseConfig(raw, configFile ?? configPath);
-  const configBase = configFile;
 
   // Normalize source: string shorthand → object form, infer type if missing.
   const rawSource =
     typeof parsed.source === "string" ? { path: parsed.source } : parsed.source;
   const type = rawSource.type ?? (await inferSourceType(rawSource.path));
-  const sourcePath = resolveConfigRelativePath(rawSource.path, configBase);
-  const sourceOptions: unknown =
-    "options" in rawSource && rawSource.options !== undefined
-      ? rawSource.options
-      : undefined;
+  const sourcePath = resolveConfigRelativePath(rawSource.path, configFile);
+  const sourceOptions: unknown = rawSource.options;
 
   // Validate explicit type against registry — fail fast вместо deferred
   // "Unknown format" из loadModel. Inferred type гарантированно валиден.
@@ -404,6 +450,11 @@ const validateLoaded = async (
   const customRules = parsed.customRules
     ? validateCustomRules(parsed.customRules)
     : undefined;
+  const rules = await applyOptionsSchemas(
+    parsed.rules,
+    customRules,
+    configFile ?? undefined,
+  );
 
   // `generate.kubernetes.path` is a filesystem location written next to
   // the config, like `source.path` — resolve it the same way so
@@ -417,7 +468,7 @@ const validateLoaded = async (
             ...parsed.generate.kubernetes,
             path: resolveConfigRelativePath(
               parsed.generate.kubernetes.path,
-              configBase,
+              configFile,
             ),
           },
         };
@@ -426,6 +477,7 @@ const validateLoaded = async (
     config: {
       ...parsed,
       ...(generate === undefined ? {} : { generate }),
+      ...(rules === undefined ? {} : { rules }),
       customRules,
       source: {
         path: sourcePath,

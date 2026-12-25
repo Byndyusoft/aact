@@ -1,6 +1,11 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+
+import path from "pathe";
 import YAML from "yaml";
 
 import { generate } from "../../../src/formats/compose/generate";
+import { load } from "../../../src/formats/compose/load";
 import type { Model } from "../../../src/model";
 import type { ElementSpec } from "../../helpers/makeModel";
 import { makeModel } from "../../helpers/makeModel";
@@ -33,6 +38,287 @@ const buildOutput = (elements: ElementSpec[], workspace?: { name: string }) => {
     parsed: YAML.parse(output.files[0].content) as Record<string, unknown>,
   };
 };
+
+describe("compose generate — names that are no valid keys", () => {
+  it("writes a valid key and keeps the name", async () => {
+    const service = (name: string, ...to: string[]) => ({
+      name,
+      relations: to.map((target) => ({ to: target })),
+    });
+    const llm = (name: string) => ({
+      name,
+      kind: "System" as const,
+      external: true,
+      technology: "AI model",
+      description: "ai/x",
+    });
+    const source = makeModel({
+      elements: [
+        service("web", "Pay Svc", "Pay-Svc", "Pay/Svc", "оплата", "big llm"),
+        service("Pay Svc"),
+        service("Pay-Svc"),
+        service("Pay/Svc"),
+        service("оплата", "Pay Svc"),
+        service("склад"),
+        service("big-llm"),
+        llm("big llm"),
+        llm("ok.llm"),
+      ],
+    });
+    const { files, issues } = generate(source);
+    const parsed = YAML.parse(files[0].content) as {
+      services: Record<string, { depends_on?: string[]; models?: string[] }>;
+      models: Record<string, unknown>;
+    };
+    for (const key of [
+      ...Object.keys(parsed.services),
+      ...Object.keys(parsed.models),
+    ]) {
+      expect(key).toMatch(/^[a-zA-Z0-9._-]+$/);
+    }
+    expect(Object.keys(parsed.services).toSorted()).toEqual(
+      [
+        "Pay-Svc",
+        "Pay-Svc-2",
+        "Pay-Svc-3",
+        "big-llm",
+        "service",
+        "service-2",
+        "web",
+      ].toSorted(),
+    );
+    expect(Object.keys(parsed.models)).toEqual(["big-llm-2", "ok.llm"]);
+    expect(issues?.find((i) => i.code === "models-renamed")).toMatchObject({
+      subjects: ["big llm"],
+    });
+
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-keys-"));
+    const file = path.join(dir, "compose.yml");
+    await writeFile(file, files[0].content);
+    const { model, issues: loaded } = await load(file);
+    expect(loaded).toEqual([]);
+    const targets = (name: string) =>
+      model.elements[name].relations.map((r) => r.to).toSorted();
+    expect(Object.keys(model.elements).toSorted()).toEqual(
+      Object.keys(source.elements)
+        .map((name) => (name === "big llm" ? "big-llm-2" : name))
+        .toSorted(),
+    );
+    expect(targets("web")).toEqual(
+      ["Pay Svc", "Pay-Svc", "Pay/Svc", "big-llm-2", "оплата"].toSorted(),
+    );
+    expect(targets("оплата")).toEqual(["Pay Svc"]);
+    expect(generate(model).files).toEqual(files);
+  });
+});
+
+describe("compose generate — literal $", () => {
+  const TEXT = "Reads ${TOKEN}, ${a b} and $q, costs $5 or $$6";
+
+  it("is doubled in every value and loads back the same", async () => {
+    const source = makeModel({
+      elements: [
+        {
+          name: "api",
+          label: "$API",
+          description: TEXT,
+          technology: "org/api:$v",
+          tags: ["$paid"],
+          link: "https://x/?$q=1",
+          relations: [{ to: "llm" }],
+        },
+        {
+          name: "llm",
+          kind: "System",
+          external: true,
+          technology: "AI model",
+          description: "ai/$x",
+        },
+      ],
+    });
+    const { content } = generate({ ...source, workspace: { name: "$hop" } })
+      .files[0];
+    // An image may hold a variable, nothing else does here.
+    expect(
+      content.replaceAll("$$", "").replaceAll("image: org/api:$v", ""),
+    ).not.toContain("$");
+
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-dollar-"));
+    const file = path.join(dir, "compose.yml");
+    await writeFile(file, content);
+    const { model } = await load(file);
+    expect(model.workspace?.name).toBe("$hop");
+    expect(model.elements.llm.description).toBe("ai/$x");
+    expect(model.elements.api).toMatchObject({
+      label: "$API",
+      description: TEXT,
+      technology: "org/api:$v",
+      tags: ["$paid"],
+      link: "https://x/?$q=1",
+    });
+  });
+});
+
+describe("compose generate — project name", () => {
+  const generated = (name: string) => {
+    const output = generate({
+      ...makeModel({ elements: [{ name: "a" }] }),
+      workspace: { name },
+    });
+    const parsed = YAML.parse(output.files[0].content) as { name: string };
+    return { name: parsed.name, issues: output.issues };
+  };
+
+  it.each(["Магазин", "_-_", "$"])("drops %s and says so", (name) => {
+    expect(generated(name)).toEqual({
+      name: "",
+      issues: [
+        expect.objectContaining({
+          code: "workspace-name-dropped",
+          subjects: [name],
+        }),
+      ],
+    });
+  });
+
+  it.each(["Shop", "Магазин 2", "_x"])("keeps %s", (name) => {
+    expect(generated(name)).toEqual({ name, issues: undefined });
+  });
+});
+
+describe("compose generate — text for a YAML 1.1 reader", () => {
+  // Each one is a number, a boolean, null or a date for Docker.
+  const TEXTS =
+    "1_000 2024_01 0b11 -0B11 0X1F 0o17 0777 1_0.5 .5_0 1e_3 1. 2024-01-01 2024-1-2 true TRUE null .inf yes Off n";
+
+  it.each(TEXTS.split(" "))("quotes %s", (text) => {
+    const { raw, parsed } = buildOutput([
+      {
+        name: text,
+        label: "A",
+        description: text,
+        relations: [{ to: "b" }],
+      },
+      { name: "b", relations: [{ to: text }] },
+    ]);
+    expect(raw).toContain(`\n  "${text}":\n`);
+    expect(raw).toContain(`- "${text}"\n`);
+    expect(raw).toContain(`aact.description: "${text}"\n`);
+    expect(Object.keys(parsed.services as object).toSorted()).toEqual(
+      [text, "b"].toSorted(),
+    );
+  });
+
+  it.each([
+    "2024-01-01T10:00:00Z",
+    "2024-01-01 10:00:00.5 +03:00",
+    "2024-01-01t10:00:00",
+    "22:30",
+  ])("quotes the label %s", (text) => {
+    expect(buildOutput([{ name: "a", description: text }]).raw).toContain(
+      `aact.description: "${text}"\n`,
+    );
+  });
+
+  it.each(["_1", "0x", "1_a", "16-alpine", "1.2.3", "2024-01-01 release"])(
+    "leaves %s as it is",
+    (text) => {
+      expect(buildOutput([{ name: "a", description: text }]).raw).toContain(
+        `aact.description: ${text}\n`,
+      );
+    },
+  );
+});
+
+describe("compose generate — variables in an image", () => {
+  it.each([
+    ["reg/api:${TAG}", "reg/api:${TAG}"],
+    ["$REG/Api:$TAG", "$REG/api:$TAG"],
+    ["${REG:-Docker.io}/api", "${REG:-Docker.io}/api"],
+    ["reg/Api:${TAG:-${Def:-1.0}}", "reg/api:${TAG:-${Def:-1.0}}"],
+    ["reg/api:${TAG:-{}", "reg/api:${TAG:-{}"],
+    ["reg/api:${TAG:-${Def:-{x}}}", "reg/api:${TAG:-${Def:-{x}}}"],
+    // No references.
+    ["reg/api:${a:-${b!}${c}}", "reg/api:$${a:-$${b!}${c}}"],
+    ["reg/api:${a:-x", "reg/api:$${a:-x"],
+    ["reg/api:$5", "reg/api:$$5"],
+    ["reg/api:${a-}${x!}", "reg/api:${a-}$${x!}"],
+  ])("writes %s as a reference and loads it back", async (tech, image) => {
+    const { content } = generate(
+      makeModel({ elements: [{ name: "api", technology: tech }] }),
+    ).files[0];
+    const { services } = YAML.parse(content) as {
+      services: Record<string, { image: string }>;
+    };
+    expect(services.api.image).toBe(image);
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-image-"));
+    const file = path.join(dir, "compose.yml");
+    await writeFile(file, content);
+    const { model } = await load(file);
+    expect(model.elements.api.technology).toBe(tech);
+    expect(generate(model).files[0].content).toContain(`image: ${image}`);
+  });
+
+  it("writes them in the reference of an AI model, too", () => {
+    const { content } = generate(
+      makeModel({
+        elements: [
+          {
+            name: "llm",
+            kind: "System",
+            external: true,
+            technology: "AI model",
+            description: "ai/${MODEL}:$5",
+          },
+        ],
+      }),
+    ).files[0];
+    expect(content).toContain("model: ai/${MODEL}:$$5");
+  });
+
+  it.each([
+    ["ai/$$x", "ai/$$x", ["model-dollar-ambiguous"]],
+    ["ai/$$5", "ai/$$5", []],
+    ["ai/${M}", "ai/${M}", []],
+    ["ai/x:${M:-2}", "ai/x:2", []],
+  ])("keeps the AI model %s of a Compose file", async (from, to, codes) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-model-"));
+    const file = path.join(dir, "compose.yml");
+    await writeFile(
+      file,
+      `services: { api: { image: "a:1", models: [llm] } }\nmodels: { llm: { model: "${from}" } }`,
+    );
+    const { files, issues } = generate((await load(file)).model);
+    const { models } = YAML.parse(files[0].content) as {
+      models: Record<string, { model: string }>;
+    };
+    expect(models.llm.model).toBe(to);
+    expect((issues ?? []).map(({ code }) => code)).toEqual(codes);
+  });
+
+  it("names an AI model whose default does not load back", () => {
+    const { files, issues } = generate(
+      makeModel({
+        elements: [
+          {
+            name: "llm",
+            kind: "System",
+            external: true,
+            technology: "AI model",
+            description: "ai/${M:-x}",
+          },
+        ],
+      }),
+    );
+    expect(files[0].content).toContain("model: ai/${M:-x}");
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        code: "model-default-applied",
+        subjects: ["llm"],
+      }),
+    );
+  });
+});
 
 describe("compose generate — classification", () => {
   it("emits header even for empty model", () => {
@@ -458,6 +744,41 @@ describe("compose generate — issues for what is not represented", () => {
       }),
     );
     expect(output.issues).toBeUndefined();
+  });
+
+  it("lists relations whose details have no place in depends_on", () => {
+    const { issues } = generate(
+      makeModel({
+        elements: [
+          {
+            name: "api",
+            relations: [
+              { to: "a", description: "reads" },
+              { to: "b", technology: "HTTP" },
+              { to: "c", tags: ["async"] },
+              { to: "d", link: "https://x" },
+              // What the loader itself writes, or nothing at all.
+              { to: "e", description: "depends on" },
+              { to: "f" },
+              { to: "llm", description: "uses AI model" },
+            ],
+          },
+          ...["a", "b", "c", "d", "e", "f"].map((name) => ({ name })),
+          {
+            name: "llm",
+            kind: "System",
+            external: true,
+            technology: "AI model",
+          },
+        ],
+      }),
+    );
+    expect(issues?.map((i) => [i.code, i.subjects])).toEqual([
+      [
+        "relation-details-dropped",
+        ["api -> a", "api -> b", "api -> c", "api -> d"],
+      ],
+    ]);
   });
 
   it("lists persons, external systems, their relations and boundaries", () => {

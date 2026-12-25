@@ -1,19 +1,26 @@
 import type { ElementKind } from "../../model";
-import type { CompiledPattern } from "../_shared/imageHeuristic";
+import type { CompiledPattern, ParsedImage } from "../_shared/imageHeuristic";
 import {
   inferKindFromImage,
   parseImage,
   technologyLabel,
 } from "../_shared/imageHeuristic";
 import { getPrimaryContainer } from "./classify";
+import { operatorOf } from "./operators";
 import type { ParsedManifest } from "./types";
+
+/** Image of the primary container; every field is empty without one. */
+const primaryImage = (manifest: ParsedManifest): ParsedImage => {
+  const image = getPrimaryContainer(manifest)?.image;
+  return parseImage(typeof image === "string" ? image : "");
+};
 
 /**
  * Container-image из k8s podSpec → ElementKind через `_shared`
  * heuristic. Если image отсутствует / unknown — `Container` fallback.
  *
- * Multi-container pods игнорируются по design — берём primary
- * (`containers[0]`). Sidecar/init handling — Phase 3.
+ * Из нескольких контейнеров берём главный, см. `getPrimaryContainer`.
+ * Ресурс оператора (`operators.ts`) образа не называет — вид известен.
  *
  * StatefulSet с `volumeClaimTemplates` НЕ форсирует ContainerDb —
  * image-keyword разруливает correctly (`image: postgres` → DB
@@ -25,26 +32,20 @@ export const inferElementKindFromManifest = (
   manifest: ParsedManifest,
   compiled: readonly CompiledPattern[],
 ): ElementKind => {
-  const container = getPrimaryContainer(manifest);
-  if (!container) return "Container";
-  const image = container.image;
-  if (typeof image !== "string" || image.length === 0) return "Container";
-  const parsed = parseImage(image);
-  return inferKindFromImage(parsed.baseName, parsed.repo, compiled);
+  const operator = operatorOf(manifest);
+  if (operator) return operator.kind;
+  const { baseName, repo } = primaryImage(manifest);
+  return inferKindFromImage(baseName, repo, compiled);
 };
 
 /**
  * Human-readable technology string из manifest'а — primary container's
- * image без digest. Пустая строка если image отсутствует.
+ * image без digest. `undefined` если image отсутствует.
  */
 export const technologyFromManifest = (
   manifest: ParsedManifest,
 ): string | undefined => {
-  const container = getPrimaryContainer(manifest);
-  if (!container) return undefined;
-  const image = container.image;
-  if (typeof image !== "string" || image.length === 0) return undefined;
-  const parsed = parseImage(image);
-  const label = technologyLabel(parsed);
-  return label.length > 0 ? label : undefined;
+  const operator = operatorOf(manifest);
+  if (operator) return operator.technology;
+  return technologyLabel(primaryImage(manifest)) || undefined;
 };

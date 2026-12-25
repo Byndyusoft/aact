@@ -15,13 +15,21 @@ const element = (over: Partial<Element>): Element => ({
 });
 
 describe("structurizrDslSyntax — escaping and tags", () => {
-  it("escapes backslash before quote in relation description / technology", () => {
+  it("escapes a quote and keeps a backslash in relation description / technology", () => {
     expect(
       structurizrDslSyntax.relationDecl("a", "b", {
         description: String.raw`say "hi" C:\path`,
         technology: String.raw`a\"b`,
       }),
-    ).toBe(String.raw`a -> b "say \"hi\" C:\\path" "a\\\"b"`);
+    ).toBe(String.raw`a -> b "say \"hi\" C:\path" "a\\"b"`);
+  });
+
+  it("escapes line breaks: a string can't span lines", () => {
+    expect(
+      structurizrDslSyntax.relationDecl("a", "b", {
+        description: "one\r\ntwo\r",
+      }),
+    ).toBe(String.raw`a -> b "one\ntwo\n"`);
   });
 
   it("joins relation tags with a comma", () => {
@@ -118,6 +126,24 @@ describe("structurizrDslSyntax.addTags", () => {
       '    repo = container "Repo {x}" "d" "Java" "legacy" {\n        tags "repo"\n    }',
     );
     expect(repo.tags).toEqual(expect.arrayContaining(["legacy", "repo"]));
+  });
+
+  it("finds the block behind a word with a quote in it", async () => {
+    const { content, element: repo } = await retag(
+      'workspace {\n  model {\n    repo = container it"s {\n    }\n  }\n}\n',
+      "repo",
+    );
+    expect(content).toContain('it"s {\n        tags "repo"\n    }');
+    expect(repo).toMatchObject({ label: 'it"s', tags: ["repo"] });
+  });
+
+  it("tells a word in braces from a block", async () => {
+    const { content, element: repo } = await retag(
+      "workspace {\n  model {\n    repo = container /repo/{id} C# {id}\n  }\n}\n",
+      "repo",
+    );
+    expect(content).toContain('/repo/{id} C# {id} {\n        tags "repo"');
+    expect(repo).toMatchObject({ label: "/repo/{id}", tags: ["repo"] });
   });
 
   it("indents into an empty block from the declaration's own indentation", async () => {
@@ -221,10 +247,19 @@ describe("structurizrDslSyntax.rewriteRelation", () => {
     ).toBe("a -> b");
   });
 
+  it("takes a quote inside a word for a part of it", () => {
+    expect(
+      structurizrDslSyntax.rewriteRelation!(
+        'a -> b"c "reads"',
+        { from: "a", to: 'b"c', description: "reads", tags: [] },
+        { from: "a", to: "d", description: "reads", tags: [] },
+      ),
+    ).toBe('a -> d "reads"');
+  });
+
   it("gives up on what it can't edit in place", () => {
     expect(rewrite("a -> b", rel, { ...rel, tags: ["x"] })).toBeUndefined();
     expect(rewrite('a = container "A"', rel, rel)).toBeUndefined();
-    expect(rewrite('a -> "b"', rel, rel)).toBeUndefined();
     expect(rewrite('a -> b "x" // note', rel, rel)).toBeUndefined();
     expect(rewrite('a -> b "unterminated', rel, rel)).toBeUndefined();
   });
@@ -238,5 +273,27 @@ describe("structurizrDslSyntax.relationDecl — bidirectional", () => {
         bidirectional: true,
       }),
     ).toBe('a -> b "sync"\nb -> a "sync"');
+  });
+});
+
+describe("structurizrDslSyntax.canReference", () => {
+  it.each([
+    ['db = container "DB"', true],
+    ["db = container C#", true],
+    ['container "DB"', false],
+    ["container Склад", false],
+    ["container ${NAME}", false],
+    ["container {id}", false],
+    ["container {", true],
+  ])("%s: %s", (source, expected) => {
+    const at = (offset: number) => ({ offset, line: 1, col: offset + 1 });
+    expect(
+      structurizrDslSyntax.canReference!(
+        element({
+          sourceLocation: { file: "w", start: at(0), end: at(source.length) },
+        }),
+        source,
+      ),
+    ).toBe(expected);
   });
 });

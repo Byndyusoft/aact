@@ -403,6 +403,138 @@ describe("plantuml generate — stdlib include and macro fidelity", () => {
     });
   });
 
+  it("writes `+` inside a tag as `_` and says so", () => {
+    const model = makeModel({
+      elements: [
+        {
+          name: "api",
+          tags: ["C++", "core"],
+          relations: [{ to: "db", tags: ["a+b"] }],
+        },
+        { name: "db", tags: ["store"] },
+      ],
+      boundaries: [{ name: "s", tags: ["x+y"], elementNames: ["api"] }],
+    });
+    const { files, issues } = generate(model);
+    expect(files[0].content).toContain(
+      'Container(api, "api", $tags="C__+core")',
+    );
+    expect(files[0].content).toContain('Rel(api, db, "", $tags="a_b")');
+    expect(files[0].content).toContain('$tags="x_y"');
+    expect(issues).toEqual([
+      {
+        source: "plantuml",
+        code: "tags-renamed",
+        message:
+          "C4-PlantUML separates tags with `+`, so it cannot be part of one; tags written differently for: api (`C++` as `C__`), api -> db (`a+b` as `a_b`), s (`x+y` as `x_y`)",
+        subjects: ["api", "api -> db", "s"],
+      },
+    ]);
+  });
+
+  it.each([
+    [
+      { kind: "Container", role: "database", technology: "PG" },
+      'ContainerDb(b, "Orders", "PG", "d", $tags="t", $link="https://x.y") {',
+    ],
+    [
+      { kind: "Container", role: "queue" },
+      'ContainerQueue(b, "Orders", "", "d", $tags="t", $link="https://x.y") {',
+    ],
+    [
+      { kind: "Container", technology: "Go" },
+      'Container(b, "Orders", "Go", "d", $tags="t", $link="https://x.y") {',
+    ],
+    [
+      { kind: "Component", technology: "Go", properties: { owner: "team" } },
+      'AddProperty("owner", "team")\nComponent(b, "Orders", "Go", "d", $tags="t", $link="https://x.y") {',
+    ],
+    [
+      {
+        kind: "System",
+        technology: "SaaS",
+        properties: { "plantuml.macro": "SystemDb_Ext" },
+      },
+      'SystemDb_Ext(b, "Orders", "d", $tags="t", $link="https://x.y", $type="SaaS") {',
+    ],
+    ...["Person", "Person_Ext"].map(
+      (macro) =>
+        [
+          { kind: "System", properties: { "plantuml.macro": macro } },
+          `${macro}(b, "Orders", "d", $tags="t", $link="https://x.y") {`,
+        ] as const,
+    ),
+  ] as const)("keeps %j of a boundary", (more, written) => {
+    const base = makeModel({
+      elements: [{ name: "a" }, { name: "c", relations: [{ to: "b" }] }],
+      boundaries: [
+        {
+          name: "b",
+          label: "Orders",
+          description: "d",
+          tags: ["t"],
+          link: "https://x.y",
+          elementNames: ["a"],
+        },
+      ],
+    });
+    const boundary = { ...base.boundaries.b, ...more };
+    const model = { ...base, boundaries: { b: boundary } };
+    const { files, issues } = generate(model);
+    expect(files[0].content).toContain(written);
+    expect(issues).toBeUndefined();
+    const back = parseSource(files[0].content, "x.puml").model.boundaries.b;
+    expect({ ...back, sourceLocation: undefined }).toEqual(boundary);
+  });
+
+  it("keeps the `*_Boundary` macro where it says everything", () => {
+    const content = (more: object) =>
+      generate(
+        makeModel({
+          elements: [{ name: "a" }],
+          boundaries: [
+            { name: "b", kind: "Container", elementNames: ["a"], ...more },
+          ],
+        }),
+      ).files[0].content;
+    expect(content({})).toContain('Container_Boundary(b, "b") {');
+    // The name tells the role.
+    expect(content({ label: "Orders DB", role: "database" })).toContain(
+      'Container_Boundary(b, "Orders DB") {',
+    );
+  });
+
+  it("reports technology and role of a boundary no macro can hold", () => {
+    const { files, issues } = generate(
+      makeModel({
+        elements: [{ name: "a" }],
+        boundaries: [
+          {
+            name: "e",
+            kind: "Enterprise",
+            technology: "X",
+            elementNames: ["a"],
+          },
+          { name: "empty", kind: "Container", technology: "PG", role: "queue" },
+          { name: "s", kind: "System", role: "database" },
+        ],
+      }),
+    );
+    expect(files[0].content).toContain("Enterprise_Boundary(e,");
+    expect(files[0].content).toContain(
+      'Container_Boundary(empty, "empty", $tags="Queue") {',
+    );
+    expect(issues).toEqual([
+      {
+        source: "plantuml",
+        code: "boundary-details-dropped",
+        message:
+          "C4-PlantUML has no place for these on the boundary, not emitted: e: technology `X`; empty: technology `PG`, role `queue` (the tag `Queue` instead); s: role `database`",
+        subjects: ["e", "empty", "s"],
+      },
+    ]);
+  });
+
   it("reports boundary properties it cannot emit", () => {
     const base = makeModel({ boundaries: [{ name: "b" }] });
     const model = {

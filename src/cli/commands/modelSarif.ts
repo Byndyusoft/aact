@@ -1,20 +1,18 @@
 import type { ModelIssue } from "../../model";
-import { issueKindMap } from "../loadModel";
+import { issueKindMap, nestingIssueMessage } from "../loadModel";
 import type {
   SarifAdapter,
   SarifArtifactLocation,
   SarifLog,
   SarifResult,
 } from "../output";
+import { AACT_INFO_URI, SARIF_SCHEMA_URI } from "../output/sarifReporter";
 import {
   computeRepoRoot,
   sarifArtifactLocation,
   srcRootUri,
 } from "../output/sarifUri";
 import type { ModelData } from "./model";
-
-const SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json";
-const AACT_INFO_URI = "https://github.com/Byndyusoft/aact";
 
 /**
  * `aact model --sarif` lets agents and CI emit loader-level
@@ -45,6 +43,10 @@ const ISSUE_DESCRIPTIONS: Record<ModelIssue["kind"], string> = {
   "duplicate-identifier":
     "Two Structurizr DSL identifiers map to the same element",
   "self-relation": "Element has a relation pointing at itself",
+  "relation-to-own-part":
+    "Relation between a system or container and something nested in it — dropped",
+  "relations-not-detailed":
+    "Relations of a system or container that do not say which nested element takes part",
   "unknown-kind":
     "Element declares a kind outside the C4 stdlib (Person / System / Container / Component variants)",
   "loader-warning":
@@ -76,6 +78,10 @@ const issueMessage = (i: ModelIssue): string => {
     }
     case "self-relation": {
       return `Element "${i.element}" has a relation to itself`;
+    }
+    case "relation-to-own-part":
+    case "relations-not-detailed": {
+      return nestingIssueMessage(i);
     }
     case "unknown-kind": {
       return `Element "${i.element}" has unknown kind "${i.raw}"`;
@@ -122,7 +128,7 @@ export const modelSarifAdapter: SarifAdapter<ModelData> = (envelope) => {
     }));
 
   const log: SarifLog = {
-    $schema: SARIF_SCHEMA,
+    $schema: SARIF_SCHEMA_URI,
     version: "2.1.0",
     runs: [
       {
@@ -134,6 +140,8 @@ export const modelSarifAdapter: SarifAdapter<ModelData> = (envelope) => {
             rules,
           },
         },
+        // `SourcePosition.col` counts UTF-16 code units.
+        columnKind: "utf16CodeUnits",
         originalUriBaseIds: {
           SRCROOT: { uri: srcRootUri(repoRoot) },
         },

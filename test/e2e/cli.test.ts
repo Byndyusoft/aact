@@ -219,8 +219,7 @@ describe("aact check", () => {
       summary: { failed: 2, violations: 2 },
     });
     const diagnostics = envelope.diagnostics as
-      | readonly { readonly kind: string }[]
-      | undefined;
+      readonly { readonly kind: string }[] | undefined;
     expect(diagnostics?.some((d) => d.kind === "fix.editConflict")).toBe(false);
   });
 
@@ -698,11 +697,26 @@ export default {
   });
 });
 
+describe("aact check — nothing to check", () => {
+  it("exits 2 on a source without elements", async () => {
+    await fs.writeFile(
+      path.join(workDir, "architecture.puml"),
+      "@startuml\nactor a\na --> b\n@enduml\n",
+    );
+    const result = await runCli(["check", "architecture.puml", "--json"]);
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      exitCode: 2,
+      diagnostics: [{ kind: "model.empty", severity: "error" }],
+    });
+  });
+});
+
 describe("aact rule list ↔ aact check agreement", () => {
   it("without a config, rule list reports every rule check would run", async () => {
     await fs.writeFile(
       path.join(workDir, "architecture.puml"),
-      "@startuml\n@enduml\n",
+      '@startuml\nSystem(a, "A")\n@enduml\n',
     );
     const check = await runCli(["check", "architecture.puml", "--json"]);
     const list = await runCli(["rule", "list", "architecture.puml", "--json"]);

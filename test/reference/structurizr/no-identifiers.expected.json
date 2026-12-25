@@ -1,0 +1,72 @@
+{
+  "model": {
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "description": "Takes orders",
+            "id": "2",
+            "name": "API",
+            "properties": {},
+            "tags": "Element,Container"
+          },
+          {
+            "id": "3",
+            "name": "DB",
+            "properties": {
+              "structurizr.dsl.identifier": "orders.db"
+            },
+            "relationships": [
+              {
+                "description": "copies",
+                "destinationId": "6",
+                "id": "8",
+                "sourceId": "3",
+                "tags": "Relationship"
+              }
+            ],
+            "tags": "Element,Container"
+          }
+        ],
+        "id": "1",
+        "name": "Orders",
+        "properties": {
+          "structurizr.dsl.identifier": "orders"
+        },
+        "relationships": [],
+        "tags": "Element,Software System"
+      },
+      {
+        "containers": [
+          {
+            "description": "Sends invoices",
+            "id": "5",
+            "name": "API",
+            "properties": {},
+            "tags": "Element,Container"
+          },
+          {
+            "id": "6",
+            "name": "DB",
+            "properties": {
+              "structurizr.dsl.identifier": "billing.db"
+            },
+            "tags": "Element,Container"
+          }
+        ],
+        "id": "4",
+        "name": "Billing",
+        "properties": {
+          "structurizr.dsl.identifier": "billing"
+        },
+        "tags": "Element,Software System"
+      },
+      {
+        "id": "7",
+        "name": "Mail",
+        "properties": {},
+        "tags": "Element,Software System"
+      }
+    ]
+  }
+}

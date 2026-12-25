@@ -1,9 +1,11 @@
 import type {
   Boundary,
+  BoundaryKind,
   Element,
   ElementKind,
   Model,
   ModelIssue,
+  Relation,
 } from "../../model";
 import { buildModel } from "../../model";
 import { humanizeName } from "../_shared/humanize";
@@ -19,13 +21,40 @@ import {
   inferElementKindFromManifest,
   technologyFromManifest,
 } from "./inferKind";
-import { buildRelationsFor } from "./relations";
-import { buildServiceMap } from "./serviceMap";
+import { operatorOf } from "./operators";
+import { buildRelationsFor, collectConfigSources } from "./relations";
+import { buildServiceMap, serviceKey } from "./serviceMap";
 import type {
   KubernetesLoadOptions,
   ParsedManifest,
   ResolvedOptions,
 } from "./types";
+
+/**
+ * What each namespace's boundary is called. Two claiming one name would
+ * lose a boundary, so the later one goes by its own; that may in turn
+ * take the name from a third, hence the loop.
+ */
+const namespaceNames = (
+  namespaces: readonly string[],
+  overrideOf: (namespace: string) => string | undefined,
+): ReadonlyMap<string, string> => {
+  const names = new Map(namespaces.map((ns) => [ns, overrideOf(ns) || ns]));
+  let isSettled = false;
+  while (!isSettled) {
+    isSettled = true;
+    const taken = new Set(namespaces.filter((ns) => names.get(ns) === ns));
+    for (const [ns, name] of names) {
+      if (name === ns) continue;
+      if (taken.has(name)) {
+        names.set(ns, ns);
+        isSettled = false;
+      }
+      taken.add(name);
+    }
+  }
+  return names;
+};
 
 /**
  * ParsedManifest[] → C4 Model.
@@ -38,9 +67,8 @@ import type {
  *    description / technology / tags / external / link / skip)
  *  - skip patterns + per-resource `aact.skip`
  *  - namespace filter
- *
- * Phase C добавит relations через Service selectors + env-vars +
- * `aact.depends-on`. До тех пор Element.relations = [].
+ *  - relations через Service selectors, env-vars, ConfigMap / Secret и
+ *    `aact.depends-on`
  */
 
 export interface ToModelInput {
@@ -114,7 +142,7 @@ const deriveElementName = (
   resolved: ResolvedOptions,
 ): string => {
   const annot = manifest.metadata.annotations;
-  return annot[resolved.annotations.element]?.trim() ?? manifest.metadata.name;
+  return annot[resolved.annotations.element]?.trim() || manifest.metadata.name;
 };
 
 /**
@@ -133,10 +161,18 @@ const isExternalService = (
     manifest.metadata.annotations[resolved.annotations.external],
   );
 
+/** Hosts that lead to an element without a Service that selects it. */
+const ownServices = (manifest: ParsedManifest): readonly string[] => {
+  const { name } = manifest.metadata;
+  // External, or Knative's: a `Service` that is the element itself.
+  if (manifest.kind === "Service") return [name];
+  return operatorOf(manifest)?.services(name) ?? [];
+};
+
 const buildElement = (
   manifest: ParsedManifest,
   resolved: ResolvedOptions,
-  relations: readonly import("../../model").Relation[],
+  relations: readonly Relation[],
 ): Element => {
   const annot = manifest.metadata.annotations;
   const keys = resolved.annotations;
@@ -180,18 +216,41 @@ const buildElement = (
 /*  Namespace → Boundary                                              */
 /* ------------------------------------------------------------------ */
 
+const BOUNDARY_KINDS: ReadonlySet<string> = new Set<BoundaryKind>([
+  "System",
+  "Container",
+  "Component",
+  "Enterprise",
+]);
+
+const isBoundaryKind = (value: string | undefined): value is BoundaryKind =>
+  value !== undefined && BOUNDARY_KINDS.has(value);
+
+/**
+ * `aact.*` annotations of the Namespace manifest describe the boundary
+ * the same way workload annotations describe an element. Without the
+ * manifest (or the annotations) everything derives from the namespace.
+ */
 const buildNamespaceBoundary = (
-  namespace: string,
+  name: string,
+  annotations: ParsedManifest["metadata"]["annotations"],
   elementNames: readonly string[],
-): Boundary =>
-  Object.freeze({
-    name: namespace,
-    label: humanizeName(namespace),
-    kind: "System",
-    tags: Object.freeze([]),
+  keys: ResolvedOptions["annotations"],
+): Boundary => {
+  const kind = annotations[keys.kind]?.trim();
+  const description = annotations[keys.description];
+  const link = annotations[keys.link];
+  return Object.freeze({
+    name,
+    label: annotations[keys.label]?.trim() || humanizeName(name),
+    kind: isBoundaryKind(kind) ? kind : "System",
+    ...(description ? { description } : {}),
+    tags: Object.freeze(parseCsvTags(annotations[keys.tags] ?? "")),
     elementNames: Object.freeze([...elementNames]),
     boundaryNames: Object.freeze([]),
+    ...(link ? { link } : {}),
   });
+};
 
 /* ------------------------------------------------------------------ */
 /*  Orchestration                                                     */
@@ -212,7 +271,6 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
   // serviceMap резолвил selector → element name (не raw metadata.name).
   // Это нужно потому что aact.element annotation может переименовать.
   const workloadElementNames = new Map<ParsedManifest, string>();
-  const dedupedManifests: ParsedManifest[] = [];
   const seenNames = new Set<string>();
   for (const manifest of visible) {
     const name = deriveElementName(manifest, resolved);
@@ -228,31 +286,34 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
     }
     seenNames.add(name);
     workloadElementNames.set(manifest, name);
-    dedupedManifests.push(manifest);
   }
 
   const workloadMap = buildServiceMap(input.manifests, workloadElementNames);
-  // An external Service is its own target: `https://<name>` → that element.
   const byName = new Map(workloadMap.byName);
   for (const [manifest, name] of workloadElementNames) {
-    if (classify(manifest) === "service") {
-      byName.set(manifest.metadata.name, [name]);
+    for (const service of ownServices(manifest)) {
+      byName.set(serviceKey(service, manifest.metadata.namespace), [name]);
     }
   }
-  const serviceMap = { byName };
+  const serviceMap = { ...workloadMap, byName };
+  const configSources = collectConfigSources(input.manifests);
 
   const elements: Element[] = [];
   const namespaceMembers = new Map<string, string[]>();
 
-  for (const manifest of dedupedManifests) {
-    const name = workloadElementNames.get(manifest);
-    if (name === undefined) continue;
+  for (const [manifest, name] of workloadElementNames) {
     const relations = buildRelationsFor(
       manifest,
       name,
       serviceMap,
       resolved.annotations,
+      configSources,
     );
+    const rawKind =
+      manifest.metadata.annotations[resolved.annotations.kind]?.trim();
+    if (rawKind && !isElementKind(rawKind)) {
+      issues.push({ kind: "unknown-kind", element: name, raw: rawKind });
+    }
     const element = buildElement(manifest, resolved, relations);
     elements.push(element);
 
@@ -266,13 +327,27 @@ export const toModel = (input: ToModelInput): ToModelOutput => {
     }
   }
 
+  const namespaceAnnotations = new Map(
+    input.manifests
+      .filter((m) => classify(m) === "namespace")
+      .map((m) => [m.metadata.name, m.metadata.annotations]),
+  );
+  const names = namespaceNames(
+    [...namespaceMembers.keys()].toSorted((a, b) => a.localeCompare(b)),
+    (ns) =>
+      namespaceAnnotations.get(ns)?.[resolved.annotations.element]?.trim(),
+  );
   const boundaries: Boundary[] = [];
   const rootBoundaryNames: string[] = [];
   for (const [ns, members] of [...namespaceMembers.entries()].toSorted(
     ([a], [b]) => a.localeCompare(b),
   )) {
-    boundaries.push(buildNamespaceBoundary(ns, members));
-    rootBoundaryNames.push(ns);
+    const annotations = namespaceAnnotations.get(ns) ?? {};
+    const name = names.get(ns) ?? ns;
+    boundaries.push(
+      buildNamespaceBoundary(name, annotations, members, resolved.annotations),
+    );
+    rootBoundaryNames.push(name);
   }
 
   const built = buildModel({ elements, boundaries, rootBoundaryNames });

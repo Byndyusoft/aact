@@ -22,9 +22,21 @@ export const getBoundary = (m: Model, name: string): Boundary | undefined =>
 /**
  * Resolve целевого Element'а по Relation.to (name-ref). Самый частый
  * pattern в правилах: `isDatabaseElement(targetOf(model, rel))`.
+ * `undefined` when the relation ends at a system or container with nested
+ * elements, see {@link endOf}.
  */
 export const targetOf = (m: Model, rel: Relation): Element | undefined =>
   m.elements[rel.to];
+
+/**
+ * What a relation ends at: an element, or a system or container with
+ * nested elements, which is a `Boundary`. An element wins when both have
+ * the name; `undefined` when nothing has it.
+ */
+export const endOf = (
+  m: Model,
+  rel: Relation,
+): Element | Boundary | undefined => m.elements[rel.to] ?? m.boundaries[rel.to];
 
 /**
  * Single source of truth for "is this element a database?" across

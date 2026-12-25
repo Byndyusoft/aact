@@ -4,13 +4,14 @@
  * covers the DSL dispatch path — the JSON path is exercised
  * exhaustively by `load.test.ts`.
  */
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
 import path from "pathe";
 
 import { IncludeNotFoundError } from "../../../src/formats/_shared/includeError";
 import { load } from "../../../src/formats/structurizr/load";
+import { canSymlink } from "../../helpers/canSymlink";
 
 const ECOMMERCE_DSL = path.resolve(
   __dirname,
@@ -186,6 +187,101 @@ workspace {
 });
 
 describe("structurizrFormat.load — .dsl edge cases", () => {
+  const writeAll = async (files: Record<string, string>): Promise<string> => {
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-struct-include-"));
+    for (const [name, text] of Object.entries(files)) {
+      const file = path.join(dir, name);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, text, "utf8");
+    }
+    return path.join(dir, "workspace.dsl");
+  };
+
+  it("includes a directory with everything below it, by code unit", async () => {
+    const { model } = await load(
+      await writeAll({
+        "workspace.dsl": "workspace {\n  model {\n    !Include parts\n  }\n}\n",
+        "parts/Systems.dsl": 's = softwareSystem "S"\n',
+        "parts/_x.dsl": 'x = softwareSystem "X"\n',
+        "parts/crm/deep/t.dsl": 't = softwareSystem "T"\n',
+        "parts/relations.dsl": "s -> t\n",
+        "parts/crm/.hidden.dsl": "nonsense {",
+        "parts/.git/config.dsl": "nonsense {",
+      }),
+    );
+    expect(Object.keys(model.elements)).toEqual(["s", "t", "x"]);
+    expect(model.elements.s?.relations.map((r) => r.to)).toEqual(["t"]);
+  });
+
+  describe.skipIf(!canSymlink)("links in an included directory", () => {
+    const withLink = async (target: string, name: string): Promise<string> => {
+      const main = await writeAll({
+        "workspace.dsl": "workspace {\n  model {\n    !include parts\n  }\n}\n",
+        "parts/a.dsl": 'a = softwareSystem "A"\n',
+        "shared/b.dsl": 'b = softwareSystem "B"\n',
+        "shared/deep/c.dsl": "b -> a\n",
+      });
+      await symlink(target, path.join(path.dirname(main), "parts", name));
+      return main;
+    };
+
+    it.each([
+      ["a file", "../shared/b.dsl", "x.dsl", []],
+      ["a directory", "../shared", "x", ["a"]],
+    ])("follows one to %s", async (_, target, name, relations) => {
+      const { model } = await load(await withLink(target, name));
+      expect(Object.keys(model.elements)).toEqual(["a", "b"]);
+      expect(model.elements.b?.relations.map((r) => r.to)).toEqual(relations);
+    });
+
+    it.each([
+      ["itself", ".", "loop", /include cycle detected: .*parts/],
+      ["a directory above", "..", "up", /include cycle detected/],
+      ["nothing", "../gone.dsl", "x.dsl", /x\.dsl is a broken symbolic link/],
+      ["its own name", "x.dsl", "x.dsl", /x\.dsl is a broken symbolic link/],
+    ])("stops at one to %s", async (_, target, name, message) => {
+      await expect(load(await withLink(target, name))).rejects.toThrow(message);
+    });
+
+    it("reads a directory linked twice both times", async () => {
+      const main = await withLink("../shared/deep", "y");
+      await symlink("../shared/deep", path.join(path.dirname(main), "parts/z"));
+      await symlink(
+        "../shared/b.dsl",
+        path.join(path.dirname(main), "parts/b.dsl"),
+      );
+      const { model } = await load(main);
+      expect(model.elements.b?.relations).toHaveLength(2);
+    });
+  });
+
+  it("leaves directives in comments and text blocks alone", async () => {
+    const { model } = await load(
+      await writeAll({
+        "workspace.dsl": `workspace {
+  !const PART used
+  /*
+  !const PART old
+  !include old.dsl
+  !include there.dsl
+  */
+  model {
+    s = softwareSystem "S" """
+      !include old.dsl
+      """
+    # !include old.dsl
+    !include \${PART}.dsl
+  }
+}
+`,
+        "there.dsl": '/* x */\nz = softwareSystem "Z"\n',
+        "used.dsl": 'u = softwareSystem "U"\n',
+      }),
+    );
+    expect(Object.keys(model.elements)).toEqual(["s", "u"]);
+    expect(model.elements.s?.description).toBe("!include old.dsl");
+  });
+
   it("expands a quoted !include target", async () => {
     // A quoted include path exercises stripQuoted's trim + slice path
     // (load.ts:stripQuoted).
@@ -292,6 +388,7 @@ describe("structurizrFormat.load — .dsl edge cases", () => {
   });
 
   it("throws a truncated, readable summary when a .dsl has many parse errors", async () => {
+    // A no-break space is no whitespace and no word to the lexer.
     // More than five parse errors exercise the slice(0,5) summary plus
     // the "...and N more" tail and the thrown wrapper
     // (load.ts:488-496).
@@ -301,13 +398,13 @@ describe("structurizrFormat.load — .dsl edge cases", () => {
       main,
       `workspace {
   model {
-    a = @@@ "X"
-    b = !!! "Y"
-    c = ### "Z"
-    d = $$$ "W"
-    e = %%% "V"
-    f = ^^^ "U"
-    g = &&& "T"
+    a =\u00A0person "X"
+    b =\u00A0person "Y"
+    c =\u00A0person "Z"
+    d =\u00A0person "W"
+    e =\u00A0person "V"
+    f =\u00A0person "U"
+    g =\u00A0person "T"
   }
 }`,
       "utf8",

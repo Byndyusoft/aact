@@ -3,7 +3,6 @@ import { normalizeDependsOn } from "../../../src/formats/compose/dependsOn";
 describe("normalizeDependsOn", () => {
   it("returns empty array for undefined", () => {
     // Param is required + nullable; passing undefined is the documented null path.
-    // eslint-disable-next-line unicorn/no-useless-undefined
     expect(normalizeDependsOn(undefined)).toEqual([]);
   });
 

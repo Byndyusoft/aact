@@ -1,8 +1,10 @@
-import YAML from "yaml";
-
-import type { Boundary, Element, Model, Relation } from "../../model";
-import { getBoundary, getElement, isDatabaseKind } from "../../model";
+import type { Element, Model, Relation } from "../../model";
+import { allRelations, getBoundary, isDatabaseKind } from "../../model";
+import { foldContainers, isDeployable } from "../_shared/foldContainers";
 import { humanizeName } from "../_shared/humanize";
+import { looksLikeImage } from "../_shared/imageHeuristic";
+import { joinCsvTags, renamedTagsIssues } from "../_shared/tags";
+import { stringifyYaml } from "../_shared/yamlText";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { FormatGenerationError } from "../types";
 
@@ -67,26 +69,10 @@ const toEnvKey = (name: string): string =>
 const serviceName = (kebab: string): string =>
   `${trimDashes(kebab.slice(0, 59))}-svc`;
 
-const isDeployable = (e: Element): boolean =>
-  !e.external &&
-  (e.kind === "Container" ||
-    e.kind === "ContainerDb" ||
-    e.kind === "ContainerQueue");
-
-const isComponent = (e: Element): boolean =>
-  e.kind === "Component" ||
-  e.kind === "ComponentDb" ||
-  e.kind === "ComponentQueue";
-
 const workloadKind = (kind: Element["kind"]): "Deployment" | "StatefulSet" =>
   kind === "ContainerDb" || kind === "ContainerQueue"
     ? "StatefulSet"
     : "Deployment";
-
-/** A bare technology label (`PostgreSQL`, `Node.js`) isn't an image; only
- *  treat it as one when it carries an image marker (`:tag` or `registry/`). */
-const looksLikeImage = (tech: string): boolean =>
-  !tech.includes(" ") && (tech.includes(":") || tech.includes("/"));
 
 const imageFor = (e: Element): string => {
   const tech = e.technology?.trim();
@@ -133,7 +119,7 @@ const aactAnnotations = (e: Element): Record<string, string> => {
     // derive a technology from it — breaking generate → load → generate.
     "aact.technology": e.technology ?? "",
     ...(e.description ? { "aact.description": e.description } : {}),
-    ...(e.tags.length > 0 ? { "aact.tags": e.tags.join(",") } : {}),
+    ...(e.tags.length > 0 ? { "aact.tags": joinCsvTags(e.tags) } : {}),
     ...(e.link ? { "aact.link": e.link } : {}),
     // The Model name carries underscores DNS-1123 can't; preserve it.
     ...(kebab === e.name ? {} : { "aact.element": e.name }),
@@ -170,72 +156,14 @@ const parentIndex = (model: Model): Map<string, string> => {
   return parents;
 };
 
-/**
- * Container boundaries that are deployed as a workload: they hold
- * components (directly or through nested non-container boundaries) and
- * no deployable element of their own. Returns component → owner.
- */
-const foldContainerBoundaries = (
-  model: Model,
-): { folded: Set<string>; ownerOf: Map<string, string> } => {
-  const folded = new Set<string>();
-  const ownerOf = new Map<string, string>();
-  const componentsUnder = (b: Boundary): string[] => [
-    ...b.elementNames.filter((n) => {
-      const e = getElement(model, n);
-      return e !== undefined && isComponent(e);
-    }),
-    ...b.boundaryNames.flatMap((n) => {
-      const child = getBoundary(model, n);
-      return child && child.kind !== "Container" ? componentsUnder(child) : [];
-    }),
-  ];
-  for (const b of Object.values(model.boundaries)) {
-    if (b.kind !== "Container") continue;
-    const ownWorkloads = b.elementNames.some((n) => {
-      const e = getElement(model, n);
-      return e !== undefined && isDeployable(e);
-    });
-    const components = componentsUnder(b);
-    if (ownWorkloads || components.length === 0) continue;
-    folded.add(b.name);
-    for (const c of components) ownerOf.set(c, b.name);
-  }
-  return { folded, ownerOf };
-};
-
 const plan = (model: Model): Plan => {
   const parents = parentIndex(model);
-  const { folded, ownerOf } = foldContainerBoundaries(model);
-  const resolve = (name: string): string => ownerOf.get(name) ?? name;
-
-  // A folded boundary's workload takes over its components' relations.
-  const liftedRelations = new Map<string, Relation[]>();
-  for (const e of Object.values(model.elements)) {
-    const owner = ownerOf.get(e.name);
-    if (owner === undefined) continue;
-    const list = liftedRelations.get(owner) ?? [];
-    list.push(...e.relations);
-    liftedRelations.set(owner, list);
-  }
-  const retarget = (from: string, relations: readonly Relation[]) =>
-    relations
-      .map((r) => ({ ...r, to: resolve(r.to) }))
-      .filter((r) => r.to !== from);
-
-  const foldedWorkloads: Element[] = [...folded].map((name) => {
-    const b = model.boundaries[name];
-    return {
-      name,
-      label: b.label,
-      kind: "Container",
-      external: false,
-      description: b.description ?? "",
-      tags: b.tags,
-      relations: retarget(name, liftedRelations.get(name) ?? []),
-      ...(b.link ? { link: b.link } : {}),
-    };
-  });
+  const {
+    folded,
+    ownerOf,
+    workloads: foldedWorkloads,
+    retarget,
+  } = foldContainers(model);
   const workloads = [
     ...Object.values(model.elements)
       .filter(isDeployable)
@@ -296,6 +224,48 @@ const plan = (model: Model): Plan => {
 /* ------------------------------------------------------------------ */
 /*  Manifests                                                         */
 /* ------------------------------------------------------------------ */
+
+/**
+ * Namespace of a boundary. Its name, label and the rest go into `aact.*`
+ * annotations — a DNS-1123 name or a Kubernetes label value cannot hold
+ * "Billing & Orders" — and only when they differ from what `load` derives
+ * from the namespace itself.
+ */
+const buildNamespace = (
+  ns: string,
+  model: Model,
+  plan: Plan,
+): Record<string, unknown> => {
+  const boundary = plan.namespaceBoundaries
+    .filter((name) => toKebab(name) === ns)
+    .map((name) => getBoundary(model, name))
+    .at(0);
+  const annotations: Record<string, string> =
+    boundary === undefined
+      ? {}
+      : {
+          ...(boundary.name === ns ? {} : { "aact.element": boundary.name }),
+          ...(boundary.kind === "System" ? {} : { "aact.kind": boundary.kind }),
+          ...(boundary.label === humanizeName(boundary.name)
+            ? {}
+            : { "aact.label": boundary.label }),
+          ...(boundary.description
+            ? { "aact.description": boundary.description }
+            : {}),
+          ...(boundary.tags.length > 0
+            ? { "aact.tags": joinCsvTags(boundary.tags) }
+            : {}),
+          ...(boundary.link ? { "aact.link": boundary.link } : {}),
+        };
+  return {
+    apiVersion: "v1",
+    kind: "Namespace",
+    metadata: {
+      name: ns,
+      ...(Object.keys(annotations).length > 0 ? { annotations } : {}),
+    },
+  };
+};
 
 /** Service host as seen from `fromNamespace`: the short name inside the
  *  same namespace, `<service>.<namespace>` across namespaces. */
@@ -454,7 +424,7 @@ const buildService = (
 };
 
 const stringifyDocs = (docs: readonly unknown[]): string =>
-  docs.map((d) => YAML.stringify(d)).join("---\n");
+  docs.map((d) => stringifyYaml(d)).join("---\n");
 
 /* ------------------------------------------------------------------ */
 /*  Issues — what the manifests do not represent                      */
@@ -490,24 +460,22 @@ const collectIssues = (
   const resolve = (n: string): string => plan.ownerOf.get(n) ?? n;
   const relationsDropped: string[] = [];
   const detailsDropped: string[] = [];
-  for (const e of elements) {
-    for (const r of e.relations) {
-      const subject = `${e.name} -> ${r.to}`;
-      const from = resolve(e.name);
-      const to = resolve(r.to);
-      if (!workloadNames.has(from) || !emitted.has(to) || from === to) {
-        relationsDropped.push(subject);
-        continue;
-      }
-      if (
-        r.description ||
-        r.technology ||
-        r.tags.length > 0 ||
-        r.link ||
-        Object.keys(r.properties ?? {}).length > 0
-      ) {
-        detailsDropped.push(subject);
-      }
+  for (const { from: source, relation: r } of allRelations(model)) {
+    const subject = `${source.name} -> ${r.to}`;
+    const from = resolve(source.name);
+    const to = resolve(r.to);
+    if (!workloadNames.has(from) || !emitted.has(to) || from === to) {
+      relationsDropped.push(subject);
+      continue;
+    }
+    if (
+      r.description ||
+      r.technology ||
+      r.tags.length > 0 ||
+      r.link ||
+      Object.keys(r.properties ?? {}).length > 0
+    ) {
+      detailsDropped.push(subject);
     }
   }
   const used = new Set([...plan.namespaceBoundaries, ...plan.folded]);
@@ -597,11 +565,7 @@ export const generate = (
           {
             path: "_namespaces.yaml",
             content: stringifyDocs(
-              namespaces.map((ns) => ({
-                apiVersion: "v1",
-                kind: "Namespace",
-                metadata: { name: ns },
-              })),
+              namespaces.map((ns) => buildNamespace(ns, model, p)),
             ),
           },
         ]
@@ -621,7 +585,16 @@ export const generate = (
         ]
       : [];
 
-  const issues = collectIssues(model, p, emitted);
+  const issues = [
+    ...collectIssues(model, p, emitted),
+    ...renamedTagsIssues("kubernetes", [
+      ...workloads,
+      ...externals,
+      ...p.namespaceBoundaries.flatMap(
+        (name) => getBoundary(model, name) ?? [],
+      ),
+    ]),
+  ];
   return {
     files: [...namespaceFiles, ...workloadFiles, ...externalFiles],
     ...(issues.length > 0 ? { issues } : {}),

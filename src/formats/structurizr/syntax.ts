@@ -1,17 +1,16 @@
 import type { Element } from "../../model";
-import {
-  lineIndent,
-  offsetsOutsideQuotes,
-  textEdit,
-} from "../_shared/textEdit";
-import type { FormatSyntax, RelationState, TextEdit } from "../types";
+import { lineIndent, textEdit } from "../_shared/textEdit";
+import type {
+  FormatSyntax,
+  RelationEnds,
+  RelationState,
+  TextEdit,
+} from "../types";
+import { expandedText } from "./parser";
+import { quotedAndComments } from "./parser/comments";
+import { escapeForQuotes, QUOTED } from "./parser/strings";
 
-const quote = (value: string): string => {
-  const escaped = value
-    .replaceAll("\\", "\\\\")
-    .replaceAll('"', String.raw`\"`);
-  return ['"', escaped, '"'].join("");
-};
+const quote = (value: string): string => `"${escapeForQuotes(value)}"`;
 
 /**
  * The identifier to declare. Under `!identifiers hierarchical` the model
@@ -63,6 +62,29 @@ const bodyLines = (element: Element): readonly string[] => [
     : []),
 ];
 
+/** `/orders/{id}` is one word, so not every `{` opens a block. */
+const BLOCK_START = /\{(?![^\s"{}]+\})/y;
+const opensBlock = (text: string, offset: number): boolean => {
+  BLOCK_START.lastIndex = offset;
+  return BLOCK_START.test(text);
+};
+
+/** Offsets of the characters outside `"…"` and `"""` blocks. */
+const offsetsOutsideQuotes = (text: string): number[] => {
+  const out: number[] = [];
+  let at = 0;
+  const upTo = (end: number): void => {
+    for (; at < end; at++) out.push(at);
+  };
+  for (const { start, end, isComment } of quotedAndComments(text)) {
+    if (isComment) continue;
+    upTo(start);
+    at = end;
+  }
+  upTo(text.length);
+  return out;
+};
+
 /**
  * `tags` statements are additive in Structurizr DSL, so tagging an
  * existing element is one new `tags "…"` line at the top of its block —
@@ -79,7 +101,7 @@ const addTags = (
   const text = source.slice(loc.start.offset, loc.end.offset);
   const indent = lineIndent(source, loc.start.offset);
   const statement = `tags ${quote(tags.join(","))}`;
-  const open = offsetsOutsideQuotes(text, true).find((i) => text[i] === "{");
+  const open = offsetsOutsideQuotes(text).find((i) => opensBlock(text, i));
   if (open !== undefined) {
     // Match the indentation of the block's first statement, if any.
     const next = /^[ \t]*\r?\n(?:[ \t]*\r?\n)*([ \t]*)[^\s}]/.exec(
@@ -118,27 +140,37 @@ const restyleRelation = (
 };
 
 interface Token {
-  readonly kind: "string" | "arrow" | "equals" | "brace" | "word";
+  readonly kind: "string" | "arrow" | "equals" | "word";
   readonly start: number;
   readonly end: number;
 }
 
+const TOKENS: readonly (readonly [Token["kind"] | "space", RegExp])[] = [
+  ["space", /(?:\s|\\\r?\n)+/y],
+  ["string", new RegExp(QUOTED, "y")],
+  // An arrow may name an archetype, `--https->`.
+  ["arrow", /(?:--[\w.-]+)?->/y],
+  ["equals", /=/y],
+  ["word", /(?!")(?:\$\{[^\s{}]*\}|(?!->)[^\s{}=])+/y],
+];
+
 /** Tokens of a relationship's head line — up to its `{` block, if any. */
 const headTokens = (text: string): Token[] | undefined => {
   const tokens: Token[] = [];
-  const pattern =
-    /\s+|("(?:\\.|[^"\\\n])*")|(->)|(=)|(\{)|((?:(?!->)[^\s"{}=])+)/y;
-  let match: RegExpExecArray | null;
-  while (pattern.lastIndex < text.length && (match = pattern.exec(text))) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (match[1]) tokens.push({ kind: "string", start, end });
-    else if (match[2]) tokens.push({ kind: "arrow", start, end });
-    else if (match[3]) tokens.push({ kind: "equals", start, end });
-    else if (match[4]) return tokens;
-    else if (match[5]) tokens.push({ kind: "word", start, end });
+  let start = 0;
+  while (start < text.length && !opensBlock(text, start)) {
+    let end: number | undefined;
+    for (const [kind, pattern] of TOKENS) {
+      pattern.lastIndex = start;
+      if (!pattern.test(text)) continue;
+      end = pattern.lastIndex;
+      if (kind !== "space") tokens.push({ kind, start, end });
+      break;
+    }
+    if (end === undefined) return undefined;
+    start = end;
   }
-  return pattern.lastIndex < text.length ? undefined : tokens;
+  return tokens;
 };
 
 const sameTags = (
@@ -189,7 +221,7 @@ const rewriteRelation = (
   const explicitSource =
     arrow > 0 && source?.kind === "word" ? source : undefined;
   const dest = tokens.at(arrow + 1);
-  if (dest?.kind !== "word") return undefined;
+  if (dest?.kind !== "word" && dest?.kind !== "string") return undefined;
   const strings = tokens.slice(arrow + 2);
   if (strings.some((t) => t.kind !== "string") || strings.length > 3)
     return undefined;
@@ -228,6 +260,167 @@ const rewriteRelation = (
     text = text.slice(0, e.start) + e.content + text.slice(e.end);
   }
   return text;
+};
+
+/** `db = container …` can be referred to, `container …` can't. */
+const canReference = (
+  element: Pick<Element, "sourceLocation">,
+  source: string,
+): boolean => {
+  const loc = element.sourceLocation;
+  if (!loc) return true;
+  const head = source.slice(loc.start.offset, loc.end.offset);
+  return !/^\s*[\w.-]+\s+(?:[^\s={]|\{[^\s"{}]+\})/.test(head);
+};
+
+/** Comments blanked out, strings kept; every offset stays where it was. */
+const withoutComments = (source: string): string => {
+  let text = "";
+  let at = 0;
+  for (const { start, end, isComment } of quotedAndComments(source)) {
+    if (!isComment) continue;
+    text += source.slice(at, start);
+    text += source.slice(start, end).replaceAll(/[^\n]/g, " ");
+    at = end;
+  }
+  return text + source.slice(at);
+};
+
+/** Steps of `dynamic` views. Views are not part of the Model, so they are
+ *  read from the text. */
+const relationsInViews: FormatSyntax["relationsInViews"] = (source) => {
+  const text = withoutComments(expandedText(source));
+  const outside = new Set(offsetsOutsideQuotes(text));
+  const found: RelationEnds[] = [];
+  for (const header of text.matchAll(/^[ \t]*"?dynamic"?[ \t]+(?!=|->)/gim)) {
+    let depth = 0;
+    let end = header.index;
+    let open = end;
+    for (; end < text.length; end++) {
+      if (!outside.has(end)) continue;
+      if (text[end] === "{" && depth++ === 0) open = end;
+      if (text[end] === "}" && --depth <= 0) break;
+    }
+    const body = text.slice(open, end);
+    for (const step of body.matchAll(
+      /(?:^|[\s{])"?([\w.-]+)"?[ \t]+->[ \t]+"?([\w.-]+)/g,
+    )) {
+      if (outside.has(open + step.index + step[0].indexOf("->"))) {
+        found.push({ from: step[1], to: step[2] });
+      }
+    }
+  }
+  return [...found, ...relationsRemoved(text), ...relationsSelected(text)];
+};
+
+/** `id = keyword of`, a string, a brace or a line end. */
+const DEPLOYMENT_TOKEN = new RegExp(
+  [
+    /(?<![\w.-])([\w.-]+)[ \t]*=[ \t]*([\w-]+)(?:[ \t]+"?([\w.-]+))?/,
+    QUOTED,
+    /[{}\n]/,
+  ]
+    .map(({ source }) => source)
+    .join("|"),
+  "g",
+);
+
+/** Elements by the path of their instance in a deployment,
+ *  `live.node.web = containerInstance shop.api`. */
+const instancesIn = (text: string): { path: string; of: string }[] => {
+  const found: { path: string; of: string }[] = [];
+  const blocks: string[] = [];
+  let named = "";
+  for (const [token, id, keyword, of] of text.matchAll(DEPLOYMENT_TOKEN)) {
+    if (token === "{") blocks.push(named);
+    if (token === "}") blocks.pop();
+    if (token === "\n" || token === "{") named = "";
+    if (!id) continue;
+    named = id.toLowerCase();
+    if (
+      of &&
+      /^(?:(?:container|softwareSystem)Instance|instanceOf)$/i.test(keyword)
+    ) {
+      found.push({ path: [...blocks.filter(Boolean), named].join("."), of });
+    }
+  }
+  return found;
+};
+
+/** `web -/> db` in a deployment: takes away a relation that has to exist. */
+const relationsRemoved = (text: string): RelationEnds[] => {
+  const removed = [
+    ...text.matchAll(/(?<![\w.-])([\w.-]+)"?[ \t]+-\/>[ \t]+"?([\w.-]+)/g),
+  ];
+  if (removed.length === 0) return [];
+  const instances = instancesIn(text);
+  const elementsOf = (end: string): readonly string[] => {
+    const name = end.toLowerCase();
+    const found = instances.filter(
+      ({ path }) => path === name || path.endsWith(`.${name}`),
+    );
+    return found.length > 0 ? found.map(({ of }) => of) : [end];
+  };
+  return removed.flatMap(([, from, to]) =>
+    elementsOf(from).flatMap((f) =>
+      elementsOf(to).map((t) => ({ from: f, to: t })),
+    ),
+  );
+};
+
+/** `!relationships "web -> db" { … }` selects what has to exist as well.
+ *  The loader reports the relations it picks; this is for one that only
+ *  nested elements imply. */
+const relationsSelected = (text: string): RelationEnds[] =>
+  [...text.matchAll(/!relationships?\b([^\n{]*)/gi)].flatMap(([, selector]) =>
+    selector.split(/\|\||&&/).flatMap((part) => {
+      const ends =
+        /^[\s"]*(?:relationship==)?([\w.*-]+?)\s*->\s*([\w.*-]+)[\s"]*$/i.exec(
+          part,
+        );
+      return ends ? [{ from: ends[1], to: ends[2] }] : [];
+    }),
+  );
+
+const relationIdentifier = (original: string): string | undefined =>
+  /^\s*([\w.-]+)\s*=(?!=)/.exec(original)?.[1];
+
+/** Only these read a string for names: `exclude "r1"`. */
+const TAKES_EXPRESSION_RE = /^\s*"?(?:include|exclude|!\w+)\b/i;
+
+/** A string that is one word may be a quoted name. */
+const withoutProse = (line: string): string =>
+  TAKES_EXPRESSION_RE.test(line)
+    ? line
+    : line.replaceAll(new RegExp(QUOTED, "g"), (text) =>
+        /^"[\w.-]+"$/.test(text) ? text : '""',
+      );
+
+const withoutTexts = (source: string): string =>
+  withoutComments(expandedText(source))
+    .split("\n")
+    .map(withoutProse)
+    .join("\n");
+
+const identifiersDeclared = (source: string): ReadonlySet<string> =>
+  new Set(
+    [...withoutTexts(source).matchAll(/(?<![\w.-])([\w.-]+)[ \t]*=(?!=)/g)].map(
+      ([, name]) => name.toLowerCase(),
+    ),
+  );
+
+const identifiersUsed = (source: string): ReadonlySet<string> => {
+  const used = new Set<string>();
+  const text = withoutTexts(source);
+  for (const [word] of text.matchAll(
+    /(?<![\w.-])[\w.-]+(?![\w.-]|[ \t]*=(?!=))/g,
+  )) {
+    const name = word.toLowerCase();
+    used.add(name);
+    // Hierarchical: `shop.r1`.
+    used.add(name.slice(name.lastIndexOf(".") + 1));
+  }
+  return used;
 };
 
 export const structurizrDslSyntax: FormatSyntax = {
@@ -272,4 +465,10 @@ export const structurizrDslSyntax: FormatSyntax = {
   addTags,
   restyleRelation,
   rewriteRelation,
+  canReference,
+  relationsInViews,
+  impliesParentRelations: true,
+  relationIdentifier,
+  identifiersUsed,
+  identifiersDeclared,
 };

@@ -1,0 +1,6 @@
+services:
+  mail:
+    extends:
+      file: base/common.yaml
+      service: app
+    image: acme/mail

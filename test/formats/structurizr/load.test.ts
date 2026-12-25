@@ -884,7 +884,7 @@ describe("structurizr load — boundary metadata", () => {
     expect(getElement(model, "sys_a")?.relations[0].to).toBe("sys_b");
   });
 
-  it("warns when a decomposed SoftwareSystem relationship cannot be represented", async () => {
+  it("keeps a relationship between two decomposed SoftwareSystems", async () => {
     const result = await loadWorkspaceResult({
       model: {
         softwareSystems: [
@@ -904,20 +904,17 @@ describe("structurizr load — boundary metadata", () => {
       },
     });
 
-    expect(result.issues).toContainEqual(
-      expect.objectContaining({
-        kind: "loader-warning",
-        source: "structurizr",
-        code: "relationship-source-not-represented",
-        element: "sys_a",
-        message: expect.stringContaining(
-          'Relationship "sys_a -> sys_b" was dropped',
-        ),
-      }),
-    );
-    expect(result.issues).not.toContainEqual(
-      expect.objectContaining({ kind: "dangling-relation" }),
-    );
+    expect(result.model.boundaries.sys_a.relations).toEqual([
+      expect.objectContaining({ to: "sys_b" }),
+    ]);
+    // Only our own side is asked for: sys_b is another system.
+    expect(result.issues).toEqual([
+      {
+        kind: "relations-not-detailed",
+        boundary: "sys_a",
+        relations: [{ from: "sys_a", to: "sys_b" }],
+      },
+    ]);
   });
 
   it("multiple internal SoftwareSystems each become a root boundary", async () => {
@@ -1322,11 +1319,9 @@ describe("structurizr load — component kind inference", () => {
 });
 
 describe("structurizr load — boundary-target relationship", () => {
-  it("warns and drops a Container relationship whose target maps to a Boundary", async () => {
-    // sys_a is decomposed (→ Boundary) and its container `api` points
-    // at sys_b, which is also decomposed (→ Boundary). The source `api`
-    // is a real Container, but the target sys_b is a Boundary, so the
-    // edge can't be represented: load.ts:454-461 warns + continues.
+  it("keeps a Container relationship to another system as a whole", async () => {
+    // How C4 draws it: a container diagram shows other systems as a
+    // whole, so there is nothing to hint at either.
     const result = await loadWorkspaceResult({
       model: {
         softwareSystems: [
@@ -1351,18 +1346,9 @@ describe("structurizr load — boundary-target relationship", () => {
       },
     });
 
-    expect(result.issues).toContainEqual(
-      expect.objectContaining({
-        kind: "loader-warning",
-        source: "structurizr",
-        code: "relationship-destination-not-represented",
-        element: "api",
-        message: expect.stringContaining(
-          "point it at the container or component inside",
-        ),
-      }),
-    );
-    // The dropped relationship must NOT survive on the source element.
-    expect(getElement(result.model, "api")?.relations).toEqual([]);
+    expect(getElement(result.model, "api")?.relations).toEqual([
+      expect.objectContaining({ to: "sys_b" }),
+    ]);
+    expect(result.issues).toEqual([]);
   });
 });

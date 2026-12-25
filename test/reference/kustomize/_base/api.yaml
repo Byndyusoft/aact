@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  selector:
+    matchLabels: { app: api }
+  template:
+    metadata:
+      labels: { app: api }
+    spec:
+      containers:
+        - name: api
+          image: acme/api:1.0
+          env:
+            - name: DB_HOST
+              value: db
+            - name: DB_URL
+              value: postgres://$(DB_HOST):5432/shop

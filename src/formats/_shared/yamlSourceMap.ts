@@ -5,9 +5,8 @@ import type { SourceLocation, SourcePosition } from "../../model";
 
 /**
  * YAML CST range (`[startOffset, valueEndOffset, nodeEndOffset]` per
- * yaml@2 docs) → aact `SourceLocation`. Преобразование offset → line/col
- * сканированием source строки до offset'а — O(n) на caller, но caller
- * вызывает редко (на каждое создание Element / Relation).
+ * yaml@2 docs) → aact `SourceLocation`. Offset → line/col — бинарным поиском по
+ * началам строк.
  *
  * Использование `yaml` package CST API — каждый node имеет `range`
  * после `parseDocument(source, { keepSourceTokens: true })`.
@@ -19,22 +18,30 @@ export interface OffsetTable {
   readonly file: string;
 }
 
-const NEWLINE_CODE = "\n".codePointAt(0);
+/** Offsets the lines of a file start at, counted once per table. */
+const lineStartsOf = new WeakMap<OffsetTable, readonly number[]>();
 
-const offsetToPosition = (source: string, offset: number): SourcePosition => {
+const offsetToPosition = (
+  table: OffsetTable,
+  offset: number,
+): SourcePosition => {
   if (offset <= 0) return { line: 1, col: 1, offset: 0 };
-  const clipped = Math.min(offset, source.length);
-  let line = 1;
-  let lineStart = 0;
-  for (let i = 0; i < clipped; i++) {
-    if (source.codePointAt(i) === NEWLINE_CODE) {
-      line++;
-      lineStart = i + 1;
-    }
+  let starts = lineStartsOf.get(table);
+  if (!starts) {
+    starts = [0, ...[...table.source.matchAll(/\n/gu)].map((m) => m.index + 1)];
+    lineStartsOf.set(table, starts);
+  }
+  const clipped = Math.min(offset, table.source.length);
+  let low = 0;
+  let high = starts.length;
+  while (high - low > 1) {
+    const middle = (low + high) >> 1;
+    if (starts[middle] <= clipped) low = middle;
+    else high = middle;
   }
   return Object.freeze({
-    line,
-    col: clipped - lineStart + 1,
+    line: low + 1,
+    col: clipped - starts[low] + 1,
     offset: clipped,
   });
 };
@@ -42,24 +49,22 @@ const offsetToPosition = (source: string, offset: number): SourcePosition => {
 export const rangeToLocation = (
   table: OffsetTable,
   range:
-    | CST.SourceToken["offset"]
-    | readonly [number, number, number?]
-    | undefined,
+    CST.SourceToken["offset"] | readonly [number, number, number?] | undefined,
 ): SourceLocation | undefined => {
   if (range === undefined) return undefined;
   // yaml CST stores triple [start, valueEnd, nodeEnd]; AST node.range
   // also triple. Accept either Array-of-3 or a single offset number
   // (CST token form), which we treat as zero-length range.
   if (typeof range === "number") {
-    const pos = offsetToPosition(table.source, range);
+    const pos = offsetToPosition(table, range);
     return Object.freeze({ file: table.file, start: pos, end: pos });
   }
   const [start, , end] = range;
   const endOffset = end ?? start;
   return Object.freeze({
     file: table.file,
-    start: offsetToPosition(table.source, start),
-    end: offsetToPosition(table.source, endOffset),
+    start: offsetToPosition(table, start),
+    end: offsetToPosition(table, endOffset),
   });
 };
 
@@ -166,6 +171,25 @@ export const valueLocationFor = (
   return undefined;
 };
 
+/** Where a scalar item of a list is written. */
+export const itemLocation = (
+  table: OffsetTable,
+  listNode: unknown,
+  value: string,
+  doc?: Document,
+): SourceLocation | undefined => {
+  const list = deref(listNode, doc);
+  if (!isSeq(list)) return undefined;
+  const item = list.items.find((node) => {
+    const scalar = deref(node, doc);
+    return isScalar(scalar) && scalar.value === value;
+  }) as Node | undefined;
+  // Without the trailing comment and line break, which `range[2]` includes.
+  return item?.range
+    ? rangeToLocation(table, [item.range[0], item.range[1], item.range[1]])
+    : undefined;
+};
+
 /**
  * Parse options shared by every YAML loader: merge keys (`<<: *anchor`)
  * are resolved — compose `x-` extension fragments and k8s anchors lean on
@@ -177,6 +201,12 @@ export const YAML_PARSE_OPTIONS = Object.freeze({
   merge: true,
   keepSourceTokens: true,
 } as const);
+
+/** The plain value of a document. `yaml` allows 100 aliases by default,
+ *  which a compose file with a shared `<<: *defaults` in every service
+ *  outgrows; the limit against alias bombs stays, only higher. */
+export const documentToPlain = (document: Document): unknown =>
+  document.toJS({ json: true, maxAliasCount: 100_000 }) as unknown;
 
 /** Error-level YAML syntax error in a loader input file. */
 export class YamlParseError extends Error {

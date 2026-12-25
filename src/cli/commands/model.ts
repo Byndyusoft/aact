@@ -6,7 +6,7 @@ import type {
   Model,
   ModelIssue,
 } from "../../model";
-import { allBoundaries, allElements } from "../../model";
+import { allBoundaries, allElements, allRelations } from "../../model";
 import { issueToDiagnostic, loadModel } from "../loadModel";
 import type { Renderer } from "../output";
 import { colors } from "../output/colors";
@@ -59,9 +59,6 @@ const countByKind = (
   return out;
 };
 
-const countRelations = (elements: readonly Element[]): number =>
-  elements.reduce((n, e) => n + e.relations.length, 0);
-
 const boundaryTreeLine = (
   b: Boundary,
   model: Model,
@@ -84,7 +81,7 @@ export const renderModelText: Renderer<ModelData> = (envelope, sink) => {
   const elements = allElements(model);
   const boundaries = allBoundaries(model);
   const kinds = countByKind(elements);
-  const relations = countRelations(elements);
+  const relations = allRelations(model).length;
 
   if (model.workspace) {
     const w = model.workspace;

@@ -1,0 +1,13 @@
+name: shop
+include:
+  - path: base/compose.yaml
+    env_file: base/app.env
+services:
+  # Without the variables of the included project.
+  copy:
+    extends: { file: base/compose.yaml, service: api }
+  mail:
+    image: org/mail:${TAG:-${DEFAULT_TAG:-1.0}}
+    labels:
+      aact.label: "${LABEL:-{}"
+      aact.technology: "${TECH:-{{x}}} ${NONE:+{y}}"

@@ -8,6 +8,7 @@ import {
 import {
   parseCsvTags,
   parseHashtagTags,
+  parsePlantumlTags,
 } from "../../../src/formats/_shared/tags";
 
 describe("c4Mapping", () => {
@@ -100,6 +101,11 @@ describe("tags helpers", () => {
 
   it("parseCsvTags splits, trims, filters empty", () => {
     expect(parseCsvTags("a, b , , c")).toEqual(["a", "b", "c"]);
+  });
+
+  it("takes + as a separator in PlantUML only", () => {
+    expect(parseCsvTags("C++, x+y")).toEqual(["C++", "x+y"]);
+    expect(parsePlantumlTags("a+b, c+")).toEqual(["a", "b", "c"]);
   });
 
   it("parseHashtagTags extracts #tag names without #", () => {

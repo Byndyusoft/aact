@@ -337,4 +337,38 @@ describe("Structurizr parser — archetype alias usage", () => {
     const appAlias = result.archetypeAliases.get("application");
     expect(appAlias?.defaults.tags).toContain("Application");
   });
+
+  it("puts tags of the archetype first, then the header's and the body's", () => {
+    const { model, parseErrors } = parseSource(
+      `workspace {
+  model {
+    archetypes {
+      app = container {
+        tags "A"
+      }
+      spring = app {
+        tags "B" "C"
+      }
+      https = -> {
+        tags "S"
+      }
+    }
+    s = softwareSystem "S" {
+      x = spring "X" "" "" "own,A" {
+        tags "body"
+      }
+      y = spring "Y"
+    }
+    x --https-> y "u" "" "t" {
+      tags "last"
+    }
+  }
+}`,
+      "w.dsl",
+    );
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.x?.tags).toEqual(["A", "B", "C", "own", "body"]);
+    expect(model.elements.y?.tags).toEqual(["A", "B", "C"]);
+    expect(model.elements.x?.relations[0]?.tags).toEqual(["S", "t", "last"]);
+  });
 });

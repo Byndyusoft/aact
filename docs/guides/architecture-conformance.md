@@ -110,9 +110,18 @@ Relations: 4
 ### Связи: переменные окружения + Service
 
 aact не выдумывает связи — он повторяет то, как сервисы находят друг друга в
-k8s. Для каждой переменной окружения с суффиксом `_URL` / `_DB_URL` / `_HOST` /
-`_SERVICE` / `_ADDR` (и т.п.) из значения извлекается хост, ищется одноимённый
+k8s. Из значений переменных окружения извлекается хост, ищется одноимённый
 `Service`, и связь ведётся к workload'у, который этот `Service` обслуживает.
+
+- URL, `host:port` и строки подключения (`Host=db;Port=5432`) учитываются при
+  любом имени переменной, списки через запятую — целиком.
+- Голое имя (`orders-svc`) — только у переменных вида `*_HOST`, `*_URL`,
+  `*_SERVICE`, `*_ADDR`, `*_BROKERS`.
+- Значения берутся и из `ConfigMap` / `Secret` (`envFrom`, `configMapKeyRef`,
+  `secretKeyRef`), если их манифесты лежат рядом. Сами значения секретов никуда
+  не выводятся.
+- Переменные обратного направления (`CORS_ORIGIN`, `ALLOWED_HOSTS`,
+  `*_CALLBACK_URL`) связью не считаются.
 
 В примере `orders-api` объявляет `BILLING_URL=http://billing-svc:8080`, а
 `Service billing-svc` выбирает поды `billing-service` — aact выводит связь
@@ -144,6 +153,59 @@ k8s. Для каждой переменной окружения с суффик
 / `MySQL`, а не `postgres:16`), сервисы — `aact.description`, `billing-repo` —
 `aact.tags: repo`. Полный список — `element` / `kind` / `label` / `description`
 / `technology` / `tags` / `external` / `link` / `skip` / `depends-on`.
+
+На манифесте `Namespace` те же ключи `element`, `kind`, `label`, `description`,
+`tags` и `link` описывают границу. `aact generate` пишет их сам, если название
+границы не выводится из имени namespace.
+
+### Docker Compose: связи
+
+Кроме `depends_on`, связь дают `links` и переменные из `environment` и
+`env_file` — по тем же правилам, что в Kubernetes. Сервис узнаётся по ключу, `container_name`,
+`hostname` и сетевым псевдонимам; у `${DATABASE_URL:-postgres://db/x}` берётся
+значение по умолчанию. Оставить только `depends_on`:
+`source.options.envRelations: false`.
+
+### Docker Compose: `.env`
+
+`${NAME}` в файле заменяется значением из `.env` рядом с ним. Переменные shell
+aact не читает: модель не должна зависеть от того, кто её собирает. По той же
+причине в CI удобнее указать файл, который лежит в репозитории:
+
+```ts
+options: {
+  envFiles: [".env.example"], // вместо .env; [] — не читать ничего
+}
+```
+
+Чего нет ни там, ни там, берётся из значения по умолчанию (`${NAME:-default}`).
+Сами значения из `env_file` в модель и вывод не попадают — по ним только ищутся
+связи.
+
+### Docker Compose: несколько файлов и профили
+
+```ts
+source: {
+  type: "compose",
+  path: "./compose.yaml",
+  options: {
+    overrides: ["compose.prod.yaml"], // как docker compose -f … -f …
+    profiles: ["prod"],               // как docker compose --profile prod
+  },
+}
+```
+
+Пути в `overrides` — относительно основного файла. `compose.override.yaml` сам не
+подхватывается: aact предупредит о нём, пока не задан `overrides` (можно `[]`).
+Без `profiles` в модель попадают сервисы всех профилей.
+
+### Docker Compose: `extends`
+
+Сервис с `extends` читается целиком, вместе с образом, лейблами и `depends_on`
+базового сервиса — из того же файла или из другого. Слияние такое же, как у
+`docker compose config`, теги `!reset` и `!override` учитываются. Не наследуются
+только лейблы `aact.element`, `aact.label` и `aact.skip`: шаблонный сервис можно
+скрыть через `aact.skip: "true"`, а построенные на нём останутся в модели.
 
 ## Линтовать кластер напрямую: `aact check`
 
@@ -233,14 +295,21 @@ probe'ов, секретов, ingress — это остаётся вашему H
 
 - **Helm** — aact не раскрывает шаблоны. Сначала
   `helm template <release> <chart> > rendered.yaml`, потом наводите aact на
-  результат. Kustomize (`kustomization.yaml` с полем `resources`) обходится
-  автоматически.
+  результат.
+- **Kustomize** собирается сам, наведите aact на каталог overlay: базы,
+  компоненты, патчи, префиксы, namespace, метки, образы и генераторы ConfigMap и
+  Secret дают то же, что `kubectl kustomize`. О `helmCharts`, `replacements`,
+  удалённых ресурсах и внешних плагинах aact предупредит — тогда соберите
+  манифесты через `kubectl kustomize` и наведите его на результат.
+- **Свои ресурсы (CRD)** — читаются те, у которых есть pod template (Argo
+  `Rollout`, Knative `Service`), а также базы и очереди операторов CloudNativePG,
+  Zalando, ECK, MongoDB Community, Strimzi и RabbitMQ. Остальные в модель не
+  попадают.
 - **Технология** — голый образ даёт `postgres:16`, а архитектура — `PostgreSQL`.
   Чтобы дифф по технологии был чистым, проставьте `aact.technology` на
   workload'ах (как в примере) либо не завязывайте гейт на технологию, а смотрите
   на структуру.
-- **Вне рамок** — `NetworkPolicy`, `Ingress`, ссылки на `ConfigMap`/`Secret`,
-  CRD, deployment-вью C4. aact — про статические C4-представления (System /
+- **Вне рамок** — `NetworkPolicy`, `Ingress`, deployment-вью C4. aact — про статические C4-представления (System /
   Container / Component).
 
 ## Дальше

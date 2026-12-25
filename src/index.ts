@@ -65,6 +65,8 @@ export {
   type LoadableFormat,
   type LoadResult,
   type RelationDeclOptions,
+  type RelationState,
+  type SourceSpan,
   type TextEdit,
 } from "./formats/types";
 // Explicit re-export — `isDuplicateElement` stays internal as a validation
@@ -72,11 +74,13 @@ export {
 export {
   allBoundaries,
   allElements,
+  allRelations,
   type Boundary,
   type BoundaryKind,
   buildModel,
   type Element,
   type ElementKind,
+  endOf,
   formatLocation,
   getBoundary,
   getElement,
@@ -87,7 +91,10 @@ export {
   type ModelBuildInput,
   type ModelBuildResult,
   type ModelIssue,
+  type Nesting,
+  nestingOf,
   type Relation,
+  type SourcedRelation,
   type SourceLocation,
   type SourcePosition,
   targetOf,
@@ -141,7 +148,9 @@ export type {
 export type {
   CheckData,
   CheckFixesApplied,
+  CheckFixPlan,
   CheckMode,
+  CheckPlannedOutcome,
   CheckSummary,
   CheckViolation,
 } from "./cli/commands/check";

@@ -3,7 +3,7 @@ import path from "pathe";
 import type { AactConfig } from "../config";
 import { IncludeNotFoundError } from "../formats/_shared/includeError";
 import { loadFormat } from "../formats/registry";
-import type { LoadResult } from "../formats/types";
+import type { LoadResult, PlannedTexts } from "../formats/types";
 import { canLoad } from "../formats/types";
 import type { ModelIssue } from "../model";
 import type { Diagnostic, DiagnosticKind } from "./output";
@@ -18,6 +18,8 @@ export const issueKindMap: Record<ModelIssue["kind"], DiagnosticKind> = {
   "duplicate-boundary-name": "model.duplicateBoundaryName",
   "duplicate-identifier": "model.duplicateIdentifier",
   "self-relation": "model.selfRelation",
+  "relation-to-own-part": "model.relationToOwnPart",
+  "relations-not-detailed": "model.relationsNotDetailed",
   "unknown-kind": "model.unknownKind",
   "loader-warning": "model.loaderWarning",
 };
@@ -46,6 +48,12 @@ const issueContext = (issue: ModelIssue): Record<string, string> => {
     case "self-relation": {
       return { element: issue.element };
     }
+    case "relation-to-own-part": {
+      return { from: issue.from, to: issue.to };
+    }
+    case "relations-not-detailed": {
+      return { boundary: issue.boundary };
+    }
     case "unknown-kind": {
       return { element: issue.element, raw: issue.raw };
     }
@@ -58,6 +66,28 @@ const issueContext = (issue: ModelIssue): Record<string, string> => {
       return ctx;
     }
   }
+};
+
+/** Relations listed by name before "…". */
+const MAX_RELATIONS_SHOWN = 5;
+
+/** What the two nesting issues say, in text and in SARIF alike. */
+export const nestingIssueMessage = (
+  issue: Extract<
+    ModelIssue,
+    { kind: "relation-to-own-part" | "relations-not-detailed" }
+  >,
+): string => {
+  if (issue.kind === "relation-to-own-part") {
+    return `Relation "${issue.from} → ${issue.to}" was dropped: one contains the other, and a whole does not depend on its own part`;
+  }
+  const { boundary, relations } = issue;
+  const shown = relations
+    .slice(0, MAX_RELATIONS_SHOWN)
+    .map((r) => `${r.from} → ${r.to}`);
+  const more = relations.length - shown.length;
+  const list = shown.join(", ") + (more > 0 ? `, … (${more} more)` : "");
+  return `"${boundary}" has nested elements, but these relations do not say which one takes part: ${list}. They are checked as written; name the nested element to see them on the diagrams of "${boundary}"`;
 };
 
 const issueMessage = (issue: ModelIssue): string => {
@@ -85,6 +115,10 @@ const issueMessage = (issue: ModelIssue): string => {
     }
     case "self-relation": {
       return `Element "${issue.element}" has a relation to itself`;
+    }
+    case "relation-to-own-part":
+    case "relations-not-detailed": {
+      return nestingIssueMessage(issue);
     }
     case "unknown-kind": {
       return `Element "${issue.element}" has unknown kind "${issue.raw}"`;
@@ -119,18 +153,6 @@ const isFileNotFound = (
   err.code === "ENOENT";
 
 /**
- * Loads architecture model через format registry. Возвращает LoadResult с
- * Model + diagnostic issues (dangling refs, duplicate names etc.) от
- * validateModel + buildModel. CLI решает severity: fatal issues → exit,
- * warnings → diagnostics envelope.
- *
- * Adding new source format = добавить formats/<name>/ + строчку в
- * formats/registry.ts. Никаких case'ов здесь.
- *
- * On failure throws `ToolError` which the runner converts into an exit-2
- * envelope with the matching diagnostic kind. No `process.exit` calls here.
- */
-/**
  * `file` / `line` / `column` of a loader syntax error that carries them
  * (`SourceParseError`, `YamlParseError`), as diagnostic context strings,
  * so agents need not parse them out of the message.
@@ -150,7 +172,24 @@ const errorPosition = (error: unknown): Record<string, string> => {
   };
 };
 
-export const loadModel = async (config: AactConfig): Promise<LoadResult> => {
+/**
+ * Loads architecture model через format registry. Возвращает LoadResult с
+ * Model + diagnostic issues (dangling refs, duplicate names etc.) от
+ * validateModel + buildModel. CLI решает severity: fatal issues → exit,
+ * warnings → diagnostics envelope.
+ *
+ * Adding new source format = добавить formats/<name>/ + строчку в
+ * formats/registry.ts. Никаких case'ов здесь.
+ *
+ * `texts` stand in for files, for a plan nobody has written yet.
+ *
+ * On failure throws `ToolError` which the runner converts into an exit-2
+ * envelope with the matching diagnostic kind. No `process.exit` calls here.
+ */
+export const loadModel = async (
+  config: AactConfig,
+  texts?: PlannedTexts,
+): Promise<LoadResult> => {
   const resolvedPath = path.resolve(config.source.path);
 
   try {
@@ -162,7 +201,7 @@ export const loadModel = async (config: AactConfig): Promise<LoadResult> => {
         { format: format.name },
       );
     }
-    return await format.load(resolvedPath, config.source.options);
+    return await format.load(resolvedPath, config.source.options, texts);
   } catch (error) {
     if (error instanceof ToolError) throw error;
     // A missing `!include` is a different repair than a missing entry
@@ -199,7 +238,7 @@ export const loadModel = async (config: AactConfig): Promise<LoadResult> => {
       }
       throw new ToolError(
         "model.sourceNotFound",
-        `Architecture file not found: ${config.source.path}. Update source.path in aact.config.ts or run \`aact init\` to scaffold a starter.`,
+        `Architecture file not found: ${config.source.path}. Check the path given to aact (an argument, or source.path in aact.config.ts) or run \`aact init\` to scaffold a starter.`,
         { path: config.source.path },
       );
     }

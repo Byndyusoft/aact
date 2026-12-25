@@ -1,4 +1,8 @@
-import type { ComposeLabelsRaw } from "./types";
+import type {
+  ComposeLabelKeys,
+  ComposeLabelsRaw,
+  ResolvedLabelKeys,
+} from "./types";
 
 /**
  * Compose labels поддерживают две формы:
@@ -13,8 +17,9 @@ import type { ComposeLabelsRaw } from "./types";
  * Обе формы нормализуем в `Record<string, string>`.
  *
  * Edge cases:
- *  - list entry без `=` → skip с warn (вернётся через `issues` отдельно;
- *    эта функция чистая, ошибки наружу через возвращаемый result).
+ *  - list entry без `=` → ключ с пустым value.
+ *  - list entry не строка → skip, индекс в `malformedIndices` (эта
+ *    функция чистая, ошибки наружу через возвращаемый result).
  *  - Дубликаты ключей (только в list-form, в mapping YAML парсер уже
  *    отверг бы): last-write-wins.
  *  - Boolean/number values в mapping-form → string (`true`, `42`).
@@ -22,7 +27,7 @@ import type { ComposeLabelsRaw } from "./types";
 
 export interface NormalizedLabels {
   readonly map: Readonly<Record<string, string>>;
-  /** Indices of list-form entries which were skipped (missing `=`). */
+  /** Indices of list-form entries which were skipped (not a string). */
   readonly malformedIndices: readonly number[];
 }
 
@@ -78,29 +83,8 @@ export const normalizeLabels = (
  * Гранулярный override (`element: "..."`) бьёт prefix-derived ключ.
  */
 export const resolveLabelKeys = (
-  user: {
-    readonly prefix?: string;
-    readonly element?: string;
-    readonly kind?: string;
-    readonly label?: string;
-    readonly description?: string;
-    readonly technology?: string;
-    readonly tags?: string;
-    readonly external?: string;
-    readonly link?: string;
-    readonly skip?: string;
-  } = {},
-): {
-  readonly element: string;
-  readonly kind: string;
-  readonly label: string;
-  readonly description: string;
-  readonly technology: string;
-  readonly tags: string;
-  readonly external: string;
-  readonly link: string;
-  readonly skip: string;
-} => {
+  user: ComposeLabelKeys = {},
+): ResolvedLabelKeys => {
   const prefix = user.prefix ?? "aact";
   return Object.freeze({
     element: user.element ?? `${prefix}.element`,

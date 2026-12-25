@@ -445,8 +445,8 @@ describe("resolveRedirectTarget — planned removals", () => {
 
   it("an edge another fix removes no longer closes a cycle", () => {
     const { model, map } = scenario();
-    const [svc, db, store] = ["svc", "db", "store"].map(
-      (n) => getElement(model, n)!,
+    const [svc, db, store] = ["svc", "db", "store"].map((n) =>
+      getElement(model, n)!,
     );
     const removed = createPlannedRelations();
     removed.set("store", new Set(["svc"]));
@@ -467,8 +467,8 @@ describe("resolveRedirectTarget — planned removals", () => {
 
   it("without it the redirect is refused as a cycle", () => {
     const { model, map } = scenario();
-    const [svc, db, store] = ["svc", "db", "store"].map(
-      (n) => getElement(model, n)!,
+    const [svc, db, store] = ["svc", "db", "store"].map((n) =>
+      getElement(model, n)!,
     );
     vi.spyOn(consola, "warn").mockImplementation(() => {});
     expect(

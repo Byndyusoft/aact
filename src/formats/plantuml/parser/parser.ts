@@ -15,15 +15,19 @@
  *   3. Lower it in `visitor.ts` → AST node from `ast.ts`.
  *   4. Map the AST → Model in `toModel.ts`.
  *
- * Recovery: chevrotain in-built error recovery is enabled. The
- * visitor checks each CST node for `recoveredNode === true` and
- * marks the resulting AST node `recovered: true` so toModel can
- * surface a parse-issue without bringing the whole file down.
+ * Recovery: chevrotain in-built error recovery is enabled, so one
+ * pass can report several errors, not only the first.
  */
 
-import { CstParser } from "chevrotain";
+import type {
+  IParserErrorMessageProvider,
+  IToken,
+  TokenType,
+} from "chevrotain";
+import { CstParser, defaultParserErrorProvider, EOF } from "chevrotain";
 
 import { skipGrammarValidations } from "../../_shared/grammarValidation";
+import { C4_VALUE_FUNCTIONS } from "../macros";
 import {
   allTokens,
   BareText,
@@ -115,11 +119,39 @@ import {
   SystemQueueExt,
 } from "./tokens";
 
+/** Gates tell the alternatives of a value apart: working out longer
+ *  lookaheads for them would cost most of the start-up time. */
+const ONE_TOKEN = { MAX_LOOKAHEAD: 1, IGNORE_AMBIGUITIES: true } as const;
+
+/** Chevrotain lists every token that could follow, and any macro name can
+ *  be a value: these messages would be a hundred lines long. */
+const errorMessageProvider: IParserErrorMessageProvider = {
+  ...defaultParserErrorProvider,
+  buildNoViableAltMessage: ({ actual }) => expectingValue(actual),
+  buildEarlyExitMessage: ({ actual }) => expectingValue(actual),
+};
+const expectingValue = ([found]: readonly IToken[]): string =>
+  `Expecting an argument value (a string, a number, a name or a call) but found --> '${found.image}' <--`;
+
+/** Functions of the C4 library that take arguments. */
+const C4_FUNCTIONS: ReadonlySet<string> = new Set([
+  "Index",
+  "LastIndex",
+  "SetIndex",
+]);
+const ARG_START: ReadonlySet<TokenType> = new Set([LParen, Comma, Equals]);
+const NOT_TEXT: ReadonlySet<TokenType> = new Set([
+  StringLiteral,
+  SingleStringLiteral,
+  NamedArgKey,
+]);
+
 class C4PumlParser extends CstParser {
   constructor() {
     super(allTokens, {
       recoveryEnabled: true,
-      maxLookahead: 4,
+      maxLookahead: 1,
+      errorMessageProvider,
       skipValidations: skipGrammarValidations,
     });
     this.performSelfAnalysis();
@@ -174,6 +206,16 @@ class C4PumlParser extends CstParser {
     this.CONSUME(LParen);
     this.SUBRULE(this.argList);
     this.CONSUME(RParen);
+    // PlantUML draws `System(shop, "Shop") {` as nesting, but only with
+    // the brace on the line of the call.
+    this.OPTION({
+      GATE: () => this.LA(1).startLine === this.LA(0).endLine,
+      DEF: () => {
+        this.CONSUME(LBrace);
+        this.MANY(() => this.SUBRULE(this.statement));
+        this.CONSUME(RBrace);
+      },
+    });
   });
 
   private elementKeyword = this.RULE("elementKeyword", () => {
@@ -321,15 +363,15 @@ class C4PumlParser extends CstParser {
    * `LAYOUT_WITH_LEGEND()` etc.; they are pre-parse-stripped, but
    * the parser shouldn't blow up if one slips through).
    *
-   * Trailing comma is NOT accepted by the reference C4-PlantUML stdlib
-   * — `Container(api, "API",)` is a syntax error.
+   * PlantUML takes empty arguments, in the middle (`Container(api,
+   * "API", , "Description")`) and at the end (`Container(api, "API", )`).
    */
   private argList = this.RULE("argList", () => {
     this.OPTION(() => {
       this.SUBRULE(this.argument);
       this.MANY(() => {
         this.CONSUME(Comma);
-        this.SUBRULE1(this.argument);
+        this.OPTION1(() => this.SUBRULE1(this.argument));
       });
     });
   });
@@ -340,38 +382,112 @@ class C4PumlParser extends CstParser {
    * positional ones (string / bare token / inline function call).
    */
   private argument = this.RULE("argument", () => {
-    this.OR([
-      {
-        GATE: () => this.LA(2).tokenType === Equals,
-        ALT: () => this.SUBRULE(this.namedArg),
-      },
-      { ALT: () => this.SUBRULE(this.argValue) },
-    ]);
+    this.OR({
+      ...ONE_TOKEN,
+      DEF: [
+        {
+          GATE: () => this.LA(2).tokenType === Equals,
+          ALT: () => this.SUBRULE(this.namedArg),
+        },
+        { ALT: () => this.SUBRULE(this.argValue) },
+      ],
+    });
   });
 
   private namedArg = this.RULE("namedArg", () => {
     this.CONSUME(NamedArgKey);
     this.CONSUME(Equals);
-    this.SUBRULE(this.argValue);
+    // `$techn=` passes an empty value.
+    this.OPTION(() => this.SUBRULE(this.argValue));
   });
 
   /**
    * `argValue` — an inline `Identifier(...)` call (sprites, shapes,
    * legend builders, `%version()`), or one or more atoms. Several
    * atoms in a row are an unquoted argument — `!unquoted procedure`
-   * lets `Container(c2, Container 2, Node.js)` go without quotes.
+   * lets `Container(c2, Container 2 (new), Node.js)` go without quotes.
    */
   private argValue = this.RULE("argValue", () => {
-    this.OR([
-      {
-        // `Identifier(...)` — inline function call value (e.g.
-        // `$index=Index()`, `$sprite=img:logo.png`, `RoundedBoxShape()`).
-        GATE: () => this.LA(2).tokenType === LParen,
-        ALT: () => this.SUBRULE(this.functionCallValue),
-      },
-      { ALT: () => this.AT_LEAST_ONE(() => this.SUBRULE(this.argAtom)) },
-    ]);
+    this.OR({
+      ...ONE_TOKEN,
+      DEF: [
+        {
+          // `Identifier(...)` — inline function call value (e.g.
+          // `$index=Index()`, `$sprite=img:logo.png`, `RoundedBoxShape()`).
+          GATE: () => this.LA(2).tokenType === LParen && this.isWholeCall(),
+          ALT: () => this.SUBRULE(this.functionCallValue),
+        },
+        {
+          ALT: () =>
+            this.AT_LEAST_ONE({
+              MAX_LOOKAHEAD: 1,
+              GATE: () => this.isSameText(),
+              DEF: () => this.SUBRULE(this.argAtom),
+            }),
+        },
+      ],
+    });
   });
+
+  /** `(v2)` in an unquoted text: parentheses and commas are part of it. */
+  private textInParens = this.RULE("textInParens", () => {
+    this.CONSUME(LParen);
+    this.MANY({
+      MAX_LOOKAHEAD: 1,
+      DEF: () =>
+        this.OR({
+          MAX_LOOKAHEAD: 1,
+          DEF: [
+            { ALT: () => this.SUBRULE(this.argAtom) },
+            { ALT: () => this.CONSUME(PercentIdentifier) },
+            { ALT: () => this.CONSUME(Comma) },
+            { ALT: () => this.CONSUME(Equals) },
+          ],
+        }),
+    });
+    this.CONSUME(RParen);
+  });
+
+  /** `Index()` / `SetIndex(5)` are calls; `API (v2)`, and `Foo()` / `Foo(2)`
+   *  of a function nobody defines, are texts. */
+  private isWholeCall(): boolean {
+    const name = this.LA(1);
+    if (name.tokenType === PercentIdentifier) return true;
+    let depth = 0;
+    for (let k = 2; this.LA(k).tokenType !== EOF; k++) {
+      const { tokenType } = this.LA(k);
+      if (tokenType === LParen) depth++;
+      else if (tokenType === RParen && --depth === 0) {
+        const after = this.LA(k + 1).tokenType;
+        return (
+          (after === Comma || after === RParen) &&
+          (k === 3 ? C4_VALUE_FUNCTIONS : C4_FUNCTIONS).has(name.image)
+        );
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Whether an unquoted text goes on. A `(` is part of it, but not after a
+   * `$name` or a string that the argument starts with. A word with a `(` on a
+   * new line, no comma before it, is the next call: the `)` of this one is
+   * missing.
+   */
+  private isSameText(): boolean {
+    if (this.LA(1).tokenType === LParen) {
+      const isInText =
+        this.LA(0).tokenType === StringLiteral &&
+        !ARG_START.has(this.LA(-1).tokenType);
+      return isInText || !NOT_TEXT.has(this.LA(0).tokenType);
+    }
+    if (this.LA(2).tokenType !== LParen) return true;
+    const previous = this.LA(0);
+    return (
+      ARG_START.has(previous.tokenType) ||
+      previous.endLine === this.LA(1).startLine
+    );
+  }
 
   private argAtom = this.RULE("argAtom", () => {
     this.OR([
@@ -386,6 +502,7 @@ class C4PumlParser extends CstParser {
       // C4/PlantUML examples occasionally use aliases that are exact
       // macro keywords, e.g. `Component(Component, "Component")`.
       { ALT: () => this.SUBRULE(this.keywordArgValue) },
+      { ALT: () => this.SUBRULE(this.textInParens) },
     ]);
   });
 

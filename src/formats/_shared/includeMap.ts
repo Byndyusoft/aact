@@ -3,8 +3,8 @@ import type { SourceLocation, SourcePosition } from "../../model";
 /**
  * Local `!include`s are inlined before parsing, so the parser's offsets
  * count the expanded text, not any file on disk. Expanders emit the text
- * as pieces — one source line each, or a synthetic separator with no
- * origin — and `remapIncludedLocations` puts every `SourceLocation` back
+ * as pieces — at most one source line each, a replacement for a source
+ * range, or a synthetic separator with no origin — and `remapIncludedLocations` puts every `SourceLocation` back
  * into the file and position it came from. Without that, `--fix` spliced
  * edits into the entry file at expanded-text offsets and corrupted it.
  */
@@ -16,16 +16,26 @@ export interface IncludePiece {
   readonly offset?: number;
   /** 1-based line number in `file`. */
   readonly line?: number;
+  /** 1-based column of the first character; 1 when absent. */
+  readonly col?: number;
+  /** Set when `text` replaces a source range instead of repeating it:
+   *  where that range ends. Every position in the piece maps to it. */
+  readonly end?: SourcePosition;
+  /** Produced by a macro or a loop. */
+  readonly generated?: boolean;
 }
 
 interface PlacedPiece extends IncludePiece {
   /** Offset of the piece in the expanded text. */
   readonly at: number;
+  /** The piece as the expander emitted it. */
+  readonly origin: IncludePiece;
 }
 
 export interface ExpandedSource {
   readonly text: string;
-  /** True when any line came from a file other than the entry file. */
+  /** True when positions in `text` differ from those in the entry file:
+   *  another file was inlined, or the preprocessor changed the text. */
   readonly hasIncludes: boolean;
   readonly pieces: readonly PlacedPiece[];
 }
@@ -39,10 +49,14 @@ export const joinPieces = (
   let hasIncludes = false;
   for (const piece of pieces) {
     if (piece.text.length === 0) continue;
-    if (piece.file !== undefined && piece.file !== entryFile) {
-      hasIncludes = true;
-    }
-    placed.push({ ...piece, at });
+    hasIncludes ||=
+      piece.file === undefined
+        ? piece.end !== undefined
+        : piece.file !== entryFile ||
+          piece.offset !== at ||
+          piece.end !== undefined ||
+          piece.generated === true;
+    placed.push({ ...piece, at, origin: piece });
     at += piece.text.length;
   }
   return {
@@ -50,6 +64,21 @@ export const joinPieces = (
     hasIncludes,
     pieces: placed,
   };
+};
+
+/** The pieces as `LoadResult.sources`: neighbouring lines joined. */
+export const sourceSpans = (
+  source: ExpandedSource,
+): readonly { file: string; start: number; end: number }[] => {
+  const spans: { file: string; start: number; end: number }[] = [];
+  for (const { file, offset, text, end } of source.pieces) {
+    if (file === undefined || offset === undefined) continue;
+    const to = end?.offset ?? offset + text.length;
+    const last = spans.at(-1);
+    if (last?.file === file && last.end === offset) last.end = to;
+    else spans.push({ file, start: offset, end: to });
+  }
+  return spans;
 };
 
 const pieceAt = (
@@ -68,16 +97,49 @@ const pieceAt = (
   return undefined;
 };
 
-// Pieces are whole lines, so the column never changes — only the line
-// number and the offset of the line's start do.
+export interface PieceOrigin {
+  readonly file?: string;
+  readonly offset?: number;
+  readonly line?: number;
+  readonly col?: number;
+  /** Characters left in the piece from this position. */
+  readonly available: number;
+}
+
+/** Where the character at `offset` of the expanded text came from. */
+export const positionAtPiece = (
+  source: ExpandedSource,
+  offset: number,
+): PieceOrigin | undefined => {
+  const piece = pieceAt(source.pieces, offset);
+  if (!piece) return undefined;
+  const shift = offset - piece.at;
+  const available = piece.text.length - shift;
+  if (piece.file === undefined) return { available };
+  return {
+    file: piece.file,
+    offset: piece.offset! + shift,
+    line: piece.line!,
+    col: (piece.col ?? 1) + shift,
+    available,
+  };
+};
+
+/** Position of `offset` in the file its piece came from. A replaced
+ *  range has only two positions: where it starts and where it ends. */
 const mapPosition = (
   piece: PlacedPiece,
-  pos: SourcePosition,
-): SourcePosition => ({
-  line: piece.line!,
-  col: pos.col,
-  offset: piece.offset! + (pos.offset - piece.at),
-});
+  offset: number,
+  isEnd: boolean,
+): SourcePosition => {
+  if (isEnd && piece.end) return piece.end;
+  const shift = piece.end ? 0 : offset - piece.at;
+  return {
+    line: piece.line!,
+    col: (piece.col ?? 1) + shift,
+    offset: piece.offset! + shift,
+  };
+};
 
 const remapLocation = (
   loc: SourceLocation,
@@ -97,10 +159,14 @@ const remapLocation = (
   ) {
     return undefined;
   }
+  const start = mapPosition(startPiece, loc.start.offset, false);
+  const end = mapPosition(endPiece, loc.end.offset, true);
   return {
     file: startPiece.file,
-    start: mapPosition(startPiece, loc.start),
-    end: mapPosition(endPiece, loc.end),
+    start,
+    // Consecutive loop iterations can put the end before the start.
+    end: end.offset < start.offset ? start : end,
+    ...(startPiece.generated || endPiece.generated ? { generated: true } : {}),
   };
 };
 
@@ -179,7 +245,8 @@ export const locateExpandedPosition = (
   if (piece?.file === undefined || piece.line === undefined) {
     return { file: entryFile, line, column };
   }
-  return { file: piece.file, line: piece.line, column };
+  const at = mapPosition(piece, offset + column - 1, false);
+  return { file: piece.file, line: at.line, column: at.col };
 };
 
 /**

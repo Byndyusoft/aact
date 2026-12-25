@@ -5,14 +5,17 @@
  * (token strings) and `StructurizrDslParser.java:30-49` (lexical patterns).
  *
  * Token ordering matters in chevrotain — longer/more-specific patterns
- * must come BEFORE shorter/more-general ones. Keywords are matched via
- * `longer_alt: Identifier` so that bare identifiers like `personnel`
- * don't greedily match the `person` keyword prefix.
+ * must come BEFORE shorter/more-general ones. A token that is a word has to
+ * reach the end of the word (`END`), so `personnel` is not the `person`
+ * keyword and `C#` is not an identifier with a comment behind it.
  */
 
 import { createToken, Lexer } from "chevrotain";
 
 import { skipGrammarValidations } from "../../_shared/grammarValidation";
+import type { Comment } from "./comments";
+import { commentAt } from "./comments";
+import { WORD_PART } from "./strings";
 
 // ── Whitespace and comments ────────────────────────────────────────────
 
@@ -34,19 +37,30 @@ export const Newline = createToken({
   group: Lexer.SKIPPED,
 });
 
+/** Matches a comment of one `kind`; elsewhere `#` and `//` are words. */
+const comment =
+  (kind: Comment["kind"]) =>
+  (text: string, offset: number): RegExpExecArray | null => {
+    if (text.startsWith("/*", offset) === (kind === "line")) return null;
+    const found = commentAt(text, offset);
+    return found?.kind === kind
+      ? ([text.slice(offset, found.end)] as unknown as RegExpExecArray)
+      : null;
+  };
+
 export const LineComment = createToken({
   name: "LineComment",
-  pattern: /(?:\/\/|#)[^\r\n]*/,
+  pattern: comment("line"),
+  start_chars_hint: ["#", "/"],
+  line_breaks: false,
   group: Lexer.SKIPPED,
 });
 
-/** Block comments are line-scoped in the reference — `/*` must open at
- * the start of a line and `*\/` must close at end of line. For lex
- * purposes we accept the more permissive multi-line form; if real-world
- * sources rely on the line-scoped quirk, we tighten later. */
 export const BlockComment = createToken({
   name: "BlockComment",
-  pattern: /\/\*[\s\S]*?\*\//,
+  pattern: comment("block"),
+  start_chars_hint: ["/"],
+  line_breaks: true,
   group: Lexer.SKIPPED,
 });
 
@@ -59,9 +73,14 @@ export const BlockComment = createToken({
  */
 export const UnterminatedBlockComment = createToken({
   name: "UnterminatedBlockComment",
-  pattern: /\/\*[\s\S]*/,
+  pattern: comment("unterminated"),
+  start_chars_hint: ["/"],
   line_breaks: true,
 });
+
+// ── Words ──────────────────────────────────────────────────────────────
+
+const END = String.raw`(?!${WORD_PART})`;
 
 // ── Token categories ───────────────────────────────────────────────────
 
@@ -78,10 +97,11 @@ export const Value = createToken({ name: "Value", pattern: Lexer.NA });
 
 // ── Literals ───────────────────────────────────────────────────────────
 
-/** `"..."` — double-quoted string with backslash escapes. */
+/** `"..."` — double-quoted string with backslash escapes. A string that
+ * is not closed ends with its line, as in the reference tokenizer. */
 export const StringLiteral = createToken({
   name: "StringLiteral",
-  pattern: /"(?:[^"\\]|\\.)*"/,
+  pattern: /"(?:[^"\\\r\n]|\\"|\\(?!"))*"?/,
   categories: [Value],
 });
 
@@ -90,6 +110,7 @@ export const StringLiteral = createToken({
  * misread as empty string + content + empty string. */
 export const TextBlock = createToken({
   name: "TextBlock",
+  categories: [Value],
   pattern: /"""[\s\S]*?"""/,
 });
 
@@ -106,7 +127,9 @@ export const UnterminatedTextBlock = createToken({
  * identifiers and include paths stay context-specific. */
 export const UrlLiteral = createToken({
   name: "UrlLiteral",
-  pattern: /[a-zA-Z][a-zA-Z0-9+.-]{0,32}:\/\/[^\s{}"]+/,
+  pattern: new RegExp(
+    String.raw`[a-zA-Z][a-zA-Z0-9+.-]{0,32}:\/\/[^\s{}]+${END}`,
+  ),
   categories: [BareWord, Value],
 });
 
@@ -122,18 +145,36 @@ export const Relationship = createToken({
   pattern: /->/,
 });
 
-export const LBrace = createToken({ name: "LBrace", pattern: /\{/ });
-export const RBrace = createToken({ name: "RBrace", pattern: /\}/ });
-export const Equals = createToken({ name: "Equals", pattern: /=/ });
-export const Comma = createToken({ name: "Comma", pattern: /,/ });
-/**
- * Standalone `/` token. Used as a property value (`structurizr.
- * groupSeparator /`) — the reference whitespace tokeniser accepts any
- * non-empty token in that slot. We surface it as a dedicated token so
- * the parser can OR over it where bare punctuation is expected. */
-export const Slash = createToken({ name: "Slash", pattern: /\// });
+/** Relationship archetype usage — `a --https-> b`. `preParse` rewrites
+ *  it to `Relationship`, so the grammar never sees it. */
+export const ArchetypeRelationship = createToken({
+  name: "ArchetypeRelationship",
+  pattern: /--\w[\w-]*?->/,
+});
 
-// ── Identifier (referenced by keyword `longer_alt`) ────────────────────
+export const LBrace = createToken({
+  name: "LBrace",
+  pattern: /\{(?![^\s"{}]+\})/,
+});
+export const RBrace = createToken({ name: "RBrace", pattern: /\}/ });
+export const Equals = createToken({
+  name: "Equals",
+  pattern: new RegExp(`=${END}`),
+});
+
+/**
+ * Any other word: `C#`, `queue,tagToBe`, `/`, `team@acme.org`. The first
+ * character is a positive class, as chevrotain cannot index a negated one.
+ */
+export const Word = createToken({
+  name: "Word",
+  pattern: new RegExp(
+    String.raw`(?:[!#-z|~-\u009F\u00A1-\u167F\u1681-\u1FFF\u200B-\u2027\u202A-\u202E\u2030-\u205E\u2060-\u2FFF\u3001-\uFEFE\uFF00-\uFFFF]|\{[^\s"{}]+\})(?:${WORD_PART})*`,
+  ),
+  categories: [BareWord, Value],
+});
+
+// ── Identifier ─────────────────────────────────────────────────────────
 
 /**
  * Identifier per `IdentifiersRegister.IDENTIFIER_PATTERN`:
@@ -145,83 +186,93 @@ export const Slash = createToken({ name: "Slash", pattern: /\// });
  * We widen the lexical pattern to accept both forms as one token:
  *   - `bank.api.controller` — hierarchical reference, split on `.` in toModel
  *   - `path/to/file.dsl` — bare relative path argument to `!include`/`extends`
+ *   - `.`, `./docs`, `../adr` — path arguments of `!docs` and the like
  * The grammar then accepts the same `Identifier` token in identifier
  * slots and in path slots; downstream code disambiguates by context.
  */
 export const Identifier = createToken({
   name: "Identifier",
-  pattern: /\w[a-zA-Z0-9_./-]*/,
+  pattern: new RegExp(
+    String.raw`(?:\w|\.{1,2}(?![^/\s]))[a-zA-Z0-9_./-]*${END}`,
+  ),
   categories: [BareWord, Value],
 });
 
 // ── Directives (start with `!`) ────────────────────────────────────────
 
-/** Helper to declare a `!keyword` directive that out-prioritises a
- * generic `Bang` catch-all and falls back to it for unknown bang
- * tokens (see BangDirective below). */
-const directive = (name: string, pattern: RegExp) =>
-  createToken({ name, pattern, longer_alt: undefined });
+/** Helper to declare a `!keyword` directive, in any case. */
+const directive = (name: string, lexeme: string) =>
+  createToken({ name, pattern: new RegExp(lexeme + END, "i") });
 
-export const BangInclude = directive("BangInclude", /!include\b/);
-export const BangIncludeUrl = directive("BangIncludeUrl", /!includeurl\b/);
-export const BangConst = directive("BangConst", /!const\b/);
-export const BangVar = directive("BangVar", /!var\b/);
+export const BangInclude = directive("BangInclude", "!include");
+export const BangIncludeUrl = directive("BangIncludeUrl", "!includeurl");
+export const BangConst = directive("BangConst", "!const");
+export const BangVar = directive("BangVar", "!var");
 export const BangConstantHardError = directive(
   "BangConstantHardError",
-  /!constant\b/,
+  "!constant",
 );
-export const BangIdentifiers = directive("BangIdentifiers", /!identifiers\b/);
+export const BangIdentifiers = directive("BangIdentifiers", "!identifiers");
 export const BangImpliedRelationships = directive(
   "BangImpliedRelationships",
-  /!impliedRelationships\b/,
+  "!impliedRelationships",
 );
-export const BangDocs = directive("BangDocs", /!docs\b/);
-export const BangDecisions = directive("BangDecisions", /!decisions\b/);
-export const BangPlugin = directive("BangPlugin", /!plugin\b/);
-export const BangScript = directive("BangScript", /!script\b/);
-export const BangAdrs = directive("BangAdrs", /!adrs\b/);
-export const BangComponents = directive("BangComponents", /!components\b/);
-export const BangRefHardError = directive("BangRefHardError", /!ref\b/);
-export const BangExtendHardError = directive(
-  "BangExtendHardError",
-  /!extend\b/,
-);
-export const BangElementSelector = directive(
-  "BangElementSelector",
-  /!element\b/,
-);
+export const BangDocs = directive("BangDocs", "!docs");
+export const BangDecisions = directive("BangDecisions", "!decisions");
+export const BangPlugin = directive("BangPlugin", "!plugin");
+export const BangScript = directive("BangScript", "!script");
+export const BangAdrs = directive("BangAdrs", "!adrs");
+export const BangComponents = directive("BangComponents", "!components");
+export const BangRefHardError = directive("BangRefHardError", "!ref");
+export const BangExtendHardError = directive("BangExtendHardError", "!extend");
+export const BangElementSelector = directive("BangElementSelector", "!element");
 export const BangElementsSelector = directive(
   "BangElementsSelector",
-  /!elements\b/,
+  "!elements",
 );
 export const BangRelationshipSelector = directive(
   "BangRelationshipSelector",
-  /!relationship\b/,
+  "!relationship",
 );
 export const BangRelationshipsSelector = directive(
   "BangRelationshipsSelector",
-  /!relationships\b/,
+  "!relationships",
 );
+
+/** Every `!directive`. */
+export const DIRECTIVES = [
+  BangInclude,
+  BangIncludeUrl,
+  BangConst,
+  BangVar,
+  BangConstantHardError,
+  BangIdentifiers,
+  BangImpliedRelationships,
+  BangDocs,
+  BangDecisions,
+  BangPlugin,
+  BangScript,
+  BangAdrs,
+  BangComponents,
+  BangRefHardError,
+  BangExtendHardError,
+  BangElementSelector,
+  BangElementsSelector,
+  BangRelationshipSelector,
+  BangRelationshipsSelector,
+];
 
 // ── Keywords ───────────────────────────────────────────────────────────
 
-/** Helper: keyword tokens delegate to Identifier for the longer-alt
- * rule, so identifiers starting with a keyword (`workspaceName`) parse
- * as identifiers rather than `workspace` + `Name`.
- *
- * Match is case-sensitive in the lexer. The reference parser's
- * whitespace-only tokeniser does case-insensitive dispatch later in
- * the pipeline; we approximate by lowercasing keys before storing /
- * looking up identifiers in toModel, which handles the realistic
- * cases (`softwareSystem` vs `softwaresystem` references). A
- * case-insensitive lexer pattern is rejected because it would match
- * idiomatic uppercase constants (`NAME`, `FOO`) as the `name`/`foo`
- * keywords. */
+/**
+ * Helper to declare a keyword. It is case-sensitive here, because the lexer
+ * cannot tell a keyword from an identifier such as `NAME`; the reference
+ * ignores case, which `normalizeKeywordCase` does where a keyword can stand.
+ */
 const keyword = (name: string, lexeme: string) =>
   createToken({
     name,
-    pattern: new RegExp(String.raw`${lexeme}\b`),
-    longer_alt: Identifier,
+    pattern: new RegExp(lexeme + END),
     categories: [BareWord, Value],
   });
 
@@ -275,7 +326,7 @@ export const ContainerInstance = keyword(
 export const InstanceOf = keyword("InstanceOf", "instanceOf");
 export const HealthCheck = keyword("HealthCheck", "healthCheck");
 
-// Opaque blocks (round-trip via LoadResult.raw)
+// Opaque blocks (stripped by `preParse.ts`)
 export const Views = keyword("Views", "views");
 export const Styles = keyword("Styles", "styles");
 export const Configuration = keyword("Configuration", "configuration");
@@ -305,9 +356,7 @@ export const ImpliedRelationships = keyword(
  *  - skipped trivia first (cheap to discard)
  *  - text block `"""` before `StringLiteral` (longer prefix)
  *  - multi-char operators (`-/>`, `->`) before single chars
- *  - `!keyword` directives before generic `Identifier`
- *  - keywords before Identifier (delegated via `longer_alt`)
- *  - Identifier last among text-like tokens
+ *  - directives, keywords, then `Identifier`, then any other `Word`
  */
 export const allTokens = [
   // Categories (match nothing themselves)
@@ -328,24 +377,17 @@ export const allTokens = [
   UrlLiteral,
 
   // Operators / punctuation
+  ArchetypeRelationship,
   NoRelationship,
   Relationship,
   LBrace,
   RBrace,
   Equals,
-  Comma,
-  // Slash must come AFTER NoRelationship/Relationship/etc so they win
-  // when they appear; standalone `/` only matches when no longer
-  // operator does. Slash also competes with Identifier (which now
-  // accepts `/` mid-token); `/` at the START of a token does not
-  // match Identifier (Identifier requires a leading `\w`), so the
-  // standalone slash falls through to here.
-  Slash,
 
   // !directives
-  BangIncludeUrl, // before BangInclude (longer prefix)
+  BangIncludeUrl,
   BangInclude,
-  BangConstantHardError, // before BangConst (longer prefix)
+  BangConstantHardError,
   BangConst,
   BangVar,
   BangIdentifiers,
@@ -358,12 +400,12 @@ export const allTokens = [
   BangComponents,
   BangRefHardError,
   BangExtendHardError,
-  BangElementsSelector, // before BangElementSelector
+  BangElementsSelector,
   BangElementSelector,
-  BangRelationshipsSelector, // before BangRelationshipSelector
+  BangRelationshipsSelector,
   BangRelationshipSelector,
 
-  // Keywords (each defers to Identifier via longer_alt)
+  // Keywords
   Workspace,
   Extends,
   Model,
@@ -402,8 +444,9 @@ export const allTokens = [
   EnterpriseHardError,
   ImpliedRelationships,
 
-  // Identifier last among text tokens
+  // Last among text tokens: whatever word nothing above took
   Identifier,
+  Word,
 ];
 
 /** The chevrotain Lexer instance. Re-used across parse calls. */

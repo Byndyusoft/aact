@@ -1,0 +1,6 @@
+services:
+  app:
+    image: acme/app
+    env_file: app.env
+    labels:
+      aact.description: common part

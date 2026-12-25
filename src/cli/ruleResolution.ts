@@ -1,7 +1,9 @@
 import type { AactConfig } from "../config";
 import { ruleRegistry } from "../rules/registry";
 import type { RuleDefinition } from "../rules/types";
+import type { RuleMetadata } from "./output";
 import { ToolError } from "./output";
+import { adrHelpUri } from "./ruleHelpUri";
 
 const BUILTIN_RULE_NAMES: ReadonlySet<string> = new Set(
   ruleRegistry.map((r) => r.name),
@@ -58,6 +60,25 @@ export const isRuleEnabled = (
   if (value === false) return false;
   return isBuiltin ? value !== undefined : true;
 };
+
+/** Metadata of every effective rule, as `check --json` and `rule list` tell it. */
+export const buildRuleCatalogue = (
+  rules: AactConfig["rules"],
+  effective: readonly RuleDefinition[],
+): RuleMetadata[] =>
+  effective.map((r) => {
+    const isBuiltin = isBuiltinRule(r.name);
+    return {
+      ruleId: r.name,
+      description: r.description,
+      source: isBuiltin ? "built-in" : "custom",
+      enabled: isRuleEnabled(rules, r.name, isBuiltin),
+      hasFix: typeof r.fix === "function",
+      // helpUri points at the rule's ADR when one exists: the README has
+      // no per-rule anchors to link to.
+      ...(r.adrPath ? { helpUri: adrHelpUri(r.adrPath) } : {}),
+    };
+  });
 
 /**
  * Reject unknown names in `config.rules`. A typo silently disables

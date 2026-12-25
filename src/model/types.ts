@@ -87,6 +87,12 @@ export interface SourceLocation {
   readonly file: string;
   readonly start: SourcePosition;
   readonly end: SourcePosition;
+  /**
+   * The construct was produced by a macro or a loop, so the range is the
+   * code that produced it (`$service("orders")`), not a declaration that
+   * can be edited on its own. `check --fix` leaves such constructs alone.
+   */
+  readonly generated?: true;
 }
 
 /**
@@ -95,7 +101,11 @@ export interface SourceLocation {
  * сериализуемой и упрощает test fixtures (`to: "elementB"` вместо ref'а).
  */
 export interface Relation {
-  /** Имя целевого element. Lookup через `model.elements[rel.to]` или helper `targetOf(model, rel)`. */
+  /**
+   * Name of the target: an element (`model.elements[rel.to]`, helper
+   * `targetOf(model, rel)`) or, when the target has nested elements, a
+   * boundary (`model.boundaries[rel.to]`).
+   */
   readonly to: string;
   /** Описание/label. PlantUML `Rel(from, to, label, ...)`, Structurizr `rel.description`. */
   readonly description?: string;
@@ -158,6 +168,15 @@ export interface Element {
  * test fixtures.
  */
 export interface Boundary {
+  /**
+   * What a container with nested elements is, when it is a store: a
+   * database drawn with its tables, a queue with its topics. Its kind is
+   * `Container` all the same. Loaders tell it the way they tell
+   * `ContainerDb` and `ContainerQueue`.
+   */
+  readonly role?: "database" | "queue";
+  /** Technology of a container that has nested elements. */
+  readonly technology?: string;
   readonly name: string;
   readonly label: string;
   readonly kind: BoundaryKind;
@@ -168,6 +187,12 @@ export interface Boundary {
   readonly elementNames: readonly string[];
   /** Имена вложенных boundaries. Lookup через `model.boundaries[name]`. */
   readonly boundaryNames: readonly string[];
+  /**
+   * Relations written on the system or container itself although it has
+   * nested elements (`shop -> stripe` where `shop` has containers).
+   * Absent when there are none.
+   */
+  readonly relations?: readonly Relation[];
   readonly link?: string;
   /** Structurizr softwareSystem properties (archetypes etc.). */
   readonly properties?: Readonly<Record<string, string>>;

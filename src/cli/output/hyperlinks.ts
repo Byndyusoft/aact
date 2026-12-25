@@ -58,10 +58,8 @@ import type { SourceLocation } from "../../model";
  *   inside the Zed terminal itself)
  * - `none` — disable OSC 8 emission, plain text only
  *
- * Override priority: `AACT_FILE_OPENER` env → `output.fileOpener`
- * in `aact.config.ts` → `"vscode"` default. Env var takes
- * precedence so users can override per shell without editing
- * project config.
+ * The scheme comes from the `AACT_FILE_OPENER` env var, `"vscode"`
+ * by default. There is no setting for it in `aact.config.ts`.
  *
  * **Library safety:** `terminal-link.isSupported` is `false` when
  * stdout isn't a TTY (piped to `jq`, redirected to file, CI), so
@@ -75,12 +73,7 @@ import type { SourceLocation } from "../../model";
  * their agent-CLI tooling.
  */
 export type FileOpener =
-  | "vscode"
-  | "vscode-insiders"
-  | "cursor"
-  | "windsurf"
-  | "zed"
-  | "none";
+  "vscode" | "vscode-insiders" | "cursor" | "windsurf" | "zed" | "none";
 
 const FILE_OPENERS: ReadonlySet<string> = new Set<FileOpener>([
   "vscode",
@@ -97,7 +90,6 @@ export interface HyperlinkOptions {
   /**
    * Override the URL scheme used for the OSC 8 wrapper. When
    * omitted, falls back to `AACT_FILE_OPENER` env then `"vscode"`.
-   * `output.fileOpener` in `aact.config.ts` plumbs through here.
    */
   readonly fileOpener?: FileOpener;
 }
@@ -171,8 +163,6 @@ export const linkSourceLocation = (
   if (!uri) return text;
   return terminalLink(text, uri, { fallback: () => text });
 };
-
-export { formatLocation } from "../../model";
 
 /**
  * Display-only path formatter for text-mode renderers. Loaders run

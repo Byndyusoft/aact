@@ -20,6 +20,7 @@ import type { DiffSide } from "./types";
 interface LoadResultLike {
   readonly model: Model;
   readonly issues: readonly ModelIssue[];
+  readonly absentFiles?: readonly string[];
 }
 
 /**
@@ -106,37 +107,6 @@ const runGit = (
 const runGitText = (args: readonly string[], cwd?: string): string =>
   runGit(args, cwd).toString("utf8");
 
-/** `--end-of-options` landed in git 2.24; older gits reject the flag. */
-const END_OF_OPTIONS_SINCE: readonly [number, number] = [2, 24];
-
-let endOfOptionsCache: readonly string[] | undefined;
-
-/**
- * Separator placed before user-supplied revisions so a ref can never be
- * read as an option. Empty on a git too old to know it — `assertSafeRef`
- * already rejects a leading `-`, which is the case it guards.
- */
-export const endOfOptions = (version?: string): readonly string[] => {
-  if (version === undefined && endOfOptionsCache) return endOfOptionsCache;
-  let text = version;
-  if (text === undefined) {
-    try {
-      text = runGitText(["--version"]);
-    } catch {
-      text = "";
-    }
-  }
-  const match = /version (\d{1,9})\.(\d{1,9})/.exec(text);
-  const [wantMajor, wantMinor] = END_OF_OPTIONS_SINCE;
-  const supported =
-    match !== null &&
-    (Number(match[1]) > wantMajor ||
-      (Number(match[1]) === wantMajor && Number(match[2]) >= wantMinor));
-  const result = supported ? ["--end-of-options"] : [];
-  if (version === undefined) endOfOptionsCache = result;
-  return result;
-};
-
 const assertSafeRef = (ref: string, gitPath: string): void => {
   // `HEAD:` names the root tree; loading it would silently read the
   // whole repository as an (empty) kubernetes directory.
@@ -147,6 +117,8 @@ const assertSafeRef = (ref: string, gitPath: string): void => {
       { ref, path: gitPath },
     );
   }
+  // Every git call below takes the ref as a positional argument (no shell),
+  // so a leading dash is the only way it could be read as an option.
   if (ref.startsWith("-")) {
     throw new DiffInputError(
       "model.sourceNotFound",
@@ -182,7 +154,7 @@ const resolveGitObject = (
   const objectPath = toGitObjectPath(gitPath);
   try {
     const type = runGitText(
-      ["cat-file", "-t", ...endOfOptions(), `${ref}:${objectPath}`],
+      ["cat-file", "-t", `${ref}:${objectPath}`],
       cwd,
     ).trim();
     const [toplevel, prefix = ""] = runGitText(
@@ -221,7 +193,7 @@ const listBlobs = (
   toplevel: string,
 ): TreeEntry[] => {
   const out = runGitText(
-    ["ls-tree", "-r", "-z", ...endOfOptions(), ref, "--", repoPath],
+    ["ls-tree", "-r", "-z", ref, "--", repoPath],
     toplevel,
   );
   const entries: TreeEntry[] = [];
@@ -289,13 +261,13 @@ const toRepoPath = (file: string, mirrorRoot: string): string =>
 const escapeRegExp = (text: string): string =>
   text.replaceAll(/[$()*+.?[\\\]^{|}]/g, String.raw`\$&`);
 
+const SEPARATOR = String.raw`[\\/]`;
+
 /**
- * Absolute paths under `treeRoot` mentioned in `text`. Either separator
+ * Absolute paths under `treeRoot` mentioned in a text. Either separator
  * matches: loaders report Windows paths with `/` as often as with `\`
  * (and Windows paths ignore case).
  */
-const SEPARATOR = String.raw`[\\/]`;
-
 const pathPattern = (treeRoot: string): RegExp => {
   const root = treeRoot.split(/[\\/]/).map(escapeRegExp).join(SEPARATOR);
   return new RegExp(
@@ -327,12 +299,8 @@ interface RefMirror {
 const rewriteScratchPaths = (text: string, mirror: RefMirror): string =>
   text.replace(pathPattern(mirror.treeRoot), (_match, rest?: string) => {
     const { path: rel, tail } = trimPathTail(rest ?? "");
-    const full = path.join(mirror.treeRoot, rel);
-    const repoPath = path
-      .relative(mirror.mirrorRoot, full)
-      .split(path.sep)
-      .join("/");
-    return `${mirror.ref}:${repoPath || "."}${tail}`;
+    const file = path.join(mirror.treeRoot, rel);
+    return `${mirror.ref}:${toRepoPath(file, mirror.mirrorRoot)}${tail}`;
   });
 
 const rewriteIssue = (issue: ModelIssue, mirror: RefMirror): ModelIssue =>
@@ -367,14 +335,15 @@ const isEnoent = (error: unknown): error is NodeJS.ErrnoException =>
  * Paths the last load looked for and did not find: the target of a
  * thrown include / ENOENT error, plus any scratch path named in a loader
  * warning (compose `include:` and kustomize `resources:` report misses
- * as issues instead of throwing).
+ * as issues instead of throwing) and the optional files it reports.
  */
 const missingPaths = (
   error: unknown,
-  issues: readonly ModelIssue[],
+  { issues, absentFiles = [] }: Omit<LoadResultLike, "model">,
   mirror: RefMirror,
 ): string[] => {
-  const found: string[] = [];
+  // Loaders may write Windows paths with `/`.
+  const found = absentFiles.map((file) => path.normalize(file));
   if (isIncludeMiss(error)) found.push(error.site.missingPath);
   else if (isEnoent(error)) found.push(error.path as string);
   for (const issue of issues) {
@@ -441,7 +410,7 @@ const loadAtRef = async (
       failure = error;
     }
     const fetched = fetchMissing(
-      missingPaths(failure, result?.issues ?? [], mirror),
+      missingPaths(failure, result ?? { issues: [] }, mirror),
       mirror,
       tried,
     );
@@ -521,12 +490,8 @@ const readStdin = (): string => readFileSync(0, "utf8");
 const stdinScratchExt = (formatHint: string): string =>
   formatHint === "model-json" ? ".aact.json" : `.${formatHint}`;
 
-const COMPOSE_BASES = new Set([
-  "compose.yaml",
-  "compose.yml",
-  "docker-compose.yaml",
-  "docker-compose.yml",
-]);
+/** `compose.yaml` and variants such as `docker-compose-postgres.yml`. */
+const COMPOSE_NAME = /^(?:docker-)?compose(?:[.-].+)?\.ya?ml$/u;
 
 export const detectFormatFromPath = (
   filePath: string,
@@ -541,7 +506,7 @@ export const detectFormatFromPath = (
   if (ext === ".dsl") return "structurizr";
   if (base === "workspace.json") return "structurizr";
   if (base.endsWith(".aact.json")) return "model-json";
-  if (COMPOSE_BASES.has(base)) return "compose";
+  if (COMPOSE_NAME.test(base)) return "compose";
   return undefined;
 };
 

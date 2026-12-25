@@ -1,0 +1,32 @@
+name: shop
+services:
+  api:
+    environment:
+      CACHE_URL: redis://redis:6379
+    image: org/api:2
+    labels:
+      aact.technology: Go high {y}
+    networks:
+      default: null
+  copy:
+    environment:
+      CACHE_URL: '{}'
+    image: org/api:1.0
+    labels:
+      aact.technology: '{x} {"cpu":1} '
+    networks:
+      default: null
+  mail:
+    image: org/mail:1.0
+    labels:
+      aact.label: '{'
+      aact.technology: '{{x}} '
+    networks:
+      default: null
+  redis:
+    image: redis:7
+    networks:
+      default: null
+networks:
+  default:
+    name: shop_default

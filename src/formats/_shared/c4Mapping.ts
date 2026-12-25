@@ -72,14 +72,10 @@ export const parseBoundaryMacro = (macroName: string): BoundaryKind =>
 
 /**
  * Reverse mapping для generate-side: (kind, external) → C4 macro name.
- * Используется PlantUML/Mermaid generator'ами для round-trip. Identity
- * для kinds без Db/Queue subtypes (Person/Component используют base name).
+ * Используется PlantUML/Mermaid generator'ами для round-trip.
  */
-export const c4MacroName = (kind: ElementKind, external: boolean): string => {
-  if (kind === "Person") return external ? "Person_Ext" : "Person";
-  if (kind === "System") return external ? "System_Ext" : "System";
-  return external ? `${kind}_Ext` : kind;
-};
+export const c4MacroName = (kind: ElementKind, external: boolean): string =>
+  external ? `${kind}_Ext` : kind;
 
 /**
  * Reverse mapping: BoundaryKind → boundary macro name.

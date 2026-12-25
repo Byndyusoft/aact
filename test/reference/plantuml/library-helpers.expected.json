@@ -1,0 +1,64 @@
+{
+  "nodes": [
+    {
+      "name": "web",
+      "label": "Web",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "api",
+      "label": "API",
+      "technology": "Go",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "erp",
+      "label": "1C: ERP (main)",
+      "description": "Keeps, books",
+      "tags": [
+        "core",
+        "system_1C"
+      ]
+    },
+    {
+      "name": "store",
+      "label": "Store",
+      "technology": "SQL",
+      "tags": [
+        "external_container"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "from": "web",
+      "to": "api",
+      "label": "events (all)",
+      "technology": "Kafka",
+      "description": "nightly",
+      "tags": []
+    },
+    {
+      "from": "api",
+      "to": "erp",
+      "label": "both, ways",
+      "tags": []
+    },
+    {
+      "from": "erp",
+      "to": "api",
+      "label": "both, ways",
+      "tags": []
+    },
+    {
+      "from": "erp",
+      "to": "store",
+      "label": "",
+      "tags": []
+    }
+  ]
+}

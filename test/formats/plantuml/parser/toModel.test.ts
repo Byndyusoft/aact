@@ -282,12 +282,11 @@ describe("PUML toModel — argString edge cases", () => {
     expect(model.elements["api"].sprite).toBeUndefined();
   });
 
-  it("function-call positional tags value does not survive to Element.tags", () => {
-    // Positional sprite slot carrying a function call (e.g. a sprite
-    // factory) — argString returns undefined, so tags stay empty.
+  it("a call of a function nobody defines is the text of the argument", () => {
+    // PlantUML draws `<$Robot()>`.
     const src = `@startuml\nPerson(alice, "Alice", "user", Robot())\n@enduml\n`;
     const { model } = lower(src);
-    expect(model.elements["alice"].sprite).toBeUndefined();
+    expect(model.elements["alice"].sprite).toBe("Robot()");
   });
 });
 
@@ -319,36 +318,34 @@ describe("PUML toModel — generic Boundary $type decoding", () => {
   });
 });
 
-describe("PUML toModel — attachPropertiesToModel boundary branch", () => {
-  it("attaches AddProperty rows preceding a boundary to Boundary.properties", () => {
-    // AddProperty rows attach to the next in-scope macro; here the
-    // next macro is a System_Boundary, so the boundary loop in
-    // attachPropertiesToModel picks them up.
-    const src = [
-      "@startuml",
-      'AddProperty("owner", "platform-team")',
-      'AddProperty("zone", "trusted")',
-      'System_Boundary(bank, "Bank") {',
-      '  Container(api, "API")',
-      "}",
-      "@enduml",
-      "",
-    ].join("\n");
-    const { model } = parseSource(src, FILE);
-    expect(model.boundaries["bank"].properties).toMatchObject({
-      owner: "platform-team",
-      zone: "trusted",
-    });
-  });
+describe("PUML toModel — AddProperty and boundaries", () => {
+  // C4-PlantUML boundaries print no property table: the rows wait for the
+  // next element.
+  it.each(["System_Boundary", "Enterprise_Boundary", "Boundary"])(
+    "rows before %s go to the element after it",
+    (macro) => {
+      const src = `@startuml\nAddProperty("zone", "trusted")\n${macro}(b, "B") {\n  Container(api, "API")\n  Container(web, "Web")\n}\n@enduml\n`;
+      const { model } = parseSource(src, FILE);
+      expect(model.boundaries.b.properties).toBeUndefined();
+      expect(model.elements.api.properties).toEqual({ zone: "trusted" });
+      expect(model.elements.web.properties).toBeUndefined();
+    },
+  );
 
-  it("leaves boundaries without attached rows untouched while another picks props up", () => {
-    // Two boundaries: only the first carries AddProperty rows. The
-    // second exercises the `else` branch (boundary with no attached
-    // properties) inside attachPropertiesToModel.
+  it.each(['Node(n, "N")', 'Deployment_Node(n, "N") {\n}'])(
+    "rows before %s stay with the node",
+    (node) => {
+      const src = `@startuml\nAddProperty("k", "v")\n${node}\nContainer(a, "A")\n@enduml\n`;
+      const { model } = parseSource(src, FILE);
+      expect(model.elements.a.properties).toBeUndefined();
+    },
+  );
+
+  it("leaves boundaries without rows untouched while another picks props up", () => {
     const src = [
       "@startuml",
       'AddProperty("owner", "team-a")',
-      'System_Boundary(b1, "First") {',
+      'System(b1, "First") {',
       '  Container(api, "API")',
       "}",
       'System_Boundary(b2, "Second") {',
@@ -358,11 +355,8 @@ describe("PUML toModel — attachPropertiesToModel boundary branch", () => {
       "",
     ].join("\n");
     const { model } = parseSource(src, FILE);
-    expect(model.boundaries["b1"].properties).toMatchObject({
-      owner: "team-a",
-    });
-    // Second boundary untouched — no synthetic properties attached.
-    expect(model.boundaries["b2"].properties?.["owner"]).toBeUndefined();
+    expect(model.boundaries.b1.properties).toEqual({ owner: "team-a" });
+    expect(model.boundaries.b2.properties).toBeUndefined();
   });
 });
 
@@ -399,5 +393,378 @@ describe("PUML toModel — duplicate aliases", () => {
       kind: "duplicate-element-name",
       name: "a",
     });
+  });
+});
+
+describe("PUML toModel — named beside positional arguments", () => {
+  const AB = 'Container(a, "A")\nContainer(b, "B")\n';
+  const load = (body: string) =>
+    parseSource(`@startuml\n${body}\n@enduml\n`, FILE).model;
+
+  it.each([
+    [
+      'Container(x, "X", $techn="Go", "Handles")',
+      { label: "X", technology: "Go", description: "Handles" },
+    ],
+    ['Container(x, $label="X", "Go")', { label: "X", technology: "Go" }],
+    [
+      'Container($label="X", x, $descr="d", "Java")',
+      { label: "X", technology: "Java", description: "d" },
+    ],
+    [
+      'System(x, "X", $tags="t", "d", "", "https://l", "SaaS")',
+      {
+        description: "d",
+        link: "https://l",
+        technology: "SaaS",
+        tags: ["t"],
+      },
+    ],
+    ['Container(x, $label="first", $label="last")', { label: "last" }],
+  ])("%s", (call, expected) => {
+    expect(load(call).elements.x).toMatchObject(expected);
+  });
+
+  it("binds boundary arguments the same way", () => {
+    const { boundaries } = load(
+      'Boundary(x, "X", $tags="t", "Container") {\n}\nSystem_Boundary(y, "Y", $tags="t", "https://l")',
+    );
+    expect(boundaries.x).toMatchObject({ kind: "Container", tags: ["t"] });
+    expect(boundaries.y).toMatchObject({ link: "https://l", tags: ["t"] });
+  });
+
+  it.each([
+    [
+      'Rel(a, b, "l", $techn="SQL", "nightly")',
+      { technology: "SQL", properties: { "plantuml.descr": "nightly" } },
+    ],
+    ['Rel($from=a, b, "l")', { description: "l" }],
+    ['Rel_Back($from=b, a, "l")', { description: "l" }],
+    [
+      'BiRel(a, b, $descr="d", "l", "t")',
+      { technology: "t", properties: { "plantuml.descr": "d" } },
+    ],
+    ['Rel(a, b, "l", "t", "d", "", "", "", "7")', { order: 7 }],
+    ['Rel_D(a, b, "l", "", "", "", "", "", 8)', { order: 8 }],
+    ['RelIndex($e_index="4", $from=a, $to=b, $label="l")', { order: 4 }],
+    ['RelIndex_U($e_index="4", a, b, "l")', { order: 4, description: "l" }],
+    ['Rel_(2, a, b, "l", $techn="t", "-->>")', { order: 2, technology: "t" }],
+    ['BiRel(a, b, "l", "", "", "", "", "", "7")', { order: undefined }],
+  ])("%s", (call, expected) => {
+    expect(load(AB + call).elements.a.relations[0]).toMatchObject({
+      to: "b",
+      ...expected,
+    });
+  });
+});
+
+describe("PUML toModel — elements with a body", () => {
+  const load = (...lines: string[]) =>
+    parseSource(["@startuml", ...lines, "@enduml", ""].join("\n"), FILE);
+
+  it("makes an element that holds others a boundary", () => {
+    const { model, parseErrors } = load(
+      'System(shop, "Shop", "Sells", $tags="core", $link="https://l") {',
+      '  Container(api, "API")',
+      '  Rel(shop, web, "starts")',
+      "}",
+      'Container(web, "Web")',
+      'Rel(web, api, "calls")',
+      'Rel(web, shop, "opens")',
+    );
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["api", "web"]);
+    expect(model.rootBoundaryNames).toEqual(["shop"]);
+    expect(model.boundaries.shop).toMatchObject({
+      label: "Shop",
+      kind: "System",
+      description: "Sells",
+      tags: ["core"],
+      link: "https://l",
+      elementNames: ["api"],
+      relations: [{ to: "web", description: "starts" }],
+      sourceLocation: { start: { line: 2 }, end: { line: 5, col: 2 } },
+    });
+    expect(model.elements.web.relations.map((r) => r.to)).toEqual([
+      "api",
+      "shop",
+    ]);
+  });
+
+  it.each([
+    ["Container", "Container", undefined],
+    ["ContainerDb", "Container", "database"],
+    ["ContainerQueue", "Container", "queue"],
+    ["Component", "Component", undefined],
+    ["ComponentDb_Ext", "Component", "database"],
+    ["SystemDb", "System", undefined],
+    ["Person", "System", undefined],
+  ])("%s becomes a %s boundary, role %s", (macro, kind, role) => {
+    const { model } = load(
+      'System_Boundary(s, "S") {',
+      `${macro}(x, "X") {`,
+      'Component(c, "C")',
+      "}",
+      "}",
+    );
+    expect(model.boundaries.x).toMatchObject({ kind, elementNames: ["c"] });
+    expect(model.boundaries.x.role).toBe(role);
+    expect(model.boundaries.s.boundaryNames).toEqual(["x"]);
+  });
+
+  it("keeps the technology of a container with components", () => {
+    const { model } = load(
+      'Container(x, "Orders", "Java") {',
+      'Component(c, "C")',
+      "}",
+    );
+    expect(model.boundaries.x.technology).toBe("Java");
+  });
+
+  it("treats what an external system holds as external", () => {
+    const { model } = load(
+      'System_Ext(x, "X") {',
+      'Container(c, "C") {',
+      'Component(d, "D")',
+      "}",
+      "}",
+    );
+    expect(model.elements.d.external).toBe(true);
+  });
+
+  it("keeps an element whose body holds no elements", () => {
+    const { model, parseErrors } = load(
+      'Container(a, "A") {',
+      "}",
+      'Container(b, "B") {',
+      'Rel(a, b, "calls")',
+      "}",
+    );
+    expect(parseErrors).toEqual([]);
+    expect(model.boundaries).toEqual({});
+    expect(model.elements.a.relations).toHaveLength(1);
+    expect(model.elements.a.sourceLocation?.end.line).toBe(2);
+  });
+
+  it("keeps what is inside an element without an alias", () => {
+    const { model } = load("Container() {", 'Component(c, "C")', "}");
+    expect(Object.keys(model.elements)).toEqual(["c"]);
+  });
+
+  it("attaches AddProperty rows to it", () => {
+    const { model } = load(
+      'AddProperty("k", "v")',
+      'Container(a, "A") {',
+      'Component(c, "C")',
+      "}",
+    );
+    expect(model.boundaries.a.properties).toEqual({ k: "v" });
+  });
+
+  it("refuses a body on the next line, as PlantUML does", () => {
+    const { parseErrors } = load('System(s, "S")', "{", "}");
+    expect(parseErrors[0]).toMatchObject({ line: 3, column: 1 });
+    expect(parseErrors[0].message).toContain("found --> '{' <--");
+  });
+});
+
+describe("PUML toModel — unquoted text with parentheses", () => {
+  it.each([
+    ["Container(a, API (v2), Go)", "API (v2)", "Go", ""],
+    ["Container(a, API(v2), Go)", "API(v2)", "Go", ""],
+    ["Container(a, (v2) core)", "(v2) core", undefined, ""],
+    ["Container(a, Orders (v2) core, Go)", "Orders (v2) core", "Go", ""],
+    [
+      "Container(a, Orders (new), Go, handles (all, old) things)",
+      "Orders (new)",
+      "Go",
+      "handles (all, old) things",
+    ],
+    ["Container(a, f (g (h)))", "f (g (h))", undefined, ""],
+    ["Container(a, login(), Go, uses JWT())", "login()", "Go", "uses JWT()"],
+    ["Container(a, A, sign(), x())", "A", "sign()", "x()"],
+    ["Container(a, A, Index(), x)", "A", undefined, "x"],
+    ['Container(a, A, Go, does "x" (y))', "A", "Go", 'does "x" (y)'],
+    [
+      "Container(a, the user's (new) app, Go)",
+      "the user's (new) app",
+      "Go",
+      "",
+    ],
+    ["Container(a, f (b's d)) ' it's (a comment", "f (b's d)", undefined, ""],
+    [
+      "Container(a,\n  Main Container (v2),\n  Go)",
+      "Main Container (v2)",
+      "Go",
+      "",
+    ],
+  ])("%s", (call, label, technology, description) => {
+    const { model, parseErrors } = parseSource(
+      `@startuml\n${call}\n@enduml\n`,
+      FILE,
+    );
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a).toMatchObject({ label, technology, description });
+  });
+
+  it.each([
+    ['Container(a, "A"', 'Container(b, "B")'],
+    ["Container(a, Api", "Container(b, B)"],
+    ["Container(a, Api", "Unknown(b, B)"],
+    ['Container(a, Api "x"', "Container(b, B)"],
+  ])("a call missing its `)` is still reported at the next one", (...lines) => {
+    const { parseErrors } = parseSource(
+      ["@startuml", ...lines, "@enduml", ""].join("\n"),
+      FILE,
+    );
+    expect(parseErrors[0]).toMatchObject({ line: 3, column: 1 });
+    expect(parseErrors[0].message).toContain("type --> RParen <--");
+  });
+
+  it("takes an empty named value like an empty positional", () => {
+    const { model, parseErrors } = parseSource(
+      '@startuml\nContainer(a, "A", $techn=, $descr="d")\nRel(a, a, "x", $tags=)\n@enduml\n',
+      FILE,
+    );
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a).toMatchObject({
+      technology: "",
+      description: "d",
+    });
+    expect(model.elements.a.relations[0].tags).toEqual([]);
+  });
+});
+
+describe("PUML syntax errors", () => {
+  it.each([
+    ["Container(a, %f)", 14, "an argument value", "%f"],
+    ['Container(a, "A", $techn=%f)', 26, "an argument value", "%f"],
+    ["Container(a, =)", 14, "RParen", "="],
+    ["Container(a, $techn==)", 21, "RParen", "="],
+    ["Container(a, f({))", 16, "RParen", "{"],
+    ["Container(a, f(b", 1, "RParen", "@enduml"],
+    ['Container(a, "A" (b))', 18, "RParen", "("],
+    ["Container", 1, "LParen", "@enduml"],
+    ["Rel a, b", 5, "LParen", "a"],
+    ["Boundary", 1, "LParen", "@enduml"],
+  ])(
+    "%s: short, with the place and what was found",
+    (line, column, ...parts) => {
+      const { parseErrors } = parseSource(
+        `@startuml\n${line}\n@enduml\n`,
+        FILE,
+      );
+      expect(parseErrors[0]).toMatchObject({ column });
+      for (const { message } of parseErrors) {
+        expect(message.length).toBeLessThan(120);
+      }
+      expect(parseErrors[0].message).toContain(parts[0]);
+      expect(parseErrors[0].message).toContain(`'${parts[1]}'`);
+    },
+  );
+});
+
+describe("PUML toModel — external and shaped bodies", () => {
+  it.each([
+    ["System_Ext", "System_Ext"],
+    ["SystemDb", "SystemDb"],
+    ["ContainerQueue_Ext", "ContainerQueue_Ext"],
+    ["Person", "Person"],
+    ["Person_Ext", "Person_Ext"],
+    ["Container", undefined],
+  ])("%s keeps its macro", (macro, recorded) => {
+    const { model } = parseSource(
+      `@startuml\n${macro}(s, "S") {\nComponent(c, "C")\n}\n@enduml\n`,
+      FILE,
+    );
+    expect(model.boundaries.s.properties?.["plantuml.macro"]).toBe(recorded);
+    expect(model.elements.c.external).toBe(macro.endsWith("_Ext"));
+  });
+});
+
+describe("PUML toModel — generic Rel_ and calls without their ends", () => {
+  const relationsOf = (call: string) => {
+    const { model, issues } = parseSource(
+      `@startuml\nContainer(a, "A")\nContainer(b, "B")\n${call}\n@enduml\n`,
+      FILE,
+    );
+    const { a, b } = model.elements;
+    return {
+      issues: issues.map((i) => ("message" in i ? i.message : i.kind)),
+      relations: [a, b].flatMap((e) =>
+        e.relations.map((r) => [
+          e.name,
+          r.to,
+          r.description,
+          r.technology,
+          r.order,
+        ]),
+      ),
+    };
+  };
+
+  it.each([
+    [
+      'Rel_($alias1=a, $alias2=b, $label="L", $direction="-->>")',
+      ["a", "b", "L", undefined, undefined],
+    ],
+    [
+      'Rel_(a, b, $label="L", $techn="T", $direction="-->>")',
+      ["a", "b", "L", "T", undefined],
+    ],
+    ['Rel_($label="L", a, b, "-->>")', ["a", "b", "L", undefined, undefined]],
+    [
+      'Rel_($direction="-->>", a, b, "L", "T")',
+      ["a", "b", "L", "T", undefined],
+    ],
+    ['Rel_($alias2=a, b, "L", "-->>")', ["b", "a", "L", undefined, undefined]],
+    [
+      'Rel_($e_index=4, $alias1=a, $alias2=b, $label="L", $direction="-->>")',
+      ["a", "b", "L", undefined, 4],
+    ],
+    ['Rel_(4, a, b, "L", $direction="-->>")', ["a", "b", "L", undefined, 4]],
+    ['Rel_(4, a, b, "L", "T", "-->>")', ["a", "b", "L", "T", 4]],
+  ])("%s", (call, relation) => {
+    expect(relationsOf(call)).toEqual({ issues: [], relations: [relation] });
+  });
+
+  it.each([
+    ["Rel(a)", "Rel at line 4 does not name both of its ends — left out."],
+    [
+      'Rel_($alias2=b, $label="x", $direction="-->")',
+      "Rel_ at line 4 does not name both of its ends — left out.",
+    ],
+    [
+      'Rel($to=b, $label="x")',
+      "Rel at line 4 does not name both of its ends — left out.",
+    ],
+    ['Container($label="x")', "Container at line 4 has no alias — left out."],
+  ])("reports %s", (call, message) => {
+    expect(relationsOf(call)).toEqual({ issues: [message], relations: [] });
+  });
+});
+
+describe("PUML toModel — a backslash before the closing quote", () => {
+  it.each([
+    // The first quote closes the string, as in PlantUML.
+    [String.raw`"C:\srv\"`, [String.raw`C:\srv` + "\\"]],
+    [String.raw`"C:\srv\", "Go"`, [String.raw`C:\srv` + "\\", "Go"]],
+    [String.raw`"a\", "b\"`, ["a\\", "b\\"]],
+    [String.raw`"a\", $techn="b"`, ["a\\", "b"]],
+    [String.raw`"a\", "", "d"`, ["a\\", "", "d"]],
+    [String.raw`"a\\", "b"`, ["a\\", "b"]],
+    // Written by older versions of aact.
+    [String.raw`"say \"hi\""`, ['say "hi"']],
+    [String.raw`"say \"hi\", ok", "Go"`, ['say "hi", ok', "Go"]],
+    [String.raw`"\"a\" (b) {", "\"c\""`, ['"a" (b) {', '"c"']],
+  ])("%s", (args, [label, technology, description = ""]) => {
+    const { model, parseErrors } = parseSource(
+      `@startuml\nSystem_Boundary(s, "S") {\nContainer(a, ${args})\n}\nContainer(z, "Z")\n@enduml\n`,
+      FILE,
+    );
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["a", "z"]);
+    expect(model.elements.a).toMatchObject({ label, description });
+    expect(model.elements.a.technology ?? undefined).toBe(technology);
   });
 });
