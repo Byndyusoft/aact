@@ -667,3 +667,65 @@ describe("PUML toModel — external and shaped bodies", () => {
     expect(model.elements.c.external).toBe(macro.endsWith("_Ext"));
   });
 });
+
+describe("PUML toModel — generic Rel_ and calls without their ends", () => {
+  const relationsOf = (call: string) => {
+    const { model, issues } = parseSource(
+      `@startuml\nContainer(a, "A")\nContainer(b, "B")\n${call}\n@enduml\n`,
+      FILE,
+    );
+    const { a, b } = model.elements;
+    return {
+      issues: issues.map((i) => ("message" in i ? i.message : i.kind)),
+      relations: [a, b].flatMap((e) =>
+        e.relations.map((r) => [
+          e.name,
+          r.to,
+          r.description,
+          r.technology,
+          r.order,
+        ]),
+      ),
+    };
+  };
+
+  it.each([
+    [
+      'Rel_($alias1=a, $alias2=b, $label="L", $direction="-->>")',
+      ["a", "b", "L", undefined, undefined],
+    ],
+    [
+      'Rel_(a, b, $label="L", $techn="T", $direction="-->>")',
+      ["a", "b", "L", "T", undefined],
+    ],
+    ['Rel_($label="L", a, b, "-->>")', ["a", "b", "L", undefined, undefined]],
+    [
+      'Rel_($direction="-->>", a, b, "L", "T")',
+      ["a", "b", "L", "T", undefined],
+    ],
+    ['Rel_($alias2=a, b, "L", "-->>")', ["b", "a", "L", undefined, undefined]],
+    [
+      'Rel_($e_index=4, $alias1=a, $alias2=b, $label="L", $direction="-->>")',
+      ["a", "b", "L", undefined, 4],
+    ],
+    ['Rel_(4, a, b, "L", $direction="-->>")', ["a", "b", "L", undefined, 4]],
+    ['Rel_(4, a, b, "L", "T", "-->>")', ["a", "b", "L", "T", 4]],
+  ])("%s", (call, relation) => {
+    expect(relationsOf(call)).toEqual({ issues: [], relations: [relation] });
+  });
+
+  it.each([
+    ["Rel(a)", "Rel at line 4 does not name both of its ends — left out."],
+    [
+      'Rel_($alias2=b, $label="x", $direction="-->")',
+      "Rel_ at line 4 does not name both of its ends — left out.",
+    ],
+    [
+      'Rel($to=b, $label="x")',
+      "Rel at line 4 does not name both of its ends — left out.",
+    ],
+    ['Container($label="x")', "Container at line 4 has no alias — left out."],
+  ])("reports %s", (call, message) => {
+    expect(relationsOf(call)).toEqual({ issues: [message], relations: [] });
+  });
+});

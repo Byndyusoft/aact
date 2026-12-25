@@ -86,9 +86,9 @@ const argString = (
   return undefined;
 };
 
-const boundArgs = (
-  macro: ElementMacro | BoundaryMacro | RelationMacro,
-): Map<string, ArgumentValue> => {
+/** The calls that declare something. */
+type ModelMacro = ElementMacro | BoundaryMacro | RelationMacro;
+const boundArgs = (macro: ModelMacro): Map<string, ArgumentValue> => {
   const named = macro.namedArgs.map((a) => [a.name, a.value] as const);
   if (macro.kind === "relationMacro" && macro.indexPositional) {
     named.push(["e_index", macro.indexPositional]);
@@ -100,7 +100,7 @@ const boundArgs = (
 
 /** Reads an argument of `macro` by parameter name. */
 const argReader = (
-  macro: ElementMacro | BoundaryMacro | RelationMacro,
+  macro: ModelMacro,
   constants: SimpleConstants,
 ): ((param: string) => string | undefined) => {
   const args = boundArgs(macro);
@@ -329,6 +329,13 @@ const buildRelations = (
   return [{ from, relation: base }];
 };
 
+const leftOut = (macro: ModelMacro, code: string, why: string): ModelIssue => ({
+  kind: "loader-warning",
+  source: "plantuml",
+  code,
+  message: `${macro.macroName} at line ${macro.range.start.line} ${why}`,
+});
+
 // ── Tree walk ───────────────────────────────────────────────────────
 
 interface ChildNames {
@@ -419,6 +426,10 @@ const walkStatements = (
             acc.elements.set(element.name, element);
             elementNames.push(element.name);
           }
+        } else {
+          acc.issues.push(
+            leftOut(stmt, "element-without-alias", "has no alias — left out."),
+          );
         }
         break;
       }
@@ -443,17 +454,28 @@ const walkStatements = (
           // Nothing can refer to it, but what is inside is still there: it
           // belongs to the boundary around.
           keepChildren(childResult);
-          acc.issues.push({
-            kind: "loader-warning",
-            source: "plantuml",
-            code: "boundary-without-alias",
-            message: `${stmt.macroName} at line ${stmt.range.start.line} has no alias — left out, its contents are kept.`,
-          });
+          acc.issues.push(
+            leftOut(
+              stmt,
+              "boundary-without-alias",
+              "has no alias — left out, its contents are kept.",
+            ),
+          );
         }
         break;
       }
       case "relationMacro": {
-        acc.pendingRelations.push(...buildRelations(stmt, acc.constants));
+        const relations = buildRelations(stmt, acc.constants);
+        acc.pendingRelations.push(...relations);
+        if (relations.length === 0) {
+          acc.issues.push(
+            leftOut(
+              stmt,
+              "relation-without-ends",
+              "does not name both of its ends — left out.",
+            ),
+          );
+        }
         break;
       }
       case "layoutMacro": {

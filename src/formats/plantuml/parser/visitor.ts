@@ -17,6 +17,7 @@
 import type { CstNode, IToken } from "chevrotain";
 
 import type { SourceLocation, SourcePosition } from "../../../model";
+import { bindArguments } from "../macros";
 import { decodePlantumlText } from "../strings";
 import type {
   ArgumentValue,
@@ -330,30 +331,55 @@ const arrowDirection = (
 };
 
 /**
- * Generic `Rel_` — C4.puml declares `Rel_(from, to, label, direction)`
- * and `Rel_(from, to, label, techn, direction)`; C4_Dynamic.puml adds
- * a leading `$e_index` to both. The arrow is always the last
- * positional; six positionals, or five led by an index value, are the
- * dynamic form.
+ * Generic `Rel_` — C4.puml declares `Rel_($alias1, $alias2, $label,
+ * $direction)` and one more with `$techn` before the arrow; C4_Dynamic.puml
+ * adds a leading `$e_index` to both. PlantUML goes by the number of
+ * arguments: six, or five led by an index value, are the dynamic form.
+ * The result names the arguments the way `Rel` does.
  */
-const splitGenericRel = (
+const bindGenericRel = (
   positionals: readonly ArgumentValue[],
+  named: readonly NamedArg[],
 ): {
   index?: ArgumentValue;
-  positionals: readonly ArgumentValue[];
+  positionals: ArgumentValue[];
+  namedArgs: NamedArg[];
   direction?: Direction;
 } => {
+  const has = (name: string): boolean => named.some((a) => a.name === name);
+  const count = positionals.length + named.length;
   const dynamic =
-    positionals.length >= 6 ||
-    (positionals.length === 5 && isIndexArgument(positionals[0]));
-  const rest = dynamic ? positionals.slice(1) : positionals;
-  if (rest.length < 4) {
-    return { index: dynamic ? positionals[0] : undefined, positionals: rest };
-  }
+    has("e_index") ||
+    count >= 6 ||
+    (count === 5 && positionals.length > 0 && isIndexArgument(positionals[0]));
+  const params = [
+    ...(dynamic ? ["e_index"] : []),
+    "alias1",
+    "alias2",
+    "label",
+    ...(has("techn") || count - Number(dynamic) >= 5 ? ["techn"] : []),
+    "direction",
+  ];
+  const bound = bindArguments(
+    params,
+    positionals,
+    named.map((a) => [a.name, a.value] as const),
+  );
+  const ends = [bound.get("alias1"), bound.get("alias2")];
   return {
-    index: dynamic ? positionals[0] : undefined,
-    positionals: rest.slice(0, -1),
-    direction: arrowDirection(rest.at(-1)),
+    index: bound.get("e_index"),
+    // An end that is not given leaves none for the other to be taken for.
+    positionals: ends[0] && ends[1] ? [ends[0], ends[1]] : [],
+    namedArgs: [
+      ...named.filter((a) => !params.includes(a.name)),
+      ...["label", "techn"].flatMap((name): NamedArg[] => {
+        const value = bound.get(name);
+        return value
+          ? [{ kind: "namedArg", range: value.range, name, value }]
+          : [];
+      }),
+    ],
+    direction: arrowDirection(bound.get("direction")),
   };
 };
 
@@ -562,7 +588,12 @@ class C4PumlAstBuilder extends BaseVisitor {
       macroName.startsWith("RelIndex") &&
       !args.knownNamed.some((a) => a.name === "e_index");
     const generic =
-      macroName === "Rel_" ? splitGenericRel(args.positionals) : undefined;
+      macroName === "Rel_"
+        ? bindGenericRel(args.positionals, [
+            ...args.knownNamed,
+            ...args.unknownNamed,
+          ])
+        : undefined;
     const indexPositional =
       generic?.index ?? (indexed ? args.positionals[0] : undefined);
     const restPositionals =
@@ -579,7 +610,7 @@ class C4PumlAstBuilder extends BaseVisitor {
       direction: generic ? generic.direction : directionOf(macroName),
       indexPositional,
       positionals: restPositionals,
-      namedArgs: args.knownNamed,
+      namedArgs: generic?.namedArgs ?? args.knownNamed,
       unknownNamedArgs: args.unknownNamed,
     };
   }
