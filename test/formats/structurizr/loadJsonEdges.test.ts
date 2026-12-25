@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 
 import path from "pathe";
 
+import { generate } from "../../../src/formats/structurizr/generate";
 import { load } from "../../../src/formats/structurizr/load";
 import type { LoadResult } from "../../../src/formats/types";
 
@@ -290,4 +291,21 @@ describe("structurizr workspace.json — edge cases", () => {
   ])("rejects %s with the JSON path", async (_, workspace, message) => {
     await expect(loadJson(workspace)).rejects.toThrow(message);
   });
+
+  it.each([
+    ["a list", [{ name: "Security" }]],
+    ["an object", { Security: {} }],
+  ])(
+    "reads and writes a perspective without a description: %s",
+    async (_, perspectives) => {
+      const { model } = await loadJson({
+        model: { softwareSystems: [{ id: "1", name: "S", perspectives }] },
+      });
+      expect(model.elements["1"].properties).toEqual({
+        "perspective.Security": "",
+        "perspective.Security.value": "",
+      });
+      expect(generate(model).files[0].content).toContain('Security "" ""');
+    },
+  );
 });

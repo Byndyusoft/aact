@@ -103,7 +103,7 @@ const toProperties = (
   }
   if (group !== undefined && group.length > 0) out.group = group;
   for (const [name, p] of perspectiveEntries(perspectives)) {
-    out[`perspective.${name}`] = p.description;
+    out[`perspective.${name}`] = p.description ?? "";
     out[`perspective.${name}.value`] = p.value ?? "";
     if (p.url !== undefined) out[`perspective.${name}.url`] = p.url;
   }

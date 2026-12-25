@@ -61,7 +61,7 @@ export interface StructurizrProperties {
  */
 export interface StructurizrPerspective {
   name?: string;
-  description: string;
+  description?: string;
   value?: string;
   url?: string;
 }
