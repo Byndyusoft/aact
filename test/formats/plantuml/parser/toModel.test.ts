@@ -463,3 +463,113 @@ describe("PUML toModel — named beside positional arguments", () => {
     });
   });
 });
+
+describe("PUML toModel — elements with a body", () => {
+  const load = (...lines: string[]) =>
+    parseSource(["@startuml", ...lines, "@enduml", ""].join("\n"), FILE);
+
+  it("makes an element that holds others a boundary", () => {
+    const { model, parseErrors } = load(
+      'System(shop, "Shop", "Sells", $tags="core", $link="https://l") {',
+      '  Container(api, "API")',
+      '  Rel(shop, web, "starts")',
+      "}",
+      'Container(web, "Web")',
+      'Rel(web, api, "calls")',
+      'Rel(web, shop, "opens")',
+    );
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["api", "web"]);
+    expect(model.rootBoundaryNames).toEqual(["shop"]);
+    expect(model.boundaries.shop).toMatchObject({
+      label: "Shop",
+      kind: "System",
+      description: "Sells",
+      tags: ["core"],
+      link: "https://l",
+      elementNames: ["api"],
+      relations: [{ to: "web", description: "starts" }],
+      sourceLocation: { start: { line: 2 }, end: { line: 5, col: 2 } },
+    });
+    expect(model.elements.web.relations.map((r) => r.to)).toEqual([
+      "api",
+      "shop",
+    ]);
+  });
+
+  it.each([
+    ["Container", "Container", undefined],
+    ["ContainerDb", "Container", "database"],
+    ["ContainerQueue", "Container", "queue"],
+    ["Component", "Component", undefined],
+    ["ComponentDb_Ext", "Component", "database"],
+    ["SystemDb", "System", undefined],
+    ["Person", "System", undefined],
+  ])("%s becomes a %s boundary, role %s", (macro, kind, role) => {
+    const { model } = load(
+      'System_Boundary(s, "S") {',
+      `${macro}(x, "X") {`,
+      'Component(c, "C")',
+      "}",
+      "}",
+    );
+    expect(model.boundaries.x).toMatchObject({ kind, elementNames: ["c"] });
+    expect(model.boundaries.x.role).toBe(role);
+    expect(model.boundaries.s.boundaryNames).toEqual(["x"]);
+  });
+
+  it("keeps the technology of a container with components", () => {
+    const { model } = load(
+      'Container(x, "Orders", "Java") {',
+      'Component(c, "C")',
+      "}",
+    );
+    expect(model.boundaries.x.technology).toBe("Java");
+  });
+
+  it("treats what an external system holds as external", () => {
+    const { model } = load(
+      'System_Ext(x, "X") {',
+      'Container(c, "C") {',
+      'Component(d, "D")',
+      "}",
+      "}",
+    );
+    expect(model.elements.d.external).toBe(true);
+  });
+
+  it("keeps an element whose body holds no elements", () => {
+    const { model, parseErrors } = load(
+      'Container(a, "A") {',
+      "}",
+      'Container(b, "B") {',
+      'Rel(a, b, "calls")',
+      "}",
+    );
+    expect(parseErrors).toEqual([]);
+    expect(model.boundaries).toEqual({});
+    expect(model.elements.a.relations).toHaveLength(1);
+    expect(model.elements.a.sourceLocation?.end.line).toBe(2);
+  });
+
+  it("keeps what is inside an element without an alias", () => {
+    const { model } = load("Container() {", 'Component(c, "C")', "}");
+    expect(Object.keys(model.elements)).toEqual(["c"]);
+  });
+
+  it("attaches AddProperty rows to it", () => {
+    const { model } = load(
+      'AddProperty("k", "v")',
+      'Container(a, "A") {',
+      'Component(c, "C")',
+      "}",
+    );
+    expect(model.boundaries.a.properties).toEqual({ k: "v" });
+  });
+
+  it("refuses a body on the next line, as PlantUML does", () => {
+    const { parseErrors } = load('System(s, "S")', "{", "}");
+    expect(parseErrors[0]).toMatchObject({ line: 3, column: 1 });
+    expect(parseErrors[0].message).toContain("found --> '{' <--");
+  });
+});

@@ -148,6 +148,7 @@ const CONTEXT_FAMILY: ReadonlySet<string> = new Set([
 const buildElement = (
   macro: ElementMacro,
   constants: SimpleConstants,
+  isInExternal: boolean,
 ): Element | undefined => {
   const kindInfo = parseC4MacroKind(macro.macroName);
   if (!kindInfo) return undefined;
@@ -160,7 +161,7 @@ const buildElement = (
     name: alias,
     label: read("label") ?? "",
     kind: kindInfo.kind,
-    external: kindInfo.external,
+    external: kindInfo.external || isInExternal,
     description: read("descr") ?? "",
     technology: read(CONTEXT_FAMILY.has(macro.macroName) ? "type" : "techn"),
     tags: parsePlantumlTags(read("tags")),
@@ -169,6 +170,31 @@ const buildElement = (
     link: read("link"),
     properties: systemShapeProperties(macro.macroName),
     sourceLocation: macro.range,
+  };
+};
+
+/** A container with a `{ … }` of its own is a boundary, as it is for
+ *  Structurizr; what only a macro says goes to `role` and `technology`. */
+const elementAsBoundary = (
+  element: Element,
+  range: SourceLocation,
+  children: ChildNames,
+): Boundary => {
+  const { name, label, kind, description, technology, tags, link } = element;
+  const [, level, store] = /^(\w+?)(Db|Queue)?$/.exec(kind)!;
+  const role = store === "Db" ? "database" : "queue";
+  return {
+    ...(store ? { role } : {}),
+    ...(technology ? { technology } : {}),
+    name,
+    label,
+    kind: level === "Container" || level === "Component" ? level : "System",
+    description: description || undefined,
+    tags,
+    elementNames: children.elementNames,
+    boundaryNames: children.boundaryNames,
+    link,
+    sourceLocation: range,
   };
 };
 
@@ -300,6 +326,17 @@ const buildRelations = (
 
 // ── Tree walk ───────────────────────────────────────────────────────
 
+interface ChildNames {
+  readonly elementNames: readonly string[];
+  readonly boundaryNames: readonly string[];
+}
+
+interface Scope {
+  readonly isNested: boolean;
+  /** Inside an external system or container: so is what it holds. */
+  readonly external: boolean;
+}
+
 interface WalkAcc {
   readonly elements: Map<string, Element>;
   /** Re-declarations of an alias already in `elements`. Handed to
@@ -314,15 +351,14 @@ interface WalkAcc {
 }
 
 /**
- * Walk a statement list. `parentBoundary` is the enclosing boundary,
- * or undefined at diagram top-level. Returns the names of immediate
+ * Walk a statement list. Returns the names of immediate
  * children (containers + boundaries) for the caller to slot into the
  * enclosing boundary's name lists.
  */
 const walkStatements = (
   statements: readonly DiagramStatement[],
   acc: WalkAcc,
-  parentBoundary?: BoundaryMacro,
+  scope: Scope,
 ): {
   elementNames: string[];
   boundaryNames: string[];
@@ -332,11 +368,34 @@ const walkStatements = (
   let hasWorkloads = false;
   const elementNames: string[] = [];
   const boundaryNames: string[] = [];
+  const addBoundary = (boundary: Boundary): void => {
+    acc.boundaries.push(boundary);
+    boundaryNames.push(boundary.name);
+    if (!scope.isNested) acc.rootBoundaryNames.push(boundary.name);
+  };
+  const keepChildren = (children: ChildNames): void => {
+    elementNames.push(...children.elementNames);
+    boundaryNames.push(...children.boundaryNames);
+    if (!scope.isNested) acc.rootBoundaryNames.push(...children.boundaryNames);
+  };
 
   for (const stmt of statements) {
     switch (stmt.kind) {
       case "elementMacro": {
-        const element = buildElement(stmt, acc.constants);
+        const element = buildElement(stmt, acc.constants, scope.external);
+        if (stmt.body) {
+          const inside = walkStatements(stmt.body.children, acc, {
+            isNested: true,
+            external: scope.external || element?.external === true,
+          });
+          hasWorkloads ||= inside.hasWorkloads;
+          if (!element) keepChildren(inside);
+          else if (inside.elementNames.length + inside.boundaryNames.length) {
+            hasWorkloads ||= !element.kind.startsWith("Component");
+            addBoundary(elementAsBoundary(element, stmt.body.range, inside));
+            break;
+          }
+        }
         if (element) {
           hasWorkloads ||= !element.kind.startsWith("Component");
           // Collision detection happens in buildModel: keep the first
@@ -354,7 +413,10 @@ const walkStatements = (
       case "boundaryMacro": {
         // Recurse first to collect children, then build the boundary
         // with their names.
-        const childResult = walkStatements(stmt.children, acc, stmt);
+        const childResult = walkStatements(stmt.children, acc, {
+          ...scope,
+          isNested: true,
+        });
         hasWorkloads ||= childResult.hasWorkloads;
         const boundary = buildBoundary(
           stmt,
@@ -364,19 +426,11 @@ const walkStatements = (
           acc.constants,
         );
         if (boundary) {
-          acc.boundaries.push(boundary);
-          boundaryNames.push(boundary.name);
-          if (!parentBoundary) {
-            acc.rootBoundaryNames.push(boundary.name);
-          }
+          addBoundary(boundary);
         } else {
           // Nothing can refer to it, but what is inside is still there: it
           // belongs to the boundary around.
-          elementNames.push(...childResult.elementNames);
-          boundaryNames.push(...childResult.boundaryNames);
-          if (!parentBoundary) {
-            acc.rootBoundaryNames.push(...childResult.boundaryNames);
-          }
+          keepChildren(childResult);
           acc.issues.push({
             kind: "loader-warning",
             source: "plantuml",
@@ -495,7 +549,10 @@ export const toModel = (
   };
   const diagram = file.diagrams[0];
   if (diagram) {
-    walkStatements(diagram.statements, acc);
+    walkStatements(diagram.statements, acc, {
+      isNested: false,
+      external: false,
+    });
   }
 
   // Apply pending relations to their sources: an element or, failing

@@ -402,16 +402,11 @@ class C4PumlAstBuilder extends BaseVisitor {
     const name = children.diagramName
       ? this.diagramName(children.diagramName[0])
       : diagramNameFromStartUml(start, file);
-    const statements: DiagramStatement[] = [];
-    for (const s of children.statement ?? []) {
-      const st = this.statement(s);
-      if (st) statements.push(st);
-    }
     return {
       kind: "diagram",
       range: rangeOf(start, end, file),
       name,
-      statements,
+      statements: this.statements(children.statement),
     };
   }
 
@@ -438,6 +433,12 @@ class C4PumlAstBuilder extends BaseVisitor {
     };
   }
 
+  statements(csts: readonly CstNode[] = []): DiagramStatement[] {
+    return csts
+      .map((s) => this.statement(s))
+      .filter((s): s is DiagramStatement => s !== undefined);
+  }
+
   statement(cst: CstNode): DiagramStatement | undefined {
     const children = cst.children as {
       boundaryCall?: CstNode[];
@@ -462,7 +463,10 @@ class C4PumlAstBuilder extends BaseVisitor {
       elementKeyword: CstNode[];
       LParen?: IToken[];
       RParen?: IToken[];
+      LBrace?: IToken[];
+      RBrace?: IToken[];
       argList: CstNode[];
+      statement?: CstNode[];
     };
     const keywordToken = firstChildToken(children.elementKeyword[0]);
     const macroName = ELEMENT_TOKEN_TO_MACRO_NAME.get(
@@ -482,6 +486,18 @@ class C4PumlAstBuilder extends BaseVisitor {
       positionals: args.positionals,
       namedArgs: args.knownNamed,
       unknownNamedArgs: args.unknownNamed,
+      ...(children.LBrace
+        ? {
+            body: {
+              range: rangeOf(
+                keywordToken,
+                children.RBrace?.[0] ?? lastTokenIn(cst, keywordToken),
+                file,
+              ),
+              children: this.statements(children.statement),
+            },
+          }
+        : {}),
     };
   }
 
@@ -506,11 +522,6 @@ class C4PumlAstBuilder extends BaseVisitor {
       );
     }
     const args = this.argList(children.argList[0]);
-    const childrenStmts: DiagramStatement[] = [];
-    for (const s of children.statement ?? []) {
-      const st = this.statement(s);
-      if (st) childrenStmts.push(st);
-    }
     const endToken = children.RBrace?.[0] ?? lastTokenIn(cst, keywordToken);
     return {
       kind: "boundaryMacro",
@@ -519,7 +530,7 @@ class C4PumlAstBuilder extends BaseVisitor {
       positionals: args.positionals,
       namedArgs: args.knownNamed,
       unknownNamedArgs: args.unknownNamed,
-      children: childrenStmts,
+      children: this.statements(children.statement),
     };
   }
 

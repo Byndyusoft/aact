@@ -172,6 +172,16 @@ class C4PumlParser extends CstParser {
     this.CONSUME(LParen);
     this.SUBRULE(this.argList);
     this.CONSUME(RParen);
+    // PlantUML draws `System(shop, "Shop") {` as nesting, but only with
+    // the brace on the line of the call.
+    this.OPTION({
+      GATE: () => this.LA(1).startLine === this.LA(0).endLine,
+      DEF: () => {
+        this.CONSUME(LBrace);
+        this.MANY(() => this.SUBRULE(this.statement));
+        this.CONSUME(RBrace);
+      },
+    });
   });
 
   private elementKeyword = this.RULE("elementKeyword", () => {

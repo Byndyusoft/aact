@@ -122,6 +122,11 @@ export interface ElementMacro extends AstNodeBase {
   readonly positionals: readonly ArgumentValue[];
   readonly namedArgs: readonly NamedArg[];
   readonly unknownNamedArgs: readonly NamedArg[];
+  /** The `{ … }` after the call; `range` above ends before it. */
+  readonly body?: {
+    readonly range: SourceLocation;
+    readonly children: readonly DiagramStatement[];
+  };
 }
 
 // ── Boundary macros (open a `{ ... }` block) ───────────────────────────
