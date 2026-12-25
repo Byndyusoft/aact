@@ -8,6 +8,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`check --dry-run` counts only what `--fix` really resolves.** A fix
+  that would be held back is no longer called fixable; `data.fixPlan` in
+  JSON says what happens to each violation.
+- **`generate` says what its output cannot hold** in more cases: relation
+  descriptions and technologies in Compose (`relation-details-dropped`),
+  tags with the separator of the format in them (`tags-renamed`,
+  `tags-split`), texts the Structurizr DSL has no spelling for
+  (`texts-changed`), details of a PlantUML boundary
+  (`boundary-details-dropped`).
+- **Kubernetes variables in `env`**: `$(NAME)`, `fieldRef` and
+  `$(ORDERS_SERVICE_HOST)` are expanded and lead to relations.
+- **PlantUML `System(…) { … }`** and other elements with contents are read
+  as boundaries, and `generate` writes a database with contents as
+  `ContainerDb(…) { … }`.
+
 - **`acyclic: { includeAsync: true }`** counts relations tagged `async` as
   dependencies, to catch services that ping-pong events at each other. Off
   by default, so existing results do not change.
@@ -65,6 +80,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   operators.
 
 ### Changed
+
+- **A Structurizr string has two escapes, `\"` and `\n`**, as in
+  Structurizr: `C:\dir` and `\\host` are read and written as they are. A
+  file `generate` wrote before with doubled backslashes keeps them doubled.
+- **Structurizr elements and values are read the way Structurizr does.**
+  Same-named elements without an identifier no longer replace each other,
+  keywords may be in any case, an unquoted value may hold any character
+  (`C#`, `/orders/{id}`), and an unquoted `${NAME}` stays one value. A
+  constant that holds a whole statement is an error now. A `${NAME}`
+  nobody declares gives a warning.
+- **PlantUML macro arguments are bound the way PlantUML does it**: named
+  ones take their places first, the others fill what is left in order.
+- **Tags with a `+`** are split in PlantUML only: `C++` stays one tag in the
+  other formats.
+- **Relations in another order are no change for `diff`.** A new link or
+  sprite of a relation is one.
 
 - **`check` on a model without elements exits with `2`** and a
   `model.empty` diagnostic. It used to report no violations, so a wrong
@@ -255,6 +286,54 @@ Hierarchical` was read as flat.
 - Compose: files such as `compose.prod.yaml` or
   `docker-compose-postgres.yml` are recognised by name, and a file that
   uses YAML aliases more than 100 times loads.
+- `--fix` could route a call through a person or an external element,
+  ignored `acyclic: { includeAsync: true }`, and did not recognise an ACL
+  by the configured `acl.tag` and `acl.namePatterns`. `crud --fix` could
+  create a repo that `crud` reports, or tag one with a tag that is not in
+  `repoTags`.
+- `--fix` on Structurizr could add an element under the name of a sibling
+  or the identifier of a group, relationship or deployment node.
+- `--fix` broke files that start with a UTF-8 byte order mark.
+- `check --sarif` repeated related locations, and did not state the unit of
+  its columns.
+- `diff` could write a JSON Patch that does not apply.
+- PlantUML: quotes and backslashes were written in a form PlantUML
+  rejects, by `generate` and `--fix`. `CORP\user` and `"C:\temp\"` are read
+  as they are.
+- PlantUML: user macros named `Rel_…` were not expanded; fractions, absent
+  keys and numbers taken out of JSON, `%splitstr`, `%mod` and
+  `%function_exists` differed from PlantUML.
+- PlantUML: `[component]`, `() interface`, `:actor:`, `restore`, `==>` and
+  other arrows, parentheses in an unquoted text and an empty `$techn=`
+  were syntax errors. `/'` and `@enduml` inside a quoted text ended it.
+- PlantUML: `AddProperty` rows before a boundary went to the boundary
+  instead of the next element. `generate` lost the technology of people and
+  systems.
+- PlantUML: `Rel_` with named arguments, a relation without both ends and an
+  element without an alias disappeared without a word. The first is read,
+  the others are reported.
+- PlantUML: a syntax error could list over a hundred expected tokens, and a
+  macro name without parentheses crashed the loader.
+- Structurizr: `!include` in a comment was followed; included directories
+  are now read recursively, links too, in the order of Structurizr.
+  Braces after `workspace` and `model` are optional, and so are blocks of
+  `!plugin` and `!script`.
+- Structurizr: archetypes lost unquoted and text-block values, and put their
+  tags last. `!elements "->a"` now follows implied relationships, and a
+  `group` inside a component is read.
+- `generate --format structurizr` crashed on a perspective without a
+  description, dropped a group named like the one around its system, and
+  joined nested groups without declaring `structurizr.groupSeparator`.
+- Compose: `${NAME:-default}` and `$$` are resolved in every value, paths in
+  `include` and `extends` are relative to the right directory, parts of a
+  model declared in several files are merged, and a provider service keeps
+  its dependencies.
+- `generate --format compose` wrote names Docker rejects and a `$` that
+  Docker reads as a variable. Variables in `image` are kept.
+- Violations on a Compose `depends_on` list point at the item.
+- Kustomize: `tagSuffix`, `newTag` with `digest`, image names with a pattern
+  and the `allowNameChange` / `allowKindChange` options were ignored.
+- Kubernetes: the replica pooler of a Zalando PostgreSQL was unknown.
 
 ## v3.2.0 — 2026-12-12
 
