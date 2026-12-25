@@ -356,3 +356,68 @@ describe("computeDiff — several relations between the same elements", () => {
     },
   );
 });
+
+describe("computeDiff — RFC 6902 patch", () => {
+  type Json = Record<string, unknown>;
+  const toJson = (value: unknown): Json =>
+    JSON.parse(
+      JSON.stringify(value, (key, item: unknown) =>
+        key === "sourceLocation" ? undefined : item,
+      ),
+    ) as Json;
+
+  /** As strict as the RFC: `remove` and `replace` need an existing target. */
+  const apply = (document: Json, patch: unknown): Json => {
+    for (const operation of toJson({ patch }).patch as Json[]) {
+      const keys = String(operation.path)
+        .split("/")
+        .slice(1)
+        .map((key) => key.replaceAll("~1", "/").replaceAll("~0", "~"));
+      const last = keys.pop()!;
+      let parent = document;
+      for (const key of keys) parent = parent[key] as Json;
+      if (operation.op !== "add") expect(parent).toHaveProperty([last]);
+      if (operation.op === "remove") delete parent[last];
+      else {
+        expect(operation).toHaveProperty("value");
+        parent[last] = operation.value;
+      }
+    }
+    return document;
+  };
+
+  const text = fc.option(fc.constantFrom("x", "y"), { nil: undefined });
+  const node = fc.record({
+    technology: text,
+    link: text,
+    description: text,
+    tags: fc.subarray(["p", "q"]),
+  });
+  const model = fc
+    .record({
+      a: fc.record({ element: node, sprite: text, relation: node }),
+      "b/~c": fc.option(node, { nil: undefined }),
+      boundary: node,
+      workspace: text,
+    })
+    .map(({ a, "b/~c": other, boundary, workspace }) => ({
+      ...makeModel({
+        elements: [
+          {
+            name: "a",
+            ...a.element,
+            sprite: a.sprite,
+            relations: [{ to: "a", ...a.relation }],
+          },
+          ...(other ? [{ name: "b/~c", ...other }] : []),
+        ],
+        boundaries: [{ name: "s", ...boundary }],
+      }),
+      ...(workspace ? { workspace: { name: workspace } } : {}),
+    }));
+
+  test.prop([model, model])("turns the old model into the new", (old, next) => {
+    const { patch } = computeDiff(old, next, SIDE, SIDE, { withPatch: true });
+    expect(apply(toJson(old), patch)).toEqual(toJson(next));
+  });
+});

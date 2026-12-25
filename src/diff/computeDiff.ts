@@ -1427,12 +1427,14 @@ const computePatch = (baseline: Model, current: Model): JsonPatchOp[] => {
     const keys = new Set([...Object.keys(aObj), ...Object.keys(bObj)]);
     for (const k of keys) {
       const subPath = `${path}/${k.replaceAll("~", "~0").replaceAll("/", "~1")}`;
-      if (!(k in bObj)) ops.push({ op: "remove", path: subPath });
-      else if (k in aObj) {
-        walk(aObj[k], bObj[k], subPath);
-      } else {
-        ops.push({ op: "add", path: subPath, value: bObj[k] });
-      }
+      // Loaders leave absent fields as `undefined`, which JSON drops.
+      const before = aObj[k];
+      const after = bObj[k];
+      if (before === undefined && after === undefined) continue;
+      if (after === undefined) ops.push({ op: "remove", path: subPath });
+      else if (before === undefined) {
+        ops.push({ op: "add", path: subPath, value: after });
+      } else walk(before, after, subPath);
     }
   };
   walk(stripSourceLocation(baseline), stripSourceLocation(current), "");
