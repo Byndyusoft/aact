@@ -48,12 +48,13 @@ const macroArgs = (text: string): MacroArg[] | undefined => {
  */
 const isNamedArg = (arg: MacroArg): boolean => /^\$\w+\s*=(?!=)/.test(arg.text);
 
-/** `"a+b"` → `a+b`; `undefined` for an unquoted value (a constant etc.). */
-const unquote = (value: string): string | undefined => {
+/** The text between the quotes, as written: PlantUML has no fixed set of
+ *  escapes to decode. `undefined` for an unquoted value (a constant etc.). */
+const insideQuotes = (value: string): string | undefined => {
   if (value === "") return "";
   if (value.length < 2 || !value.startsWith('"') || !value.endsWith('"'))
     return undefined;
-  return JSON.parse(value) as string;
+  return value.slice(1, -1);
 };
 
 const addTags = (
@@ -80,10 +81,11 @@ const addTags = (
     arg: MacroArg,
     valueStart: number,
   ): TextEdit[] | undefined => {
-    const existing = unquote(text.slice(valueStart, arg.end).trim());
+    const existing = insideQuotes(text.slice(valueStart, arg.end).trim());
     if (existing === undefined) return undefined;
-    const value = [existing, ...tags].filter(Boolean).join("+");
-    return at(valueStart, arg.end, quotePlantumlArg(value));
+    const added = quotePlantumlArg(tags.join("+")).slice(1);
+    const separator = existing === "" ? "" : "+";
+    return at(valueStart, arg.end, `"${existing}${separator}${added}`);
   };
 
   const named = args.find((a) => isNamedArg(a) && /^\$tags\s*=/i.test(a.text));

@@ -66,6 +66,14 @@ describe("plantumlSyntax.addTags", () => {
     };
   };
 
+  it.each([
+    [String.raw`Container(r, "R", $tags="team\d")`, String.raw`"team\d+repo"`],
+    [String.raw`Container(r, "R", $tags="a\\b")`, String.raw`"a\\b+repo"`],
+    ['Container(r, "R", $tags="")', '"repo"'],
+  ])("keeps the tags of %s as written", async (decl, tags) => {
+    expect((await retag(decl))?.decl).toBe(`Container(r, "R", $tags=${tags})`);
+  });
+
   it("appends a $tags argument when there is none", async () => {
     expect(await retag('Container(r, "R", "Java", "desc")')).toEqual({
       decl: 'Container(r, "R", "Java", "desc", $tags="repo")',

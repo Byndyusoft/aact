@@ -87,3 +87,37 @@ describe("PlantUML — string concatenation", () => {
     ]);
   });
 });
+
+describe("PlantUML — a boundary without an alias", () => {
+  it("is left out with a warning, its contents move one level up", async () => {
+    const { model, messages } = await loadLines(
+      'System_Boundary(shop, "Shop") {',
+      'Boundary("", "Group") {',
+      'Container(a, "A")',
+      'Container_Boundary(api, "API") {',
+      'Component(c, "C")',
+      "}",
+      "}",
+      "}",
+    );
+    expect(model.boundaries.shop).toMatchObject({
+      elementNames: ["a"],
+      boundaryNames: ["api"],
+    });
+    expect(model.rootBoundaryNames).toEqual(["shop"]);
+    expect(messages).toEqual([
+      "Boundary at line 3 has no alias — left out, its contents are kept.",
+    ]);
+  });
+
+  it("leaves nested boundaries at the root when it is there itself", async () => {
+    const { model } = await loadLines(
+      'Boundary("", "Group") {',
+      'Container_Boundary(api, "API") {',
+      'Component(c, "C")',
+      "}",
+      "}",
+    );
+    expect(model.rootBoundaryNames).toEqual(["api"]);
+  });
+});

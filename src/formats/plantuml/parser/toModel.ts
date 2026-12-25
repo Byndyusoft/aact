@@ -527,6 +527,20 @@ const walkStatements = (
           if (!parentBoundary) {
             acc.rootBoundaryNames.push(boundary.name);
           }
+        } else {
+          // Nothing can refer to it, but what is inside is still there: it
+          // belongs to the boundary around.
+          elementNames.push(...childResult.elementNames);
+          boundaryNames.push(...childResult.boundaryNames);
+          if (!parentBoundary) {
+            acc.rootBoundaryNames.push(...childResult.boundaryNames);
+          }
+          acc.issues.push({
+            kind: "loader-warning",
+            source: "plantuml",
+            code: "boundary-without-alias",
+            message: `${stmt.macroName} at line ${stmt.range.start.line} has no alias — left out, its contents are kept.`,
+          });
         }
         break;
       }
