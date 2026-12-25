@@ -26,6 +26,10 @@ describe("Structurizr DSL — string escapes", () => {
     expect(labelOf(String.raw`"a\\nb"`)).toBe("a\\\nb");
   });
 
+  it("reads `\\n` in an unquoted word the same", () => {
+    expect(labelOf(String.raw`C:\new\data`)).toBe("C:\new\\data");
+  });
+
   it("goes on after a quote with any backslash in front", () => {
     expect(labelOf(String.raw`"a\\"b"`)).toBe(String.raw`a\"b`);
     expect(labelOf(String.raw`"end\\"`)).toBe(String.raw`end\"`);

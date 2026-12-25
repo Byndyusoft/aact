@@ -63,7 +63,7 @@ export const tokenText = ({ tokenType, image }: IToken): string => {
       return unescape(unwrapTextBlock(image));
     }
     default: {
-      return image;
+      return unescape(image);
     }
   }
 };
