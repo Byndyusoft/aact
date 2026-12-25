@@ -2,6 +2,7 @@ import { generate } from "../../../src/formats/structurizr/generate";
 import { parseSource } from "../../../src/formats/structurizr/parser";
 import type { Boundary, Element } from "../../../src/model";
 import { buildModel } from "../../../src/model";
+import { makeModel } from "../../helpers/makeModel";
 
 const emit = (model: Parameters<typeof generate>[0]) =>
   generate(model).files[0].content;
@@ -978,4 +979,30 @@ describe("Structurizr — !identifiers", () => {
       expect(Object.keys(model.elements)).toEqual(["s.a", "t.a"]);
     },
   );
+});
+
+describe("Structurizr generator — tags with a comma", () => {
+  it("names what gets several tags out of one", () => {
+    const { issues } = generate(
+      makeModel({
+        elements: [
+          {
+            name: "a",
+            tags: ["x,y"],
+            relations: [{ to: "b", tags: ["p, q"] }],
+          },
+          { name: "b", tags: ["x", "y"] },
+        ],
+        boundaries: [
+          { name: "s", elementNames: ["a", "b"], tags: ["one,two"] },
+        ],
+      }),
+    );
+    expect(issues).toEqual([
+      expect.objectContaining({
+        code: "tags-split",
+        subjects: ["a", "s", "a -> b"],
+      }),
+    ]);
+  });
 });

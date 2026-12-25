@@ -861,6 +861,20 @@ const placementIssues = (p: Placement): readonly GenerateIssue[] => [
     : []),
 ];
 
+/** What has a comma in a tag, by name or `from -> to`. */
+const withSplitTags = (model: Model): string[] => {
+  const isSplit = ({ tags }: { readonly tags: readonly string[] }): boolean =>
+    tags.some((tag) => tag.includes(","));
+  return [
+    ...[...Object.values(model.elements), ...Object.values(model.boundaries)]
+      .filter((e) => isSplit(e))
+      .map((e) => e.name),
+    ...allRelations(model)
+      .filter(({ relation }) => isSplit(relation))
+      .map(({ from, relation }) => `${from.name} -> ${relation.to}`),
+  ];
+};
+
 export const generate = (
   model: Model,
   options?: StructurizrGenerateOptions,
@@ -925,6 +939,7 @@ export const generate = (
     "",
   ].join("\n");
 
+  const splitTags = withSplitTags(model);
   const misread = readAsOtherKind(placement.root.members);
   const issues = [
     ...placementIssues(placement),
@@ -934,6 +949,15 @@ export const generate = (
             "kinds-ambiguous",
             "Structurizr DSL has no keyword for databases and queues; by their technology, name or tags these read back as another kind",
             misread,
+          ),
+        ]
+      : []),
+    ...(splitTags.length > 0
+      ? [
+          issue(
+            "tags-split",
+            "Structurizr DSL separates tags with commas; a tag that contains one reads back as several",
+            splitTags,
           ),
         ]
       : []),
