@@ -213,6 +213,22 @@ describe("Structurizr parser — auxiliary directives (!docs / !script / etc)", 
   });
 });
 
+describe("Structurizr parser — comments in a script", () => {
+  it("does not count braces in the comments of a script", () => {
+    const { model, parseErrors } = parse(`workspace {
+  !script groovy {
+    run() // a {
+    list { it } # {
+  }
+  model {
+    a = person "A"
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["a"]);
+  });
+});
+
 describe("Structurizr parser — hard-removed constructs", () => {
   it("reports `!ref` with the modern replacement hint", () => {
     const src = `workspace {

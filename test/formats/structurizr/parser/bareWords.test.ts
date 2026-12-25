@@ -230,18 +230,79 @@ describe("Structurizr DSL — forms found in public repositories", () => {
     expect(model.elements.b?.label).toBe("B");
   });
 
-  it("still drops a comment behind a statement", () => {
+  it("reads `#` and `//` behind a statement as values", () => {
     const { model, parseErrors } = parse(`workspace {
-  model {
+  model { # nothing is read behind the brace
     a = softwareSystem A # first
-    b = softwareSystem B{ // second
-      description C# # third
+    b = softwareSystem B{ // second {
+      description #1
+      tags a //b /*c
+      properties {
+        color #ff0000
+        background #00ff00
+      } # third }
     }
+    a -> b //cdn HTTPS
   }
 }`);
     expect(parseErrors).toEqual([]);
-    expect(model.elements.a?.description).toBe("");
-    expect(model.elements.b).toMatchObject({ label: "B", description: "C#" });
+    expect(model.elements.a).toMatchObject({
+      description: "#",
+      tags: ["first"],
+      relations: [{ to: "b", description: "//cdn", technology: "HTTPS" }],
+    });
+    expect(model.elements.b).toMatchObject({
+      label: "B",
+      description: "#1",
+      tags: ["a", "//b", "/*c"],
+      properties: { color: "#ff0000", background: "#00ff00" },
+    });
+  });
+
+  it.each([
+    'a = person "A" # the buyer of',
+    'a = person "A" "Buys" // the buyer',
+    's = softwareSystem "S" /* the shop */',
+    'group "G" # all {\n a = person "A"\n }',
+    'a = person "A" {\n properties {\n k v # note\n }\n }',
+    'a = person "A" {\n perspectives {\n k v # two words\n }\n }',
+    'a = person "A" {\n description "x" # note\n }',
+    'a = person "A"\n b = person "B"\n a -> b "x" # the text here',
+  ])("says where a comment may stand: %j", (body) => {
+    const { parseErrors } = parse(`workspace {\n model {\n ${body}\n }\n}`);
+    expect(parseErrors[0]?.message).toMatch(
+      /^`(?:#|\/\/|\/\*)` starts a comment only at the start of a line/,
+    );
+  });
+
+  it("ends a block comment where the reference does", () => {
+    const { model, parseErrors } = parse(`workspace {
+  model {
+    /* one */ line */
+    /*
+      a = person "No"
+      # not the end */
+      nor */ this
+      /* nested
+      */
+    */
+    /* kept, though Structurizr has no code here */ b = person "B"
+    c = person "C"
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["b", "c"]);
+  });
+
+  it("takes a comment on a continued line as values", () => {
+    const { model, parseErrors } = parse(
+      'workspace {\r\n model {\r\n a = person "A" \\\r\n  # ${X}\r\n # b \\\r\n # c\r\n }\r\n}\r\n',
+    );
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a).toMatchObject({
+      description: "#",
+      tags: ["${X}"],
+    });
   });
 
   it("reads assignments and braces written without spaces", () => {

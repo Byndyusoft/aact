@@ -13,6 +13,8 @@
 import { createToken, Lexer } from "chevrotain";
 
 import { skipGrammarValidations } from "../../_shared/grammarValidation";
+import type { Comment } from "./comments";
+import { commentAt } from "./comments";
 
 // ── Whitespace and comments ────────────────────────────────────────────
 
@@ -34,19 +36,30 @@ export const Newline = createToken({
   group: Lexer.SKIPPED,
 });
 
+/** Matches a comment of one `kind`; elsewhere `#` and `//` are words. */
+const comment =
+  (kind: Comment["kind"]) =>
+  (text: string, offset: number): RegExpExecArray | null => {
+    if (text.startsWith("/*", offset) === (kind === "line")) return null;
+    const found = commentAt(text, offset);
+    return found?.kind === kind
+      ? ([text.slice(offset, found.end)] as unknown as RegExpExecArray)
+      : null;
+  };
+
 export const LineComment = createToken({
   name: "LineComment",
-  pattern: /(?:\/\/|#)[^\r\n]*/,
+  pattern: comment("line"),
+  start_chars_hint: ["#", "/"],
+  line_breaks: false,
   group: Lexer.SKIPPED,
 });
 
-/** Block comments are line-scoped in the reference — `/*` must open at
- * the start of a line and `*\/` must close at end of line. For lex
- * purposes we accept the more permissive multi-line form; if real-world
- * sources rely on the line-scoped quirk, we tighten later. */
 export const BlockComment = createToken({
   name: "BlockComment",
-  pattern: /\/\*[\s\S]*?\*\//,
+  pattern: comment("block"),
+  start_chars_hint: ["/"],
+  line_breaks: true,
   group: Lexer.SKIPPED,
 });
 
@@ -59,7 +72,8 @@ export const BlockComment = createToken({
  */
 export const UnterminatedBlockComment = createToken({
   name: "UnterminatedBlockComment",
-  pattern: /\/\*[\s\S]*/,
+  pattern: comment("unterminated"),
+  start_chars_hint: ["/"],
   line_breaks: true,
 });
 

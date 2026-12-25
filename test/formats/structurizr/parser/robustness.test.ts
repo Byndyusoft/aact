@@ -43,7 +43,7 @@ describe("Structurizr parser — robustness", () => {
 
   it("still parses closed block comments", () => {
     const { parseErrors, model } = parse(
-      `workspace {\n/* a\n b */\nmodel {\na = softwareSystem "A" /* c */\n}\n}\n`,
+      `workspace {\n/* a\n b */\nmodel { /* c */\na = softwareSystem "A"\n}\n}\n`,
     );
     expect(parseErrors).toEqual([]);
     expect(model.elements.a).toBeDefined();

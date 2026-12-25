@@ -1,0 +1,61 @@
+{
+  "model": {
+    "people": [
+      {
+        "description": "#internal",
+        "id": "1",
+        "name": "A",
+        "properties": {
+          "structurizr.dsl.identifier": "a"
+        },
+        "relationships": [
+          {
+            "description": "//cdn",
+            "destinationId": "2",
+            "id": "4",
+            "sourceId": "1",
+            "tags": "Relationship",
+            "technology": "HTTPS"
+          },
+          {
+            "description": "Reads",
+            "destinationId": "2",
+            "id": "5",
+            "sourceId": "1",
+            "tags": "Relationship,/*",
+            "technology": "#"
+          }
+        ],
+        "tags": "Element,Person"
+      }
+    ],
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "description": "#2",
+            "id": "3",
+            "name": "API",
+            "properties": {
+              "structurizr.dsl.identifier": "api"
+            },
+            "tags": "Element,Container,hot",
+            "technology": "#"
+          }
+        ],
+        "description": "#1",
+        "id": "2",
+        "name": "B",
+        "properties": {
+          "structurizr.dsl.identifier": "b",
+          "path": "//srv/x",
+          "color": "#ff0000",
+          "background": "#00ff00",
+          "glob": "/*",
+          "accent": "#0000ff"
+        },
+        "tags": "Element,Software System,//cdn,a,#b,/*c,d*/"
+      }
+    ]
+  }
+}

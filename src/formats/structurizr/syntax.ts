@@ -11,6 +11,7 @@ import type {
   TextEdit,
 } from "../types";
 import { expandedText } from "./parser";
+import { quotedAndComments } from "./parser/comments";
 import { escapeForQuotes, QUOTED } from "./parser/strings";
 
 const quote = (value: string): string => `"${escapeForQuotes(value)}"`;
@@ -262,18 +263,18 @@ const canReference = (
   return !/^\s*[\w.-]+\s+(?:[^\s={]|\{[^\s"{}]+\})/.test(head);
 };
 
-const STRING_OR_COMMENT = new RegExp(
-  [QUOTED, /(?<![^\s"{}])\/\*[\s\S]*?\*\//, /(?<![^\s"{}])(?:\/\/|#)[^\n]*/]
-    .map(({ source }) => source)
-    .join("|"),
-  "g",
-);
-
 /** Comments blanked out, strings kept; every offset stays where it was. */
-const withoutComments = (source: string): string =>
-  source.replaceAll(STRING_OR_COMMENT, (match) =>
-    match.startsWith('"') ? match : match.replaceAll(/[^\n]/g, " "),
-  );
+const withoutComments = (source: string): string => {
+  let text = "";
+  let at = 0;
+  for (const { start, end, isComment } of quotedAndComments(source)) {
+    if (!isComment) continue;
+    text += source.slice(at, start);
+    text += source.slice(start, end).replaceAll(/[^\n]/g, " ");
+    at = end;
+  }
+  return text + source.slice(at);
+};
 
 /** Steps of `dynamic` views. Views are not part of the Model, so they are
  *  read from the text. */

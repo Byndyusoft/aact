@@ -9,12 +9,14 @@
  * elements + body statements + directives + explicit relationships).
  */
 
-import type { IToken } from "chevrotain";
+import type { IToken, TokenType } from "chevrotain";
+import { tokenMatcher } from "chevrotain";
 
 import type { Model, ModelIssue, SourceLocation } from "../../../model";
 import { buildModel } from "../../../model";
 import { knownPosition } from "../../_shared/includeMap";
 import type { LoadResult } from "../../types";
+import { COMMENT_LINE, quotedAndComments, statementStart } from "./comments";
 import { parseStructurizrDsl, physicalLineStarts } from "./parser";
 import type {
   ArchetypeAlias,
@@ -33,20 +35,22 @@ import {
 } from "./preParse";
 import type { Replacement, RewrittenSource } from "./rewriteMap";
 import { remapLexError, remapRange, remapTokens, rewrite } from "./rewriteMap";
+import { blockIndent, escapeForQuotes, unwrapTextBlock } from "./strings";
 import {
-  blockIndent,
-  escapeForQuotes,
-  QUOTED,
-  unwrapTextBlock,
-} from "./strings";
-import {
+  Equals,
+  Group,
   Identifier,
   LBrace,
+  Person,
+  Perspectives,
+  Properties,
   RBrace,
+  SoftwareSystem,
   StringLiteral,
   StructurizrLexer,
   UnterminatedBlockComment,
   UnterminatedTextBlock,
+  Value,
   Word,
   WORD_PART,
 } from "./tokens";
@@ -274,6 +278,8 @@ const parseChecked = (
   for (const e of hardRemoved.errors) {
     parseErrors.push(hardRemovedToParseError(e));
   }
+  const misplaced = findMisplacedComment(hardRemoved.tokens, lineStarts);
+  if (misplaced) parseErrors.push(misplacedComment(misplaced));
   for (const err of parserErrors as readonly {
     message?: string;
     token?: Partial<IToken>;
@@ -356,6 +362,57 @@ const findUnclosed = (tokens: readonly IToken[]): IToken | undefined => {
   return open.length > 0 ? (suspect ?? open.at(-1)) : undefined;
 };
 
+const isCommentWord = ({ tokenType, image }: IToken): boolean =>
+  tokenType === Word && isComment(image);
+
+const misplacedComment = (token: IToken): ChevrotainParseError => ({
+  message: `\`${/^(?:#|\/.)/u.exec(token.image)![0]}\` starts a comment only at the start of a line; here it is a value, as in Structurizr. Put the comment on a line of its own.`,
+  line: token.startLine,
+  column: token.startColumn,
+});
+
+/** The most values after the keyword, and after the first word of a line in
+ *  `properties` and `perspectives`. The grammar takes more, and would read
+ *  `person "A" # the buyer` as a person described as "#". */
+const MOST_VALUES = new Map<TokenType, number>([
+  [Person, 3],
+  [SoftwareSystem, 3],
+  [Group, 1],
+  [Properties, 1],
+  [Perspectives, 2],
+]);
+
+/** A comment behind a declaration that has more values with it than
+ *  Structurizr accepts. */
+const findMisplacedComment = (
+  tokens: readonly IToken[],
+  lineStarts: ReadonlySet<IToken>,
+): IToken | undefined => {
+  if (!tokens.some((token) => isCommentWord(token))) return undefined;
+  let block: TokenType | undefined;
+  let most: number | undefined;
+  let values = 0;
+  let comment: IToken | undefined;
+  for (const [i, token] of tokens.entries()) {
+    const prev = i > 0 ? tokens[i - 1] : undefined;
+    if (token.tokenType === LBrace) {
+      block = prev && lineStarts.has(prev) ? prev.tokenType : undefined;
+    } else if (token.tokenType === RBrace) block = undefined;
+    if (lineStarts.has(token) || prev?.tokenType === Equals) {
+      const isPair = block === Properties || block === Perspectives;
+      most = MOST_VALUES.get(isPair ? block! : token.tokenType);
+      values = 0;
+      comment = undefined;
+    } else if (!tokenMatcher(token, Value)) most = undefined;
+    else if (most !== undefined) {
+      values += 1;
+      if (isCommentWord(token)) comment ??= token;
+      if (comment && values > most) return comment;
+    }
+  }
+  return undefined;
+};
+
 /** Chevrotain's message, unless the usual cause can be named. */
 const explainParserError = (
   error: { readonly message?: string; readonly token?: Partial<IToken> },
@@ -374,8 +431,12 @@ const explainParserError = (
     const unclosed = findUnclosed(tokens);
     if (unclosed) return at(unclosed, "`{` opened here is never closed.");
   }
-  // `softwareSytem "Shop"`: the parser stops at either word.
+  // The comment behind a statement, or the word in it that is one too many.
   const index = tokens.findIndex((t) => t.startOffset === token?.startOffset);
+  for (let i = index; i >= 0 && tokens[i].endLine === token?.startLine; i--) {
+    if (isCommentWord(tokens[i])) return misplacedComment(tokens[i]);
+  }
+  // `softwareSytem "Shop"`: the parser stops at either word.
   const pair = [index - 1, index]
     .map((i) => [tokens.at(Math.max(i, 0)), tokens.at(i + 1)] as const)
     .find(
@@ -422,8 +483,6 @@ const CONST_OR_VAR_BARE = new RegExp(
   String.raw`!(?:const|var)[ \t]+"?([\w.-]+)"?[ \t]+((?:${WORD_PART})+)`,
   "gi",
 );
-/** A `//` or `#` comment line — the reference never continues one. */
-const COMMENT_LINE = /^[ \t]*(?:\/\/|#)/;
 
 interface Declaration {
   readonly at: number;
@@ -433,31 +492,16 @@ interface Declaration {
   readonly quoted: string;
 }
 
-/** Comments, text blocks and `"…"`, which ends with its line. An unclosed
- *  one runs to the end: giving up on each would read the rest every time.
- *  A comment does not start inside a word. */
-const QUOTED_OR_COMMENT = new RegExp(
-  [
-    /(?<![^\s"{}])(?:\/\/|#)[^\n]*/,
-    /(?<![^\s"{}])\/\*[\s\S]*?(?:\*\/|(?![\s\S]))/,
-    /"""[\s\S]*?(?:"""|(?![\s\S]))/,
-    new RegExp(`${QUOTED.source}?`),
-  ]
-    .map(({ source }) => `(?:${source})`)
-    .join("|"),
-  "gm",
-);
-
 /** Tells, for offsets asked in rising order, the comment, `"…"` or `"""`
  *  block around each. One pass over the text, however many are asked. */
 export const quoteFinder = (text: string): ((offset: number) => string) => {
-  const spans = text.matchAll(QUOTED_OR_COMMENT);
+  const spans = quotedAndComments(text);
   let span = spans.next();
   return (offset) => {
-    while (!span.done && span.value.index + span.value[0].length <= offset) {
-      span = spans.next();
-    }
-    return !span.done && span.value.index < offset ? span.value[0] : "";
+    while (!span.done && span.value.end <= offset) span = spans.next();
+    return !span.done && span.value.start < offset
+      ? text.slice(span.value.start, span.value.end)
+      : "";
   };
 };
 
@@ -567,8 +611,12 @@ const preLexRewrite = (
   ].sort((x, y) => x.at - y.at);
   const joinedAround = quoteFinder(joined);
   for (const declaration of declarations) {
-    // In a comment or a text block it is only text.
-    if (joinedAround(declaration.at) !== "") continue;
+    // In a comment, a text block or a value it is only text.
+    if (
+      joinedAround(declaration.at) !== "" ||
+      statementStart(joined, declaration.at) === undefined
+    )
+      continue;
     const values = table.get(declaration.name);
     if (values) values.push(declaration);
     else table.set(declaration.name, [declaration]);

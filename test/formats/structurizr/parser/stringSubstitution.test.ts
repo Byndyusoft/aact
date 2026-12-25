@@ -160,7 +160,7 @@ workspace {
     a = softwareSystem "\${NAME}" """
       !const NAME "Text"
       """
-    b = softwareSystem B # !const NAME late
+    b = softwareSystem B
     c = softwareSystem \${NAME} \${GONE}
   }
 }`);

@@ -302,9 +302,25 @@ const endOfRunnable = (tokens: readonly IToken[], start: number): number => {
   ) {
     i++;
   }
-  return tokens[i]?.tokenType === LBrace
-    ? findMatchingBrace(tokens, i, tokens.length)
-    : i - 1;
+  if (tokens[i]?.tokenType !== LBrace) return i - 1;
+  return tokens[start].tokenType === BangScript
+    ? endOfScript(tokens, i)
+    : findMatchingBrace(tokens, i, tokens.length);
+};
+
+/** The `}` of an inline script, whose code may say `x() // not a {`. */
+const endOfScript = (tokens: readonly IToken[], openIdx: number): number => {
+  let depth = 0;
+  let commentLine: number | undefined;
+  for (let i = openIdx; i < tokens.length; i++) {
+    const { tokenType, image, startLine } = tokens[i];
+    if (startLine === commentLine) continue;
+    if (tokenType === LBrace) depth += 1;
+    else if (tokenType === RBrace) depth -= 1;
+    else if (/^(?:#|\/\/)/u.test(image)) commentLine = startLine;
+    if (depth === 0) return i;
+  }
+  return -1;
 };
 
 const SELECTOR_KEYWORDS = new Set<TokenType>([
