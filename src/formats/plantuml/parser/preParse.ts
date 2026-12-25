@@ -68,6 +68,12 @@
  */
 
 import type { SourceLocation } from "../../../model";
+import {
+  C4_BOUNDARY_NAME,
+  C4_ELEMENT_NAME,
+  C4_LAYOUT_NAME,
+  C4_RELATION_NAME,
+} from "../macros";
 import { decodePlantumlText } from "../strings";
 
 /**
@@ -867,11 +873,8 @@ const STYLE_CLOSE_RE = /<\/style>/i;
 /** A C4 macro call opening a line — a safety valve that resets the
  *  statement tracker if an earlier unbalanced line left it inside a
  *  call. */
-const C4_ELEMENT_NAME = String.raw`(?:Person|System|Container|Component)(?:Db|Queue)?(?:_Ext)?`;
-const C4_BOUNDARY_NAME = String.raw`(?:System_|Container_|Enterprise_)?Boundary`;
-const C4_RELATION_NAME = String.raw`(?:Bi)?Rel(?:Index)?(?:_\w*)?`;
 const C4_CALL_START_RE = new RegExp(
-  String.raw`^[ \t]*(?:${C4_ELEMENT_NAME}|${C4_BOUNDARY_NAME}|${C4_RELATION_NAME}|Lay_\w+)[ \t]*\(`,
+  String.raw`^[ \t]*(?:${C4_ELEMENT_NAME}|${C4_BOUNDARY_NAME}|${C4_RELATION_NAME}|${C4_LAYOUT_NAME})[ \t]*\(`,
 );
 
 /** `note` / `hnote` / `rnote` opener. A `:` on the line makes it a

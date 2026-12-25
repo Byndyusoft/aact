@@ -563,3 +563,37 @@ Rel(cdn_$env, orders, "x")
     expect(issues).toHaveLength(1);
   });
 });
+
+describe("PlantUML preprocessor — macros named like C4 relations", () => {
+  it.each([
+    [
+      "Rel_Async",
+      "!unquoted procedure Rel_Async($f, $t, $l)",
+      "Rel($f, $t, $l)",
+      "!endprocedure",
+    ],
+    [
+      "BiRel_Mine",
+      "!procedure BiRel_Mine($f, $t, $l)",
+      "Rel($f, $t, $l)",
+      "!endprocedure",
+    ],
+    ["Rel_Kafka", "!define Rel_Kafka(f, t, l) Rel(f, t, l)"],
+    ["Lay_Mine", "!define Lay_Mine(f, t, l) Rel(f, t, l)"],
+  ])("runs %s", (name, ...definition) => {
+    expect(expand(...definition, `${name}(a, b, "x")`)).toEqual([
+      expect.stringMatching(/^Rel\(a, b, "?x"?\)$/),
+    ]);
+  });
+
+  it("keeps the calls of the library's own macros", () => {
+    expect(
+      expand(
+        "!unquoted procedure Rel_Back_L($f, $t, $l)",
+        "Rel($f, $t, $l)",
+        "!endprocedure",
+        'Rel_Back_L(a, b, "x")',
+      ),
+    ).toEqual(['Rel_Back_L(a, b, "x")']);
+  });
+});
