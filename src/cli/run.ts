@@ -154,6 +154,38 @@ const assembleResult = <TData>(input: {
 });
 
 /**
+ * Runs a command's `execute`, reports the result (or the error it threw,
+ * as an exit-2 envelope) and exits with the envelope's code.
+ */
+const executeAndExit = async <TData>(
+  reporter: Reporter<TData>,
+  input: {
+    name: string;
+    startedAt: number;
+    configPath: string | null;
+    source: string | null;
+  },
+  execute: () => Promise<ExecuteResult<TData>>,
+): Promise<void> => {
+  try {
+    const exec = await execute();
+    const result = assembleResult({ ...input, exec });
+    await reporter.emit(result);
+    await exitWith(result.envelope.exitCode);
+  } catch (error) {
+    const envelope = buildErrorEnvelope({
+      command: input.name,
+      error,
+      startedAt: input.startedAt,
+      configPath: input.configPath,
+      source: input.source,
+    });
+    await reporter.emit({ envelope } as CommandResult<TData>);
+    await exitWith(envelope.exitCode);
+  }
+};
+
+/**
  * Wraps a citty command with the unified output layer. The command's
  * `execute` returns an `ExecuteResult`; the wrapper builds the envelope,
  * picks the reporter from `--json` (CLI flag), and exits with envelope.exitCode.
@@ -174,28 +206,11 @@ export const cliCommand = <TArgs extends ArgsDef, TData>(
       const mode = resolveOutputMode({ cliJson, cliSarif });
       const reporter = pickReporter(mode, opts.renderText, opts.sarifAdapter);
 
-      try {
-        const exec = await opts.execute(ctx);
-        const result = assembleResult({
-          name: opts.name,
-          exec,
-          startedAt,
-          configPath: null,
-          source: null,
-        });
-        await reporter.emit(result);
-        await exitWith(result.envelope.exitCode);
-      } catch (error) {
-        const envelope = buildErrorEnvelope({
-          command: opts.name,
-          error,
-          startedAt,
-          configPath: null,
-          source: null,
-        });
-        await reporter.emit({ envelope } as CommandResult<TData>);
-        await exitWith(envelope.exitCode);
-      }
+      await executeAndExit(
+        reporter,
+        { name: opts.name, startedAt, configPath: null, source: null },
+        () => opts.execute(ctx),
+      );
     },
   });
 
@@ -272,34 +287,18 @@ export const cliCommandWithConfig = <TArgs extends ArgsDef, TData>(
       const mode = resolveOutputMode({ cliJson, cliSarif, config });
       const reporter = pickReporter(mode, opts.renderText, opts.sarifAdapter);
 
+      const { executeWithoutConfig } = opts;
       if (
-        opts.executeWithoutConfig &&
+        executeWithoutConfig &&
         explicitConfigPath === undefined &&
         loadError instanceof ToolError &&
         loadError.kind === "config.missingSource"
       ) {
-        try {
-          const exec = await opts.executeWithoutConfig(ctx);
-          const result = assembleResult({
-            name: opts.name,
-            exec,
-            startedAt,
-            configPath: null,
-            source: null,
-          });
-          await reporter.emit(result);
-          await exitWith(result.envelope.exitCode);
-        } catch (error) {
-          const envelope = buildErrorEnvelope({
-            command: opts.name,
-            error,
-            startedAt,
-            configPath: null,
-            source: null,
-          });
-          await reporter.emit({ envelope } as CommandResult<TData>);
-          await exitWith(envelope.exitCode);
-        }
+        await executeAndExit(
+          reporter,
+          { name: opts.name, startedAt, configPath: null, source: null },
+          () => executeWithoutConfig(ctx),
+        );
         return;
       }
 
@@ -327,30 +326,14 @@ export const cliCommandWithConfig = <TArgs extends ArgsDef, TData>(
       // conventions, downstream tools that join paths break.
       const resolvedSource = path.resolve(loadedConfig.source.path);
 
-      try {
-        const exec = await opts.execute(ctx, loadedConfig, {
-          configPath: resolvedConfigPath,
-          source: resolvedSource,
-        });
-        const result = assembleResult({
-          name: opts.name,
-          exec,
-          startedAt,
-          configPath: resolvedConfigPath,
-          source: resolvedSource,
-        });
-        await reporter.emit(result);
-        await exitWith(result.envelope.exitCode);
-      } catch (error) {
-        const envelope = buildErrorEnvelope({
-          command: opts.name,
-          error,
-          startedAt,
-          configPath: resolvedConfigPath,
-          source: resolvedSource,
-        });
-        await reporter.emit({ envelope } as CommandResult<TData>);
-        await exitWith(envelope.exitCode);
-      }
+      const execContext = {
+        configPath: resolvedConfigPath,
+        source: resolvedSource,
+      };
+      await executeAndExit(
+        reporter,
+        { name: opts.name, startedAt, ...execContext },
+        () => opts.execute(ctx, loadedConfig, execContext),
+      );
     },
   });

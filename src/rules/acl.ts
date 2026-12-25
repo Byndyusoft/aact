@@ -24,6 +24,7 @@ import {
   containerOf,
   foreignTarget,
   hasTag,
+  isOwnSoftware,
   ownCallers,
   SERVICE_KINDS,
 } from "./lib/elementRoles";
@@ -87,14 +88,6 @@ const isAcl = (
     options?.namePatterns ?? DEFAULT_ACL_NAME_PATTERNS,
   );
 };
-
-/**
- * Whose outgoing calls need an ACL: our own software. A Person talking to
- * an external system is a user, not an integration; an external element
- * calling another external one is outside our architecture.
- */
-const needsAcl = (element: Element): boolean =>
-  element.kind !== "Person" && !element.external;
 
 /**
  * What an ACL wraps: an external system (or container, database…). An
@@ -172,7 +165,7 @@ const findFrontingAcl = (
   allElements(model)
     .filter(
       (e) =>
-        needsAcl(e) &&
+        isOwnSoftware(e) &&
         isAcl(e, options) &&
         e.relations.some((r) => r.to === external),
     )
@@ -332,7 +325,7 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
           `fix acl: "${violation.target}" calls an external system without naming the component that does — name it, or fix manually`,
         );
       }
-      if (!element || !needsAcl(element)) continue;
+      if (!isOwnSoftware(element)) continue;
       if (!hasLocation(element)) {
         consola.warn(
           `fix acl: skipping ${element.name} — a macro or a loop makes it, so there is no declaration to edit; fix manually`,

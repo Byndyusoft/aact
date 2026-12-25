@@ -44,10 +44,10 @@ import {
   linkSourceLocation,
 } from "../output/hyperlinks";
 import { ToolError } from "../output/toolError";
-import { adrHelpUri } from "../ruleHelpUri";
 import {
   assertNoUnknownRules,
   buildEffectiveRules,
+  buildRuleCatalogue,
   isBuiltinRule,
   isRuleEnabled,
 } from "../ruleResolution";
@@ -214,11 +214,6 @@ interface RuleResult {
   readonly violations: readonly Violation[];
 }
 
-const getRuleConfigValue = (
-  rules: AactConfig["rules"],
-  ruleName: string,
-): unknown => rules?.[ruleName];
-
 /**
  * The options a rule's hooks get: its config value when that is a plain
  * object (`{ … }`), otherwise `undefined` — `true`, `null` and arrays are
@@ -228,7 +223,7 @@ const ruleOptions = (
   rules: AactConfig["rules"],
   ruleName: string,
 ): Record<string, unknown> | undefined => {
-  const value = getRuleConfigValue(rules, ruleName);
+  const value: unknown = rules?.[ruleName];
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
@@ -248,21 +243,17 @@ const callRule = <T>(
   hook: "check" | "fix",
   run: () => T,
 ): T => {
-  let result: T;
   try {
-    result = run();
+    return run();
   } catch (error) {
     if (error instanceof ToolError) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     throw new ToolError(
-      isBuiltinRule(rule.name)
-        ? "internal.unexpected"
-        : "config.invalidCustomRule",
+      ruleErrorKind(rule),
       `Rule "${rule.name}" threw in ${hook}(): ${reason}`,
       { rule: rule.name, hook },
     );
   }
-  return result;
 };
 
 /** Whether a hook returned a promise (an `async` check / fix). */
@@ -411,27 +402,6 @@ const runRules = (
   }
   return results;
 };
-
-const buildRuleCatalogue = (
-  rules: AactConfig["rules"],
-  effective: readonly RuleDefinition[],
-): readonly RuleMetadata[] =>
-  effective.map((r) => {
-    const isBuiltin = isBuiltinRule(r.name);
-    return {
-      ruleId: r.name,
-      description: r.description,
-      source: isBuiltin ? "built-in" : "custom",
-      enabled: isRuleEnabled(rules, r.name, isBuiltin),
-      hasFix: typeof r.fix === "function",
-      // helpUri points at the rule's ADR when one exists.
-      // Previously we synthesised `<readme>#${r.name}` for every
-      // built-in, but the README has no per-rule anchors, so the
-      // link went 404. Custom rules can surface their own helpUri
-      // later if `RuleDefinition` grows one.
-      ...(r.adrPath ? { helpUri: adrHelpUri(r.adrPath) } : {}),
-    };
-  });
 
 interface FixCapabilityResolution {
   readonly capability: FixCapability | null;
@@ -1915,11 +1885,6 @@ const renderDryRunBox = (
   );
 };
 
-/**
- * Outcome-only output for `aact check --fix`. Shows the one-line summary
- * of each applied fix, then a result box ("N fix applied · M remaining")
- * — no duplicated pre-fix violation table.
- */
 const renderAppliedFixLine = (
   fix: FixResult,
   alsoResolves: readonly string[],
@@ -2012,6 +1977,11 @@ const renderFixOutcomeBox = (
   );
 };
 
+/**
+ * Outcome-only output for `aact check --fix`. Shows the one-line summary
+ * of each applied fix, then a result box ("N fix applied · M remaining")
+ * — no duplicated pre-fix violation table.
+ */
 const renderFixOutcome = (
   data: CheckData,
   sink: NodeJS.WritableStream,

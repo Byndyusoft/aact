@@ -38,6 +38,14 @@ export const isOwnSoftware = (
 ): element is Element =>
   element !== undefined && element.kind !== "Person" && !element.external;
 
+/** A database of our own — not a Person's or an external system's store. */
+export const isOwnDatabase = (
+  element: Element | undefined,
+): element is Element => isDatabaseElement(element) && isOwnSoftware(element);
+
+export const isQueueElement = (element: Element): boolean =>
+  element.kind === "ContainerQueue" || element.kind === "ComponentQueue";
+
 /**
  * Whoever has outgoing relations: an element, or a system / container
  * that has nested elements and is therefore a `Boundary`.
@@ -97,9 +105,7 @@ export const storeBehind = (
   if (boundary?.role === role) return boundary;
   if (!element) return undefined;
   const isStore =
-    role === "database"
-      ? isDatabaseElement(element)
-      : element.kind === "ContainerQueue" || element.kind === "ComponentQueue";
+    role === "database" ? isDatabaseElement(element) : isQueueElement(element);
   return isStore ? element : undefined;
 };
 

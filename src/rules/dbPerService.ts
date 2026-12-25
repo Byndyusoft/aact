@@ -1,7 +1,7 @@
 import consola from "consola";
 
 import type { Boundary, Element, Model, SourceLocation } from "../model";
-import { allElements, getElement, isDatabaseElement } from "../model";
+import { allElements, getElement } from "../model";
 import {
   buildBoundaryChains,
   buildElementContextMap,
@@ -12,6 +12,7 @@ import {
   containerOf,
   hasAnyTag,
   hasTag,
+  isOwnDatabase,
   isOwnSoftware,
   ownCallers,
   ownDatabaseBehind,
@@ -82,10 +83,6 @@ const isOwner = (
     element.name,
     options?.ownerNamePatterns ?? DEFAULT_REPO_NAME_PATTERNS,
   );
-
-/** Our own databases — an external system's store is not ours to split. */
-const isOwnDatabase = (element: Element | undefined): element is Element =>
-  isDatabaseElement(element) && isOwnSoftware(element);
 
 /**
  * DB name → elements that reach it directly and count towards its

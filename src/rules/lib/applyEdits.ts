@@ -146,7 +146,7 @@ export const applyEdits = (
   // later parts of the string. Ties break on end-offset (longer range
   // first) so an `insert-after` colocated with the end of a `replace`
   // lands on the *original* offset, not the post-replace one.
-  const ordered = [...accepted].toSorted((a, b) => {
+  const ordered = accepted.toSorted((a, b) => {
     if (b.start !== a.start) return b.start - a.start;
     return b.end - a.end;
   });

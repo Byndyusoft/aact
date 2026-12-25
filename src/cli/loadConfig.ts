@@ -425,17 +425,13 @@ const validateLoaded = async (
   configPath: string | undefined,
 ): Promise<LoadedConfig> => {
   const parsed = parseConfig(raw, configFile ?? configPath);
-  const configBase = configFile;
 
   // Normalize source: string shorthand → object form, infer type if missing.
   const rawSource =
     typeof parsed.source === "string" ? { path: parsed.source } : parsed.source;
   const type = rawSource.type ?? (await inferSourceType(rawSource.path));
-  const sourcePath = resolveConfigRelativePath(rawSource.path, configBase);
-  const sourceOptions: unknown =
-    "options" in rawSource && rawSource.options !== undefined
-      ? rawSource.options
-      : undefined;
+  const sourcePath = resolveConfigRelativePath(rawSource.path, configFile);
+  const sourceOptions: unknown = rawSource.options;
 
   // Validate explicit type against registry — fail fast вместо deferred
   // "Unknown format" из loadModel. Inferred type гарантированно валиден.
@@ -472,7 +468,7 @@ const validateLoaded = async (
             ...parsed.generate.kubernetes,
             path: resolveConfigRelativePath(
               parsed.generate.kubernetes.path,
-              configBase,
+              configFile,
             ),
           },
         };

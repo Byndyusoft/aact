@@ -113,9 +113,7 @@ export const buildModel = (input: ModelBuildInput): ModelBuildResult => {
     string,
     Element
   >;
-  for (const e of [...elements].toSorted((a, b) =>
-    a.name.localeCompare(b.name),
-  )) {
+  for (const e of elements.toSorted((a, b) => a.name.localeCompare(b.name))) {
     if (e.name in elementMap) {
       issues.push({ kind: "duplicate-element-name", name: e.name });
       continue;
@@ -127,9 +125,7 @@ export const buildModel = (input: ModelBuildInput): ModelBuildResult => {
     string,
     Boundary
   >;
-  for (const b of [...boundaries].toSorted((x, y) =>
-    x.name.localeCompare(y.name),
-  )) {
+  for (const b of boundaries.toSorted((x, y) => x.name.localeCompare(y.name))) {
     if (b.name in boundaryMap) {
       issues.push({ kind: "duplicate-boundary-name", name: b.name });
       continue;

@@ -153,18 +153,6 @@ const isFileNotFound = (
   err.code === "ENOENT";
 
 /**
- * Loads architecture model через format registry. Возвращает LoadResult с
- * Model + diagnostic issues (dangling refs, duplicate names etc.) от
- * validateModel + buildModel. CLI решает severity: fatal issues → exit,
- * warnings → diagnostics envelope.
- *
- * Adding new source format = добавить formats/<name>/ + строчку в
- * formats/registry.ts. Никаких case'ов здесь.
- *
- * On failure throws `ToolError` which the runner converts into an exit-2
- * envelope with the matching diagnostic kind. No `process.exit` calls here.
- */
-/**
  * `file` / `line` / `column` of a loader syntax error that carries them
  * (`SourceParseError`, `YamlParseError`), as diagnostic context strings,
  * so agents need not parse them out of the message.
@@ -184,6 +172,18 @@ const errorPosition = (error: unknown): Record<string, string> => {
   };
 };
 
+/**
+ * Loads architecture model через format registry. Возвращает LoadResult с
+ * Model + diagnostic issues (dangling refs, duplicate names etc.) от
+ * validateModel + buildModel. CLI решает severity: fatal issues → exit,
+ * warnings → diagnostics envelope.
+ *
+ * Adding new source format = добавить formats/<name>/ + строчку в
+ * formats/registry.ts. Никаких case'ов здесь.
+ *
+ * On failure throws `ToolError` which the runner converts into an exit-2
+ * envelope with the matching diagnostic kind. No `process.exit` calls here.
+ */
 export const loadModel = async (config: AactConfig): Promise<LoadResult> => {
   const resolvedPath = path.resolve(config.source.path);
 

@@ -123,12 +123,10 @@ const renderRelationLine = (c: RelationChange): string => {
       const tech = c.technology ? colors.dim(` (${c.technology})`) : "";
       return `  ${glyph} ${colors.dim("Relation")} ${arrow}${tech}`;
     }
-    case "modified": {
-      return `  ${glyph} ${colors.dim("Relation")} ${arrow}  ${fieldSummary(c)}`;
-    }
+    // Relations are never "renamed" or "moved" today.
     case "renamed":
-    case "moved": {
-      // Relations don't currently emit these actions; future-proofing.
+    case "moved":
+    case "modified": {
       return `  ${glyph} ${colors.dim("Relation")} ${arrow}  ${fieldSummary(c)}`;
     }
   }

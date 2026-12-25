@@ -12,7 +12,6 @@ import {
   allElements,
   boundaryEnd,
   getElement,
-  isDatabaseElement,
   nestingOf,
   targetOf,
 } from "../model";
@@ -27,6 +26,7 @@ import {
   containerOf,
   hasAnyTag,
   hasTag,
+  isOwnDatabase,
   isOwnSoftware,
   ownCallers,
   ownDatabaseBehind,
@@ -85,10 +85,6 @@ const DEFAULT_REPO_TAGS: readonly string[] = ["repo", "relay"];
 
 /** Outbox relay: reads its DB and publishes to a queue/topic. */
 const RELAY_TAG = "relay";
-
-/** A database of our own — not a Person's or an external system's store. */
-const isOwnDatabase = (element: Element | undefined): element is Element =>
-  isDatabaseElement(element) && isOwnSoftware(element);
 
 /** A database that is one element. `--fix` does not touch one that is
  *  drawn with its tables. */
@@ -290,7 +286,7 @@ interface CrudFixRun {
 }
 
 const isCrossBoundary = (
-  run: CrudFixRun,
+  run: Pick<CrudFixRun, "elementBoundaryMap">,
   accessor: Element,
   db: Element,
 ): boolean => {
@@ -365,14 +361,13 @@ const dbsGettingNewRepo = (
   accessors: readonly Element[],
 ): Set<string> => {
   const out = new Set<string>();
-  const probe = { ...run, pendingRepos: out };
   for (const accessor of accessors) {
     for (const rel of accessor.relations) {
       const db = targetOf(run.model, rel);
       if (!isOwnDatabase(db) || !isPlainDatabase(run.model, rel)) continue;
       if (!db.sourceLocation || !rel.sourceLocation) continue;
-      if (isCrossBoundary(probe, accessor, db)) continue;
-      if (findExistingRepo(probe, accessor, db)) continue;
+      if (isCrossBoundary(run, accessor, db)) continue;
+      if (findExistingRepo(run, accessor, db)) continue;
       if (findRepoBoundary(run.model, db, run.options)) continue;
       const repoName = deriveRepoName(db.name, run.convention);
       if (isNameTaken(run.model, repoName)) continue;

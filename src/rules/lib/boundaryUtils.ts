@@ -8,8 +8,13 @@ import {
   isDatabaseElement,
   nestingOf,
 } from "../../model";
-import { containerOf, isAsyncRelation, isOwnSoftware } from "./elementRoles";
-import { hasTag } from "./elementRoles";
+import {
+  containerOf,
+  hasTag,
+  isAsyncRelation,
+  isOwnSoftware,
+  isQueueElement,
+} from "./elementRoles";
 import { namelessWarning } from "./fixText";
 import { DEFAULT_ACL_NAME_PATTERNS, matchesAnyName } from "./namingPatterns";
 
@@ -77,9 +82,6 @@ export const buildElementContextMap = (model: Model): Map<string, Boundary> => {
 /** Whether an element is a data-store owner (repo / relay) — by tag or by
  *  name, as the calling rule defines it. */
 export type OwnerPredicate = (element: Element) => boolean;
-
-const isQueueElement = (element: Element): boolean =>
-  element.kind === "ContainerQueue" || element.kind === "ComponentQueue";
 
 const looksLikeAcl = (element: Element): boolean =>
   hasTag(element.tags, "acl") ||

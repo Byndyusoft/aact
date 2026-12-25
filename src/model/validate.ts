@@ -221,9 +221,7 @@ const detectBoundaryCycles = (model: Model, issues: ModelIssue[]): void => {
     if ((color.get(root) ?? WHITE) !== WHITE) continue;
     const cyclePath = visit(root);
     if (cyclePath) {
-      const sig = [...cyclePath]
-        .toSorted((a, b) => a.localeCompare(b))
-        .join(",");
+      const sig = cyclePath.toSorted((a, b) => a.localeCompare(b)).join(",");
       if (!seenCycles.has(sig)) {
         seenCycles.add(sig);
         issues.push({ kind: "boundary-cycle", path: cyclePath });

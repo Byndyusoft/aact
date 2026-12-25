@@ -9,6 +9,7 @@ import { colors } from "../output/colors";
 import { adrHelpUri } from "../ruleHelpUri";
 import {
   buildEffectiveRules,
+  buildRuleCatalogue,
   isBuiltinRule,
   isRuleEnabled,
 } from "../ruleResolution";
@@ -72,17 +73,10 @@ const effectiveRulesConfig = (
 ): AactConfig["rules"] => (config === null ? defaultRules() : config.rules);
 
 const collectRules = (config: AactConfig | null): RuleMetadata[] =>
-  buildEffectiveRules(config?.customRules).map((rule) => {
-    const builtin = isBuiltinRule(rule.name);
-    return {
-      ruleId: rule.name,
-      description: rule.description,
-      source: builtin ? "built-in" : "custom",
-      enabled: isRuleEnabled(effectiveRulesConfig(config), rule.name, builtin),
-      hasFix: typeof rule.fix === "function",
-      ...(rule.adrPath ? { helpUri: adrHelpUri(rule.adrPath) } : {}),
-    };
-  });
+  buildRuleCatalogue(
+    effectiveRulesConfig(config),
+    buildEffectiveRules(config?.customRules),
+  );
 
 /**
  * Loads config if present, ignores `config.missingSource` (built-ins-only

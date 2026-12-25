@@ -9,6 +9,7 @@ import type {
   SarifReportingDescriptor,
   SarifResult,
 } from "../output";
+import { AACT_INFO_URI, SARIF_SCHEMA_URI } from "../output/sarifReporter";
 import {
   computeRepoRoot,
   sarifArtifactLocation,
@@ -16,10 +17,6 @@ import {
 } from "../output/sarifUri";
 import { adrHelpUri } from "../ruleHelpUri";
 import type { CheckData, CheckViolation } from "./check";
-
-const SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json";
-
-const AACT_INFO_URI = "https://github.com/Byndyusoft/aact";
 
 /**
  * Build a `tool.driver.rules[]` catalogue from the built-in registry.
@@ -138,7 +135,7 @@ export const checkSarifAdapter: SarifAdapter<CheckData> = (envelope) => {
     violationToResult(v, indexMap, repoRoot),
   );
   const log: SarifLog = {
-    $schema: SARIF_SCHEMA,
+    $schema: SARIF_SCHEMA_URI,
     version: "2.1.0",
     runs: [
       {

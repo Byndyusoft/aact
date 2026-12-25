@@ -126,14 +126,15 @@ export interface SarifRegion {
  */
 export type SarifAdapter<TData> = (envelope: CliEnvelope<TData>) => SarifLog;
 
-const SARIF_SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json";
+export const SARIF_SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json";
+export const AACT_INFO_URI = "https://github.com/Byndyusoft/aact";
 
 const baseRun = (toolName: string, version?: string): { tool: SarifTool } => ({
   tool: {
     driver: {
       name: toolName,
       ...(version ? { version } : {}),
-      informationUri: "https://github.com/Byndyusoft/aact",
+      informationUri: AACT_INFO_URI,
     },
   },
 });

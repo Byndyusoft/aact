@@ -6,15 +6,13 @@ import type {
   SarifLog,
   SarifResult,
 } from "../output";
+import { AACT_INFO_URI, SARIF_SCHEMA_URI } from "../output/sarifReporter";
 import {
   computeRepoRoot,
   sarifArtifactLocation,
   srcRootUri,
 } from "../output/sarifUri";
 import type { ModelData } from "./model";
-
-const SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json";
-const AACT_INFO_URI = "https://github.com/Byndyusoft/aact";
 
 /**
  * `aact model --sarif` lets agents and CI emit loader-level
@@ -130,7 +128,7 @@ export const modelSarifAdapter: SarifAdapter<ModelData> = (envelope) => {
     }));
 
   const log: SarifLog = {
-    $schema: SARIF_SCHEMA,
+    $schema: SARIF_SCHEMA_URI,
     version: "2.1.0",
     runs: [
       {
