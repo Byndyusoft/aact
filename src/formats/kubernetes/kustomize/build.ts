@@ -489,10 +489,11 @@ const kindOfPath = async (
 };
 
 const readKustomization = async (file: string): Promise<JsonMap> => {
-  const document = parseDocument(
-    await fs.readFile(file, "utf8"),
-    YAML_PARSE_OPTIONS,
-  );
+  // Kustomize takes the last of two `patches:`, so there is one to read.
+  const document = parseDocument(await fs.readFile(file, "utf8"), {
+    ...YAML_PARSE_OPTIONS,
+    uniqueKeys: false,
+  });
   assertYamlParsed(document, file, "Kustomization");
   return asMap(documentToPlain(document));
 };

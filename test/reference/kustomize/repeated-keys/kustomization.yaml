@@ -1,0 +1,10 @@
+resources: [../_base]
+images:
+  - name: acme/api
+    newName: lost.acme.org/api
+images:
+  - name: postgres
+    newTag: "17"
+    newTag: "18"
+namePrefix:
+namePrefix: shop-
