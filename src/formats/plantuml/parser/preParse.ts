@@ -788,6 +788,7 @@ const PLANTUML_NATIVE_LEADERS = [
   "allow_mixing",
   "newpage",
   "remove",
+  "restore",
   "mainframe",
   "url",
   String.raw`(?:left[ \t]+to[ \t]+right|top[ \t]+to[ \t]+bottom)[ \t]+direction`,
@@ -852,21 +853,43 @@ const PLANTUML_ELEMENT_RE = new RegExp(
   String.raw`^[ \t]*(?:${PLANTUML_ELEMENTS.join("|")})\b(?![ \t]*\()`,
 );
 
+/** `[component]`, `() interface` / `() "interface"` and `:actor:`, alone or
+ *  at the start of a line. */
+const PLANTUML_SHORTHAND_RE =
+  /^[ \t]*(?:\[[^\]\r\n]+\]|\(\)[ \t]*["\p{L}\p{N}_]|:[^:\r\n]+:)/u;
+
 /** A native arrow between two PlantUML elements: `a --> b : x`,
  *  `a -[hidden]-> b`, `a .. b`. The text before the arrow must be one
  *  operand — a word or a quoted name, no parens, quotes or commas — so
  *  a C4 macro call (`Rel(a, b, "x-->y")`) never matches. Scanned by
  *  hand: a regex with optional arrow heads around the operand
  *  backtracks badly on a long line. */
-const ARROW_MARK_RE =
-  /--|\.\.|->|<-|-\[|\]-|[-.](?:left|right|up|down|le|ri|do|[lrud])[-.]/;
+const ARROW_DIRECTION = "(?:left|right|up|down|le|ri|do|[lrud])";
+const ARROW_MARK_RE = new RegExp(
+  [
+    String.raw`([-.=~])(?:\1|[>[]|${ARROW_DIRECTION}[-.=~])`,
+    "<[-.=~]",
+    String.raw`\]-`,
+    String.raw`(?<=\s)-(?=\s)`,
+  ].join("|"),
+);
 const OPERAND_RE = /^(?:"[^"\r\n]*"|[^\s("',]+)$/;
-const isNativeArrow = (line: string): boolean => {
+
+interface NativeArrow {
+  /** The operand on the left. */
+  readonly from: string;
+  /** Where the body of the arrow starts, its head left out. */
+  readonly at: number;
+}
+const nativeArrow = (line: string): NativeArrow | undefined => {
   const mark = ARROW_MARK_RE.exec(line);
-  if (!mark) return false;
+  if (!mark) return undefined;
   let start = mark.index;
-  while (start > 0 && "<*#+^}|-.".includes(line[start - 1])) start--;
-  return OPERAND_RE.test(line.slice(0, start).trim());
+  while (start > 0 && "<*#+^}|-.=~".includes(line[start - 1])) start--;
+  // `a o--> b`: a letter is a head only when it stands apart.
+  if (/\s[ox]$/.test(line.slice(Math.max(0, start - 2), start))) start--;
+  const from = line.slice(0, start).trim();
+  return OPERAND_RE.test(from) ? { from, at: mark.index } : undefined;
 };
 
 /** `<style>` … `</style>` CSS-like block (may sit on one line). */
@@ -1006,22 +1029,22 @@ const openBraceDepth = (line: string): number => {
   return depth;
 };
 
-const ARROW_DIRECTION_RE =
-  /([-.])(?:left|right|up|down|le|ri|do|[lrud])(?=[-.])/u;
+const ARROW_DIRECTION_RE = new RegExp(
+  `([-.=~])${ARROW_DIRECTION}(?=[-.=~])`,
+  "u",
+);
 /** Arrow body, optional `x` / `o` head and `"1..*"` label, then a name. */
 const ARROW_TARGET_RE =
   /^[^\s\w"]*(?:[ox](?=\s))?\s*(?:"[^"]*"\s*)?([\p{L}\p{N}_]+)/u;
 
 /** Both ends of a plain `a --> b` arrow; hidden (layout) arrows have none. */
 const arrowEnds = (line: string): readonly [string, string] | undefined => {
-  const mark = ARROW_MARK_RE.exec(line);
-  if (!mark || line.includes("hidden")) return undefined;
-  const from = /^([\p{L}\p{N}_]+)[^\p{L}\p{N}_]*$/u.exec(
-    line.slice(0, mark.index).trim(),
-  );
+  const arrow = nativeArrow(line);
+  if (!arrow || line.includes("hidden")) return undefined;
+  const from = /^([\p{L}\p{N}_]+)[^\p{L}\p{N}_]*$/u.exec(arrow.from);
   const to = ARROW_TARGET_RE.exec(
     line
-      .slice(mark.index)
+      .slice(arrow.at)
       .replaceAll(/\[[^\]]*\]/g, "")
       .replace(ARROW_DIRECTION_RE, "$1"),
   );
@@ -1048,7 +1071,7 @@ export const plainArrowIssue = (
   let count = 0;
   let first: { line: string; offset: number } | undefined;
   for (const line of text.split("\n")) {
-    const ends = isNativeArrow(line) ? arrowEnds(line) : undefined;
+    const ends = arrowEnds(line);
     if (ends && aliases.has(ends[0]) && aliases.has(ends[1])) {
       count++;
       first ??= { line, offset };
@@ -1139,7 +1162,8 @@ export const stripPlantumlNative = (text: string): string => {
     if (
       PLANTUML_NATIVE_RE.test(line) ||
       PLANTUML_ELEMENT_RE.test(line) ||
-      isNativeArrow(line)
+      PLANTUML_SHORTHAND_RE.test(line) ||
+      nativeArrow(line)
     ) {
       // `skinparam rectangle {`, `sprite $x [8x4/16] {`: the body up to
       // the balancing `}` is host syntax too.
