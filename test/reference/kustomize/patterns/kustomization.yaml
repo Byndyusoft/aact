@@ -1,0 +1,6 @@
+resources: [../_base]
+images:
+  - name: (?i)ACME/[[:alnum:]]+
+    newName: registry.acme.org/api
+  - name: "*gres"
+    newTag: "17"

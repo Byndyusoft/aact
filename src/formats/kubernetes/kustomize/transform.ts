@@ -1,3 +1,4 @@
+import { imagePattern } from "./imagePattern";
 import type { JsonMap } from "./json";
 import { asList, asMap, asString, isMap, mapAt, stringMap } from "./json";
 import type { Resource } from "./resource";
@@ -168,27 +169,16 @@ const splitImage = (image: string): readonly [string, string] => {
 
 const CONTAINER_LISTS = new Set(["containers", "initContainers"]);
 
-/** Kustomize puts the name into a regular expression as it is; one that
- *  does not compile matches nothing. */
-const imagePattern = (name: string): RegExp | undefined => {
-  try {
-    return new RegExp(
-      `^${name}(:[a-zA-Z0-9_.{}-]*)?(@[a-zA-Z0-9]+([.+_-][a-zA-Z0-9]+)*:[a-zA-Z0-9_.{}-]*)?$`,
-    );
-  } catch {
-    return undefined;
-  }
-};
-
-/** One entry of `images:`. */
+/** One entry of `images:`. False when its name is no pattern for aact. */
 export const setImage = (
   resources: readonly Resource[],
   entry: unknown,
-): void => {
+): boolean => {
   // `newTag: 1.27` without quotes is a number.
   const { name, newName, digest, newTag, tagSuffix } = stringMap(entry);
-  const pattern = name ? imagePattern(name) : undefined;
-  if (!pattern) return;
+  if (!name) return true;
+  const pattern = imagePattern(name);
+  if (!pattern) return false;
   for (const { raw } of resources) {
     visitKeys(raw.spec, CONTAINER_LISTS, (container) => {
       const image = asString(container.image) ?? "";
@@ -203,6 +193,7 @@ export const setImage = (
       container.image = `${newName || current}${next}`;
     });
   }
+  return true;
 };
 
 export const applyLabelFields = (

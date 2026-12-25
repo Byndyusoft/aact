@@ -323,8 +323,42 @@ spec: { containers: [{ name: api, image: "${image}" }] }`,
     ["org/api:1", "{ name: api, newTag: '9' }", "org/api:1"],
     ["org/api:1", "{ name: 'org/[', newTag: '9' }", "org/api:1"],
     ["org/api:1", "{ newTag: '9' }", "org/api:1"],
+    // Patterns of Go, which JavaScript writes in another way or not at all.
+    ["org/api:1", "{ name: '*', newTag: '9' }", "org/api:9"],
+    ["org/api:1", "{ name: '*api', newTag: '9' }", "org/api:9"],
+    ["org/api:1", "{ name: '(?i)ORG/API', newTag: '9' }", "org/api:9"],
+    ["org/api:1", "{ name: '[[:alpha:]/]+', newTag: '9' }", "org/api:9"],
+    ["org/api:1", "{ name: '[^[:alpha:]]+', newTag: '9' }", "org/api:1"],
+    ["org/api:1", "{ name: '[]a-z/[]+', newTag: '9' }", "org/api:9"],
+    [
+      "org/api:1",
+      String.raw`{ name: '(?P<x>org)\/\w+', newTag: '9' }`,
+      "org/api:9",
+    ],
   ])("%s with %s", async (image, entry, expected) => {
     expect(await imageAfter(image, entry)).toBe(expected);
+  });
+
+  it.each([
+    "org/[",
+    "(?!x)org/api",
+    String.raw`\Aorg/api`,
+    "[[:^digit:]/]+",
+    String.raw`[\pL/]+`,
+    "a**",
+    "[z-a]",
+  ])("says that %s was not applied", async (name) => {
+    const { find, issues } = await build({
+      "kustomization.yaml": `resources: [d.yaml]\nimages: [{ name: '${name}', newTag: '9' }]`,
+      "d.yaml": DEPLOY,
+    });
+    expect(containersOf(find("Deployment"))[0]?.image).not.toContain(":9");
+    expect(issues).toEqual([
+      expect.objectContaining({
+        code: "kustomize-image-not-applied",
+        message: expect.stringContaining(`"${name}"`) as string,
+      }),
+    ]);
   });
 });
 

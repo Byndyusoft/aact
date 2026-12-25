@@ -176,7 +176,13 @@ class KustomizeBuild {
       addAnnotations(resources, stringMap(spec.commonAnnotations));
     }
     await this.patchList(spec.patchesJson6902, file, directory, resources);
-    for (const entry of asList(spec.images)) setImage(resources, entry);
+    for (const entry of asList(spec.images)) {
+      if (setImage(resources, entry)) continue;
+      this.warn(
+        "kustomize-image-not-applied",
+        `The images entry "${stringMap(entry).name}" in ${file} was not applied: its name is not a pattern aact can read.`,
+      );
+    }
   }
 
   private async accumulate(
