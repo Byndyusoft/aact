@@ -9,9 +9,10 @@ import {
   compileImageHeuristic,
   inferKindFromImage,
   looksLikeImage,
-  parseInterpolatedImage,
+  parseImage,
   technologyLabel,
 } from "../_shared/imageHeuristic";
+import { outsideReferences } from "../_shared/interpolate";
 import type { FormatOutput, GenerateIssue } from "../types";
 
 /**
@@ -165,13 +166,21 @@ const renamedModels = (
   ];
 };
 
+/** Keys whose value is an image or an AI model: a literal `$` has no
+ *  place in one, so there a reference is a variable. */
+const REFERENCE_KEYS = new Set(["image", "model"]);
+
 /** Compose reads `$` in any value as a variable; `$$` is a literal one. */
-const escapeDollars = (node: unknown): unknown => {
-  if (typeof node === "string") return node.replaceAll("$", "$$$$");
+const escapeDollars = (node: unknown, key?: string): unknown => {
+  if (typeof node === "string") {
+    return key !== undefined && REFERENCE_KEYS.has(key)
+      ? outsideReferences(node, (text) => text.replaceAll("$", "$$$$"))
+      : node.replaceAll("$", "$$$$");
+  }
   if (Array.isArray(node)) return node.map((item) => escapeDollars(item));
   if (!node || typeof node !== "object") return node;
   return Object.fromEntries(
-    Object.entries(node).map(([key, value]) => [key, escapeDollars(value)]),
+    Object.entries(node).map(([k, value]) => [k, escapeDollars(value, k)]),
   );
 };
 
@@ -378,7 +387,9 @@ const buildModelsBlock = (
  */
 const inferImage = (el: Element): string | undefined => {
   const tech = el.technology?.trim();
-  return tech && looksLikeImage(tech) ? tech.toLowerCase() : undefined;
+  return tech && looksLikeImage(tech)
+    ? outsideReferences(tech, (text) => text.toLowerCase())
+    : undefined;
 };
 
 const DEFAULT_HEURISTIC = compileImageHeuristic();
@@ -438,7 +449,7 @@ const buildLabels = (
   }
   // The loader derives technology from the image; pin it whenever that
   // would not give it back exactly (case, a bare label, no image).
-  const parsed = parseInterpolatedImage(image ?? "");
+  const parsed = parseImage(image ?? "");
   if (
     el.technology !== undefined &&
     el.technology !== technologyLabel(parsed)

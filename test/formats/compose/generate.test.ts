@@ -138,7 +138,13 @@ describe("compose generate — literal $", () => {
     });
     const { content } = generate({ ...source, workspace: { name: "$hop" } })
       .files[0];
-    expect(content.replaceAll("$$", "")).not.toContain("$");
+    // An image and a model may hold a variable, nothing else does.
+    expect(
+      content
+        .replaceAll("$$", "")
+        .replaceAll("image: org/api:$v", "")
+        .replaceAll("model: ai/$x", ""),
+    ).not.toContain("$");
 
     const dir = await mkdtemp(path.join(tmpdir(), "aact-dollar-"));
     const file = path.join(dir, "compose.yml");
@@ -153,6 +159,48 @@ describe("compose generate — literal $", () => {
       tags: ["$paid"],
       link: "https://x/?$q=1",
     });
+  });
+});
+
+describe("compose generate — variables in an image", () => {
+  it.each([
+    ["reg/api:${TAG}", "reg/api:${TAG}"],
+    ["$REG/Api:$TAG", "$REG/api:$TAG"],
+    ["${REG:-Docker.io}/api", "${REG:-Docker.io}/api"],
+    // No references.
+    ["reg/api:$5", "reg/api:$$5"],
+    ["reg/api:${a-}${x!}", "reg/api:${a-}$${x!}"],
+  ])("writes %s as a reference and loads it back", async (tech, image) => {
+    const { content } = generate(
+      makeModel({ elements: [{ name: "api", technology: tech }] }),
+    ).files[0];
+    const { services } = YAML.parse(content) as {
+      services: Record<string, { image: string }>;
+    };
+    expect(services.api.image).toBe(image);
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-image-"));
+    const file = path.join(dir, "compose.yml");
+    await writeFile(file, content);
+    const { model } = await load(file);
+    expect(model.elements.api.technology).toBe(tech);
+    expect(generate(model).files[0].content).toContain(`image: ${image}`);
+  });
+
+  it("writes them in the reference of an AI model, too", () => {
+    const { content } = generate(
+      makeModel({
+        elements: [
+          {
+            name: "llm",
+            kind: "System",
+            external: true,
+            technology: "AI model",
+            description: "ai/${MODEL}:$5",
+          },
+        ],
+      }),
+    ).files[0];
+    expect(content).toContain("model: ai/${MODEL}:$$5");
   });
 });
 

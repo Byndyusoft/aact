@@ -70,3 +70,16 @@ export const interpolate = (
     if (operator?.endsWith("-")) return word;
     return hide(value ?? unset(operator ? `\${${name}}` : raw));
   });
+
+const WHOLE_REFERENCE_RE =
+  /(\$(?:[a-z_]\w*|\{[a-z_]\w*(?::?[-?+][^{}$]*)?\}))/iu;
+
+/** Apply `change` to the text around `$NAME`, `${NAME}`, `${NAME:-x}`. */
+export const outsideReferences = (
+  input: string,
+  change: (text: string) => string,
+): string =>
+  input
+    .split(WHOLE_REFERENCE_RE)
+    .map((part, i) => (i % 2 === 0 ? change(part) : part))
+    .join("");
