@@ -90,6 +90,10 @@ interface Identifiers {
   readonly ref: (name: string) => string;
 }
 
+interface Naming extends Identifiers {
+  readonly groupSeparator: string;
+}
+
 /**
  * @param names every declared name, synthetic scopes included.
  * @param parents each name's enclosing DSL element (groups are not
@@ -319,8 +323,8 @@ const COMPONENT_KINDS: ReadonlySet<Element["kind"]> = new Set([
  * The DSL nests strictly: `model` holds people and software systems, a
  * `softwareSystem` holds containers, a `container` holds components,
  * and a component holds nothing. A `group { … }` may wrap members of
- * any of those scopes, but cannot nest in another group (without a
- * `structurizr.groupSeparator`). Real Structurizr rejects anything
+ * any of those scopes. One inside another is a single group whose name has
+ * both, joined by the `structurizr.groupSeparator` of the model. Real Structurizr rejects anything
  * else, so the Model tree is first fitted into that shape:
  *
  *   - a System boundary at model level becomes a `softwareSystem`, a
@@ -353,7 +357,8 @@ type DslNode =
 
 interface Placed {
   readonly node: DslNode;
-  readonly group: string | undefined;
+  /** The groups around it, outermost first. */
+  readonly group: readonly string[];
   /** Declared name, unique among the scope's members. */
   readonly label: string;
 }
@@ -366,8 +371,6 @@ interface Scope {
   readonly name: string | undefined;
   readonly boundary: Boundary | undefined;
   readonly label: string;
-  /** Group the scope's own declaration sits in. */
-  readonly group: string | undefined;
   readonly members: Placed[];
   /** Member names taken so far — the DSL requires them unique. */
   readonly labels: Set<string>;
@@ -386,10 +389,7 @@ interface Placement {
 }
 
 const groupOf = (properties: Element["properties"]): string | undefined =>
-  properties?.group;
-
-const joinGroup = (path: readonly string[]): string | undefined =>
-  path.length === 0 ? undefined : path.join("/");
+  properties?.group?.trim() || undefined;
 
 const place = (model: Model): Placement => {
   const taken = new Set(
@@ -415,7 +415,6 @@ const place = (model: Model): Placement => {
       name: undefined,
       boundary: undefined,
       label: "",
-      group: undefined,
       members: [],
       labels: new Set(),
       synthetic: undefined,
@@ -463,14 +462,13 @@ const place = (model: Model): Placement => {
           name,
           boundary: undefined,
           label: uniqueLabel(s, wanted, name),
-          group: undefined,
           members: [],
           labels: new Set(),
           synthetic: undefined,
         };
         s.members.push({
           node: { type: "scope", scope: synthetic },
-          group: undefined,
+          group: [],
           label: synthetic.label,
         });
         declare(name, s);
@@ -487,10 +485,8 @@ const place = (model: Model): Placement => {
   const effectiveGroup = (
     path: readonly string[],
     own: string | undefined,
-  ): string | undefined =>
-    joinGroup(
-      own === undefined || own === joinGroup(path) ? path : [...path, own],
-    );
+  ): readonly string[] =>
+    own === undefined || own === path.join("/") ? path : [...path, own];
 
   const placeElement = (
     element: Element,
@@ -520,9 +516,10 @@ const place = (model: Model): Placement => {
       (boundary.kind === "Container" && scope.level <= 1);
     if (!real) {
       out.flattened.push(boundary.name);
-      const inner = effectiveGroup(path, own);
-      const childPath = [...(inner ? [inner] : []), boundary.label];
-      placeChildren(boundary, scope, childPath);
+      placeChildren(boundary, scope, [
+        ...effectiveGroup(path, own),
+        boundary.label,
+      ]);
       return;
     }
     const level = boundary.kind === "System" ? 0 : 1;
@@ -535,7 +532,6 @@ const place = (model: Model): Placement => {
       name: boundary.name,
       boundary,
       label: uniqueLabel(target, boundary.label, boundary.name),
-      group,
       members: [],
       labels: new Set(),
       synthetic: undefined,
@@ -640,7 +636,7 @@ const emitElement = (
   element: Element,
   label: string,
   depth: number,
-  ids: Identifiers,
+  ids: Naming,
 ): readonly string[] => {
   const pad = INDENT.repeat(depth);
   const id = ids.declare(element.name);
@@ -676,7 +672,7 @@ const emitElement = (
 const emitScope = (
   scope: Scope,
   depth: number,
-  ids: Identifiers,
+  ids: Naming,
 ): readonly string[] => {
   const pad = INDENT.repeat(depth);
   const keyword = SCOPE_KEYWORD[scope.level as 1 | 2];
@@ -710,7 +706,7 @@ const emitScope = (
 const emitPlaced = (
   placed: Placed,
   depth: number,
-  ids: Identifiers,
+  ids: Naming,
 ): readonly string[] =>
   placed.node.type === "element"
     ? emitElement(placed.node.element, placed.label, depth, ids)
@@ -721,19 +717,20 @@ const emitPlaced = (
 const emitMembers = (
   members: readonly Placed[],
   depth: number,
-  ids: Identifiers,
+  ids: Naming,
 ): readonly string[] => {
   const pad = INDENT.repeat(depth);
   const lines: string[] = [];
   const groups = new Map<string, Placed[]>();
   for (const m of members) {
-    if (m.group === undefined) {
+    if (m.group.length === 0) {
       lines.push(...emitPlaced(m, depth, ids));
       continue;
     }
-    const list = groups.get(m.group) ?? [];
+    const name = m.group.join(ids.groupSeparator);
+    const list = groups.get(name) ?? [];
     list.push(m);
-    groups.set(m.group, list);
+    groups.set(name, list);
   }
   for (const [name, placed] of groups) {
     lines.push(`${pad}group ${quote(name)} {`);
@@ -743,11 +740,28 @@ const emitMembers = (
   return lines;
 };
 
+const groupsIn = (members: readonly Placed[]): (readonly string[])[] =>
+  members.flatMap(({ node, group }) => [
+    group,
+    ...(node.type === "scope" ? groupsIn(node.scope.members) : []),
+  ]);
+
+/** One that no group name has. */
+const separatorFor = (names: readonly string[]): string => {
+  const isFree = (separator: string): boolean =>
+    names.every((name) => !name.includes(separator));
+  const known = ["/", "|", ">", "~"].find((s) => isFree(s));
+  if (known) return known;
+  let longer = "//";
+  while (!isFree(longer)) longer += "/";
+  return longer;
+};
+
 const emitRelation = (
   fromName: string,
   relation: Relation,
   depth: number,
-  ids: Identifiers,
+  ids: Naming,
 ): readonly string[] => {
   const pad = INDENT.repeat(depth);
   const tags = userTagsForRelation(relation);
@@ -864,7 +878,11 @@ export const generate = (
   ].join(" ");
 
   const placement = place(model);
-  const ids = planIdentifiers(placement.names, placement.parents);
+  const groups = groupsIn(placement.root.members);
+  const ids: Naming = {
+    ...planIdentifiers(placement.names, placement.parents),
+    groupSeparator: separatorFor(groups.flat()),
+  };
   // Relationships at model scope. Reference accepts cross-scope
   // relations as long as both endpoints are declared and rejects a
   // second one with the same description between the same pair.
@@ -902,6 +920,18 @@ export const generate = (
     "",
     ...(ids.hierarchical ? [`${INDENT}!identifiers hierarchical`, ""] : []),
     `${INDENT}model {`,
+    // Without it Structurizr shows nested groups as one with a long name.
+    ...(groups.some((path) => path.length > 1)
+      ? emitBodyLines(
+          {
+            tags: [],
+            props: extractProperties({
+              "structurizr.groupSeparator": ids.groupSeparator,
+            }),
+          },
+          2,
+        )
+      : []),
     ...emitMembers(placement.root.members, 2, ids),
     ...(relationLines.length > 0 ? ["", ...relationLines] : []),
     `${INDENT}}`,

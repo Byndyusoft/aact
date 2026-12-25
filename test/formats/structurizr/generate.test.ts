@@ -1033,3 +1033,42 @@ describe("Structurizr generator — groups of one name", () => {
     expect(again.boundaries.s.properties).toEqual({ group: "Payments" });
   });
 });
+
+describe("Structurizr generator — boundaries in boundaries", () => {
+  const nested = (outer: string, inner: string) =>
+    makeModel({
+      elements: [{ name: "a", kind: "System" }],
+      boundaries: [
+        {
+          name: "o",
+          label: outer,
+          kind: "Enterprise",
+          boundaryNames: ["i"],
+        },
+        { name: "i", label: inner, kind: "Enterprise", elementNames: ["a"] },
+      ],
+      rootBoundaryNames: ["o"],
+    });
+
+  it.each([
+    ["Sales", "Orders", "/"],
+    ["Sales/EU", "Orders", "|"],
+    ["a/b|c", "d>e~f", "//"],
+  ])("declares the separator of %s and %s", (outer, inner, separator) => {
+    const text = generate(nested(outer, inner)).files[0].content;
+    expect(text).toContain(`"structurizr.groupSeparator" "${separator}"`);
+    const { model, parseErrors } = parseSource(text, "out.dsl");
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a.properties).toEqual({
+      group: `${outer}${separator}${inner}`,
+    });
+    expect(model.workspace).toBeUndefined();
+  });
+
+  it("declares none for groups that are not nested", () => {
+    const model = makeModel({
+      elements: [{ name: "a", kind: "System", properties: { group: "x/y" } }],
+    });
+    expect(generate(model).files[0].content).not.toContain("groupSeparator");
+  });
+});
