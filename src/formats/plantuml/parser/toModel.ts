@@ -48,7 +48,7 @@ import type {
 import { buildModel } from "../../../model";
 import { parseBoundaryMacro, parseC4MacroKind } from "../../_shared/c4Mapping";
 import { boundaryRoleByName } from "../../_shared/kindHeuristics";
-import { parseCsvTags } from "../../_shared/tags";
+import { parsePlantumlTags } from "../../_shared/tags";
 import type { LoadResult } from "../../types";
 import type {
   ArgumentValue,
@@ -240,7 +240,7 @@ const buildElement = (
     external: kindInfo.external,
     description,
     technology,
-    tags: parseCsvTags(tagsRaw),
+    tags: parsePlantumlTags(tagsRaw),
     sprite,
     relations: [],
     link,
@@ -335,7 +335,7 @@ const buildBoundary = (
     macro.positionals[descrIdx],
   );
 
-  const tags = parseCsvTags(tagsRaw);
+  const tags = parsePlantumlTags(tagsRaw);
   // C4-PlantUML has no `ContainerDb` with contents: go by the name. Around
   // whole containers a `Container_Boundary` is a grouping, not one of them.
   const role =
@@ -432,7 +432,7 @@ const buildRelations = (
     to,
     description: label || undefined,
     technology,
-    tags: parseCsvTags(tagsRaw),
+    tags: parsePlantumlTags(tagsRaw),
     sprite,
     link,
     properties: c4Descr ? { "plantuml.descr": c4Descr } : undefined,
