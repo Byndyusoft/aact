@@ -208,11 +208,12 @@ class Evaluator {
   }
 
   private single(expression: string): Selection {
+    // In the order of the reference: an arrow counts before `element.tag==`.
     return (
-      this.elementAttribute(expression) ??
-      this.relationAttribute(expression) ??
       this.whole(expression) ??
       this.arrow(expression) ??
+      this.elementAttribute(expression) ??
+      this.relationAttribute(expression) ??
       this.identifier(expression)
     );
   }

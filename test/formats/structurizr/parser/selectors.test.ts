@@ -88,6 +88,11 @@ describe("Structurizr selectors — expressions", () => {
     ["api->", ["api", "db", "mail"]],
     ["->api->", ["api", "db", "mail", "web"]],
     ["->element.tag==Core->", ["api", "db", "mail", "web"]],
+    // An arrow counts before the value of an attribute.
+    ["element.type==Component->", ["card"]],
+    ["element.technology==Go->", ["api", "card", "db", "mail"]],
+    ["->element.parent==shop->", ["api", "db", "mail", "pay", "user", "web"]],
+    ["element!=api->", ["box", "card", "ops", "pay", "shop", "user", "web"]],
     ["crew", ["ops"]],
   ])("%s", (expression, names) => {
     expect(tagged(expression)).toEqual(names);
@@ -106,6 +111,8 @@ describe("Structurizr selectors — expressions", () => {
     ["relationship.properties[kind]==smtp", ["api->mail"]],
     ["relationship.source==api", ["api->db", "api->mail"]],
     ["relationship.destination==element.tag==Core", ["web->api"]],
+    ["element.parent==shop -> element.parent==shop", ["api->db", "web->api"]],
+    ["element.type==person->*", ["user->web"]],
     ["*->* && relationship.tag==Data", ["api->db"]],
     ["calls", ["user->web"]],
   ])("%s", (expression, edges) => {
