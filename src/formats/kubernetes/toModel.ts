@@ -142,7 +142,7 @@ const deriveElementName = (
   resolved: ResolvedOptions,
 ): string => {
   const annot = manifest.metadata.annotations;
-  return annot[resolved.annotations.element]?.trim() ?? manifest.metadata.name;
+  return annot[resolved.annotations.element]?.trim() || manifest.metadata.name;
 };
 
 /**

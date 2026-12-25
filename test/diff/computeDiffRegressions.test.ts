@@ -228,3 +228,24 @@ describe("computeDiff — absent vs empty optional text", () => {
     ]);
   });
 });
+
+describe("computeDiff — repeated tags", () => {
+  const tagged = (tags: string[]) =>
+    makeModel({ elements: [{ name: "a", tags }] });
+
+  const changes = (before: string[], after: string[]) =>
+    computeDiff(tagged(before), tagged(after), SIDE, SIDE).changes;
+
+  it("sees a tag that takes the place of a repeated one", () => {
+    expect(changes(["x", "x"], ["x", "y"])).toEqual([
+      expect.objectContaining({
+        action: "modified",
+        fields: [expect.objectContaining({ field: "tags", added: ["y"] })],
+      }),
+    ]);
+  });
+
+  it("a repeated tag alone is no change", () => {
+    expect(changes(["x", "x"], ["x"])).toEqual([]);
+  });
+});

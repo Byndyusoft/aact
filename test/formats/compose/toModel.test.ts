@@ -517,3 +517,30 @@ describe("toModel — workspace + edge cases", () => {
     expect(model.elements.api.sourceLocation?.file).toBe(DEFAULT_ENTRY);
   });
 });
+
+describe("toModel — small label mistakes", () => {
+  it("an empty link on a provider is no link", () => {
+    const { model } = runToModel(`services:
+  ai:
+    provider: { type: model }
+    labels: { aact.link: "" }
+`);
+    expect(model.elements.ai).not.toHaveProperty("link");
+  });
+
+  it("says that a label written as a mapping in a list is not a string", () => {
+    const { issues } = runToModel(`services:
+  web:
+    image: nginx
+    labels:
+      - aact.kind: Container
+`);
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        code: "malformed-label",
+        message:
+          'Service "web" label entry [0] is not a string and was skipped — write it as "KEY=VALUE"',
+      }),
+    );
+  });
+});

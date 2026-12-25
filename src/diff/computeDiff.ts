@@ -115,17 +115,6 @@ const aggregateSeverity = (fields: readonly FieldChange[]): ChangeSeverity => {
 
 const normTech = (t: string | undefined): string => (t ?? "").trim();
 
-const stringArraysEqual = (
-  a: readonly string[] | undefined,
-  b: readonly string[] | undefined,
-): boolean => {
-  const aa = a ?? [];
-  const bb = b ?? [];
-  if (aa.length !== bb.length) return false;
-  const setB = new Set(bb);
-  return aa.every((x) => setB.has(x));
-};
-
 const setDelta = (
   before: readonly string[] | undefined,
   after: readonly string[] | undefined,
@@ -446,8 +435,8 @@ const listChange = (
   before: readonly string[],
   after: readonly string[],
 ): FieldChange[] => {
-  if (stringArraysEqual(before, after)) return [];
   const { added, removed } = setDelta(before, after);
+  if (added.length === 0 && removed.length === 0) return [];
   return [
     {
       field,

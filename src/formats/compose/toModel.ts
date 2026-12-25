@@ -407,7 +407,7 @@ const processService = (
       kind: "loader-warning",
       source: "compose",
       code: "malformed-label",
-      message: `Service "${ctx.rawName}" label entry [${i}] is missing "=" and was skipped`,
+      message: `Service "${ctx.rawName}" label entry [${i}] is not a string and was skipped — write it as "KEY=VALUE"`,
       element: ctx.rawName,
     });
   }
@@ -427,7 +427,7 @@ const processService = (
         description: labelsMap.map[resolved.labels.description] ?? "",
         provider: ctx.service.provider,
         extraTags: parseCsvTags(labelsMap.map[resolved.labels.tags] ?? ""),
-        link: labelsMap.map[resolved.labels.link],
+        link: labelsMap.map[resolved.labels.link] || undefined,
         sourceLocation: ctx.serviceLocation,
       },
       resolved,
