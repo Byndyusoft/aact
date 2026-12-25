@@ -155,6 +155,48 @@ describe("compose overrides", () => {
     expect(targets("api")).toEqual(["queue"]);
   });
 
+  it("merges the attributes of a models entry", async () => {
+    const files = {
+      "compose.yaml": `include: [inc.yaml]
+services: { api: { image: x } }
+models:
+  own: { model: ai/own, context_size: 10 }
+  both: { context_size: 20 }
+  over: { model: ai/over }
+  gone: { model: ai/gone }`,
+      "inc.yaml": `services: { i: { image: i } }
+models:
+  both: { model: ai/inc }
+  over: { model: ai/lost }
+  inc: { model: ai/only }`,
+      "o.yaml": `models:
+  own: { context_size: 20 }
+  over: !override { model: ai/new }
+  inc:
+  gone: { model: !reset null }`,
+    };
+    const descriptions = async (options?: ComposeLoadOptions) => {
+      const { model } = await loadFiles(files, options);
+      return ["own", "both", "over", "inc", "gone"].map(
+        (name) => model.elements[name].description,
+      );
+    };
+    expect(await descriptions()).toEqual([
+      "ai/own",
+      "ai/inc",
+      "ai/over",
+      "ai/only",
+      "ai/gone",
+    ]);
+    expect(await descriptions({ overrides: ["o.yaml"] })).toEqual([
+      "ai/own",
+      "ai/inc",
+      "ai/new",
+      "ai/only",
+      "",
+    ]);
+  });
+
   it("fails when an override file is missing", async () => {
     await expect(
       loadFiles({ "compose.yaml": BASE }, { overrides: ["nope.yaml"] }),

@@ -42,12 +42,12 @@ const mergeFiles = (
   resolved: ResolvedServices | undefined,
 ): {
   readonly services: Record<string, ParsedService>;
-  readonly models: Record<string, ParsedAiModel>;
+  readonly models: Record<string, ParsedAiModel | null>;
   readonly name?: string;
   readonly version?: string;
 } => {
   const services: Record<string, ParsedService> = {};
-  const models: Record<string, ParsedAiModel> = {};
+  const models: Record<string, ParsedAiModel | null> = {};
   let name: string | undefined;
   let version: string | undefined;
   for (const file of files) {
@@ -457,7 +457,7 @@ const processModel = (
   files: readonly IncludedFile[],
   lookup: FileLookup,
   modelName: string,
-  modelDef: ParsedAiModel,
+  modelDef: ParsedAiModel | null,
   resolved: ResolvedOptions,
 ): Element => {
   const origin = findOrigin(files, "models", modelName);

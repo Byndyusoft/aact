@@ -150,6 +150,21 @@ const mergeServices = (
   };
 };
 
+/** Attributes of a `models:` entry over those of the same one below. */
+const mergeModels = (
+  base: ParsedAiModel | null,
+  own: ParsedAiModel | null,
+  tagLookup: (attribute: string) => string | undefined,
+): ParsedAiModel | null => {
+  if (!base) return own;
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(own ?? {})) {
+    if (isReset(tagLookup(key))) delete merged[key];
+    else if (value != null) merged[key] = value;
+  }
+  return merged as unknown as ParsedAiModel;
+};
+
 interface ExtendsTarget {
   readonly service: string;
   readonly file?: string;
@@ -356,7 +371,7 @@ interface Layer {
 
 interface AiModelLayer {
   readonly file: IncludedFile;
-  readonly model: ParsedAiModel;
+  readonly model: ParsedAiModel | null;
 }
 
 /**
@@ -386,7 +401,9 @@ class ProjectMerger {
       for (const [name, own] of above.services) {
         services.set(name, this.#over(services.get(name), own, file, name));
       }
-      for (const [name, model] of above.models) models.set(name, model);
+      for (const [name, own] of above.models) {
+        models.set(name, this.#modelOver(models.get(name), own, file, name));
+      }
     }
     return { services, models };
   }
@@ -408,8 +425,9 @@ class ProjectMerger {
         const own = services.get(name);
         services.set(name, own ? this.#over(base, own, file, name) : base);
       }
-      for (const [name, model] of included.models) {
-        if (!models.has(name)) models.set(name, model);
+      for (const [name, base] of included.models) {
+        const own = models.get(name);
+        models.set(name, own ? this.#modelOver(base, own, file, name) : base);
       }
     }
     const layer = { services, models };
@@ -425,6 +443,19 @@ class ProjectMerger {
   ): ResolvedService {
     if (base === undefined || base === own) return own;
     return this.#resolver.override(base, own, { file, name });
+  }
+
+  #modelOver(
+    base: AiModelLayer | undefined,
+    own: AiModelLayer,
+    file: IncludedFile,
+    name: string,
+  ): AiModelLayer {
+    if (base === undefined || base === own) return own;
+    const model = mergeModels(base.model, own.model, (attribute) =>
+      this.#resolver.tagAt(file, "models", name, attribute),
+    );
+    return { file: own.file, model };
   }
 
   #declared(file: IncludedFile, section: "services" | "models"): string[] {

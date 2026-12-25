@@ -240,7 +240,7 @@ export interface ParsedService {
 
 /** Top-level `models:` — AI models declaration (Compose Spec 2026). */
 export interface ParsedAiModel {
-  readonly model: string;
+  readonly model?: string;
   readonly [other: string]: unknown;
 }
 
@@ -257,7 +257,8 @@ export interface ParsedComposeFile {
   readonly name?: string;
   readonly version?: string;
   readonly services?: Readonly<Record<string, ParsedService>>;
-  readonly models?: Readonly<Record<string, ParsedAiModel>>;
+  /** An entry left empty is `null`. */
+  readonly models?: Readonly<Record<string, ParsedAiModel | null>>;
   readonly include?: readonly ParsedIncludeEntry[];
   readonly [other: string]: unknown;
 }
