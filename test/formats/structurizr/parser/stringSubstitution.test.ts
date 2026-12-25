@@ -146,4 +146,32 @@ workspace {
       }),
     ]);
   });
+
+  it("ignores a declaration in a comment or a text block", () => {
+    const { model, parseErrors, issues } = parse(`workspace {
+  !const NAME "Live"
+  # !const NAME "Hash"
+  // !var NAME Slashes
+  /*
+  !const NAME "Block"
+  !const GONE "Block"
+  */
+  model {
+    a = softwareSystem "\${NAME}" """
+      !const NAME "Text"
+      """
+    b = softwareSystem B # !const NAME late
+    c = softwareSystem \${NAME} \${GONE}
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a?.label).toBe("Live");
+    expect(model.elements.c).toMatchObject({
+      label: "Live",
+      description: "\${GONE}",
+    });
+    expect(issues).toEqual([
+      expect.objectContaining({ code: "constant-not-declared" }),
+    ]);
+  });
 });

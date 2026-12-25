@@ -553,7 +553,10 @@ const preLexRewrite = (
       quoted: m[2],
     })),
   ].sort((x, y) => x.at - y.at);
+  const joinedAround = quoteFinder(joined);
   for (const declaration of declarations) {
+    // In a comment or a text block it is only text.
+    if (joinedAround(declaration.at) !== "") continue;
     const values = table.get(declaration.name);
     if (values) values.push(declaration);
     else table.set(declaration.name, [declaration]);
