@@ -197,6 +197,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   written**, as in Structurizr. They used to apply to the whole file.
   A `"""` text block loses its indentation and the lines of its quotes.
 - `diff` against a git ref starts one git process less.
+- `aact view` runs on Svelte Flow 2 and chokidar 6.
 
 ### Fixed
 
