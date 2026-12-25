@@ -279,7 +279,7 @@ describe("compose generate — variables in an image", () => {
   it.each([
     ["ai/$$x", "ai/$$x", ["model-dollar-ambiguous"]],
     ["ai/$$5", "ai/$$5", []],
-    ["ai/${M}", "ai/${M}", ["model-dollar-ambiguous"]],
+    ["ai/${M}", "ai/${M}", []],
     ["ai/x:${M:-2}", "ai/x:2", []],
   ])("keeps the AI model %s of a Compose file", async (from, to, codes) => {
     const dir = await mkdtemp(path.join(tmpdir(), "aact-model-"));

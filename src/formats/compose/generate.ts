@@ -217,8 +217,8 @@ const dollarIssues = (models: readonly Element[]): readonly GenerateIssue[] => {
   return [
     about(
       "model-dollar-ambiguous",
-      'Compose has no label on an AI model to say whether "$" starts a variable; "$NAME" is written as text, "${NAME}" as a variable',
-      (text) => outsideReferences(text, doubleDollars) !== doubleDollars(text),
+      'Compose has no label on an AI model to say whether "$NAME" is a variable; it is written as text, a variable has to be "${NAME}"',
+      (text) => WITH_REFERENCES.model(text) !== WITH_REFERENCES.image(text),
     ),
     about(
       "model-default-applied",
