@@ -130,7 +130,8 @@ const tagsIn = (stereotypes: string): string[] =>
     .map((tag) => tag.slice(0, tag.lastIndexOf(">>")));
 
 const NODE = /^\s*(?:rectangle|person|database|queue) "(.*)" (<<.*>>) as (\S+)/;
-const ARROW = /^\s*(\S+) (<<)?-\S*>> (\S+) ?(<<.*>>)? : \*\*(.*)$/;
+const ARROW =
+  /^\s*(\S+) (<<)?[-.]\S*>> (\S+) ?(<<.*>>)? : (?:\*\*(.*)|<size:0>\.<\/size>)$/;
 
 /** What the C4 macros drew, read back from the expanded diagram. */
 const plantuml = (): void => {
@@ -156,7 +157,7 @@ const plantuml = (): void => {
       }
       const arrow = ARROW.exec(line);
       if (arrow) {
-        const [, from, isBoth, to, stereotypes, drawn] = arrow;
+        const [, from, isBoth, to, stereotypes, drawn = ""] = arrow;
         const text = {
           ...textsIn(drawn.replace("**", "")),
           tags: tagsIn(stereotypes ?? ""),

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { joinPieces } from "../../../src/formats/_shared/includeMap";
 import { load } from "../../../src/formats/plantuml/load";
+import { parseSource } from "../../../src/formats/plantuml/parser";
 import { preprocess } from "../../../src/formats/plantuml/preprocess";
 import type { SourceLocation } from "../../../src/model";
 
@@ -812,6 +813,78 @@ describe("PlantUML preprocessor — named beside positional arguments", () => {
   it("leaves a call with too many arguments alone", () => {
     expect(expand('C("x", "y", "z", $b="w")')).toEqual([
       'C("x", "y", "z", $b="w")',
+    ]);
+  });
+});
+
+describe("PlantUML preprocessor — helpers of the C4 library", () => {
+  const helper = (call: string) =>
+    expand("!procedure P($a)", call, "!endprocedure", 'P("x")');
+
+  it.each([
+    [
+      '$getRel("-->>", $a, "b", "l", "", "", "", "", "")',
+      'Rel($from="x", $to="b", $label="l")',
+    ],
+    [
+      '$getRel($up("<<..","..>>"), $a, "b", "l", "t", "d", "s", "a+b", "u")',
+      'BiRel($from="x", $to="b", $label="l", $techn="t", $descr="d", $sprite="s", $tags="a+b", $link="u")',
+    ],
+    [
+      '$getRel("<<--", $a, "b", "", "", "", "", "", "")',
+      'Rel_Back($from="x", $to="b")',
+    ],
+    [
+      '$getElementLine("queue", "external_component", $a, "l", "t", "", "", "", "")',
+      'ComponentQueue_Ext($alias="x", $label="l", $techn="t")',
+    ],
+    [
+      '$getElementLine("rectangle", "person", $a, "l", "t", "d", "", "", "")',
+      'Person($alias="x", $label="l", $type="t", $descr="d")',
+    ],
+    [
+      '$getElementLine("database", "file_system", $a, "l", "", "", "", "v", "")',
+      'SystemDb($alias="x", $label="l", $tags="file_system+v")',
+    ],
+  ])("reads %s", (call, macro) => {
+    expect(helper(call)).toEqual([macro]);
+  });
+
+  it("keeps a macro of the same name", () => {
+    expect(
+      expand("!procedure $getRel($a)", "own $a", "!endprocedure", "$getRel(5)"),
+    ).toEqual(["own 5"]);
+  });
+
+  it("names the calls it leaves out", () => {
+    const lines = [
+      '$getElementLine("rectangle", "ecosystem", $a, "l (", "", "", "", "", "")',
+      '$getRel("-->>", $a, "b")',
+      '$getRel("-->>", $a, %getenv("B"), "l", "", "", "", "", "")',
+      '$getNode("n", "N")',
+    ];
+    const text = [
+      "@startuml",
+      "!procedure P($a)",
+      ...lines,
+      "!endprocedure",
+      'P("x")',
+      'Container(c, "C")',
+      "@enduml",
+    ].join("\n");
+    const run = preprocess(sourceOf(text), "x.puml");
+    const { model, parseErrors, preParseIssues } = parseSource(
+      run.source.text,
+      "x.puml",
+      run.unexpanded,
+    );
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["c"]);
+    expect(preParseIssues.map((i) => i.message.split(" was ")[0])).toEqual([
+      "Call to C4 library macro `$getElementLine`",
+      "Call to C4 library macro `$getRel`",
+      "Call to C4 library macro `$getRel`",
+      "Call to C4 library macro `$getNode`",
     ]);
   });
 });

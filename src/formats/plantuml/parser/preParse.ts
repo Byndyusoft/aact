@@ -72,6 +72,7 @@ import {
   bindArguments,
   C4_BOUNDARY_NAME,
   C4_ELEMENT_NAME,
+  C4_HELPERS,
   C4_LAYOUT_NAME,
   C4_RELATION_NAME,
   PROPERTY_PARAMS,
@@ -1532,7 +1533,7 @@ export const stripMacroCalls = (
     issues.push({
       kind: "info",
       category: "preprocessor",
-      message: `Call to user-defined macro \`${m[1]}\` was not expanded — anything it declares is not part of the model.`,
+      message: `Call to ${C4_HELPERS.has(m[1]) ? "C4 library" : "user-defined"} macro \`${m[1]}\` was not expanded — anything it declares is not part of the model.`,
       range: rangeOf(text, start, close + 1, file),
     });
     re.lastIndex = close + 1;

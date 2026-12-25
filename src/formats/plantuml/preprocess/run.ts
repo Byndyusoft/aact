@@ -103,6 +103,55 @@ const C4_FILES: readonly (readonly [macro: RegExp, file: RegExp])[] = [
   [/^/u, /C4/u],
 ];
 
+/** Helpers of the C4 library that draw a relation or an element. */
+const HELPER_PARAMS: Readonly<Partial<Record<string, readonly string[]>>> = {
+  $getRel: "direction from to label techn descr sprite tags link".split(" "),
+  $getElementLine:
+    "shape elementType alias label techn descr sprite tags link".split(" "),
+};
+
+/** `values` are those of the last parameters. */
+const callOf = (
+  macro: string,
+  params: readonly string[],
+  values: readonly string[],
+): string => {
+  const names = params.slice(-values.length);
+  const args = values.flatMap((value, i) => {
+    if (value === "" && i > 1) return [];
+    const isContext = /^(?:Person|System)/u.test(macro);
+    const name = isContext && names[i] === "techn" ? "type" : names[i];
+    return [`$${name}=${asC4Arg(value, false)}`];
+  });
+  return `${macro}(${args.join(", ")})`;
+};
+
+const relationMacro = (heads: string): string => {
+  if (!heads.includes("<<")) return "Rel";
+  return heads.includes(">>") ? "BiRel" : "Rel_Back";
+};
+
+/** `system_1C`, `external_container`: the word in the type of an element
+ *  tells its kind. A type of the user's own is a tag as well. */
+const elementMacro = (
+  shape: string,
+  type: string,
+): { readonly macro: string; readonly tag?: string } | undefined => {
+  const kind = /(?<![a-z])(?:person|system|container|component)(?![a-z])/iu
+    .exec(type)?.[0]
+    .toLowerCase();
+  if (kind === undefined) return undefined;
+  const isExternal = type.startsWith("external_");
+  const stores: Partial<Record<string, string>> = {
+    database: "Db",
+    queue: "Queue",
+  };
+  const store = kind === "person" ? "" : (stores[shape] ?? "");
+  const macro = `${kind[0].toUpperCase()}${kind.slice(1)}${store}${isExternal ? "_Ext" : ""}`;
+  const isOwn = type !== (isExternal ? `external_${kind}` : kind);
+  return isOwn ? { macro, tag: type } : { macro };
+};
+
 /** An include of the C4 library, whose functions are known by name. */
 const C4_INCLUDE_RE =
   /(?:^|[/<"'])C4(?:_(?:Context|Container|Component|Deployment|Dynamic|Sequence))?(?:\.puml)?(?=[?#!>"'\s]|$)/u;
@@ -620,10 +669,21 @@ export class Preprocessor implements ExpressionHost {
     }
     const atStart = text.slice(0, start).trim() === "";
     const open = atStart ? skipSpace(text, end) : end;
-    if (text[open] !== "(" || !this.callable(name)) return undefined;
+    if (text[open] !== "(") return undefined;
+    const isHelper = atStart && C4_HELPERS.has(name) && !this.macros.has(name);
+    if (!isHelper && !this.callable(name)) return undefined;
     const close = closingIndex(text, open);
     if (close === -1) return undefined;
     const args = splitArgs(text, open, close).map((a) => a.text);
+    if (isHelper) {
+      const macro = this.helperAsMacro(name, args);
+      if (macro === undefined) this.unexpanded.add(name);
+      return {
+        text: macro ?? text.slice(start, close + 1),
+        end: close + 1,
+        generated: true,
+      };
+    }
     try {
       const expanded = this.callText(name, args);
       return {
@@ -636,6 +696,36 @@ export class Preprocessor implements ExpressionHost {
       if (this.macros.has(name)) {
         this.unexpanded.add(name);
       }
+      return undefined;
+    }
+  }
+
+  /** The C4 macro that draws what a call of a library helper does, for the
+   *  macros of the source that call the helpers themselves. */
+  private helperAsMacro(
+    name: string,
+    args: readonly string[],
+  ): string | undefined {
+    const params = HELPER_PARAMS[name];
+    if (params?.length !== args.length) return undefined;
+    try {
+      const value = (arg: string): string =>
+        stringify(this.argument(arg, false));
+      if (name === "$getRel") {
+        // `$up("<<..", "..>>")` is not computed: only the heads matter.
+        const heads = stringify(this.lookup(args[0]) ?? args[0]);
+        return callOf(relationMacro(heads), params, args.slice(1).map(value));
+      }
+      const [shape, type, ...values] = args.map(value);
+      const element = elementMacro(shape, type);
+      if (element === undefined) return undefined;
+      if (element.tag !== undefined) {
+        const at = params.indexOf("tags") - 2;
+        values[at] = [element.tag, values[at]].filter(Boolean).join("+");
+      }
+      return callOf(element.macro, params, values);
+    } catch (error) {
+      if (!(error instanceof NotComputable)) throw error;
       return undefined;
     }
   }
