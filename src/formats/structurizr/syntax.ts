@@ -371,12 +371,22 @@ const withoutProse = (line: string): string =>
         /^"[\w.-]+"$/.test(text) ? text : '""',
       );
 
-const identifiersUsed = (source: string): ReadonlySet<string> => {
-  const used = new Set<string>();
-  const text = withoutComments(expandedText(source))
+const withoutTexts = (source: string): string =>
+  withoutComments(expandedText(source))
     .split("\n")
     .map(withoutProse)
     .join("\n");
+
+const identifiersDeclared = (source: string): ReadonlySet<string> =>
+  new Set(
+    [...withoutTexts(source).matchAll(/(?<![\w.-])([\w.-]+)[ \t]*=(?!=)/g)].map(
+      ([, name]) => name.toLowerCase(),
+    ),
+  );
+
+const identifiersUsed = (source: string): ReadonlySet<string> => {
+  const used = new Set<string>();
+  const text = withoutTexts(source);
   for (const [word] of text.matchAll(
     /(?<![\w.-])[\w.-]+(?![\w.-]|[ \t]*=(?!=))/g,
   )) {
@@ -435,4 +445,5 @@ export const structurizrDslSyntax: FormatSyntax = {
   impliesParentRelations: true,
   relationIdentifier,
   identifiersUsed,
+  identifiersDeclared,
 };

@@ -4,7 +4,8 @@ import type { FormatSyntax, RelationDeclOptions } from "../../formats/types";
 import type { Element, Model, Relation, SourceLocation } from "../../model";
 import { nestingOf } from "../../model";
 import type { FixContext, SourceEdit } from "../types";
-import { splitScopedName } from "./namingUtils";
+import type { NamingConvention } from "./namingUtils";
+import { joinName, splitScopedName } from "./namingUtils";
 import { isBefore } from "./sourceOrder";
 
 /**
@@ -230,6 +231,76 @@ export const isNameTaken = (model: Model, name: string): boolean => {
     ...Object.keys(model.elements),
     ...Object.keys(model.boundaries),
   ].some((n) => n.toLowerCase() === wanted);
+};
+
+/** Whether two names are one to the format: Structurizr ignores case. */
+export const isSameName = (
+  a: string,
+  b: string,
+  { syntax }: Pick<FixContext, "syntax">,
+): boolean =>
+  a === b ||
+  (syntax.impliesParentRelations === true &&
+    a.toLowerCase() === b.toLowerCase());
+
+/**
+ * `wanted`, or with a number when something outside the model has it: a
+ * group, a relation, a deployment node. For a name the model doesn't have
+ * (`isNameTaken`). A scoped one (`shop.db`) is only taken by an element.
+ */
+export const freeName = (
+  wanted: string,
+  convention: NamingConvention,
+  { model, declaredNames }: Pick<FixContext, "model" | "declaredNames">,
+): string => {
+  if (wanted.includes(".")) return wanted;
+  const declared = declaredNames?.() ?? new Set<string>();
+  let name = wanted;
+  let n = 1;
+  while (
+    declared.has(name.toLowerCase()) ||
+    (n > 1 && isNameTaken(model, name))
+  ) {
+    n += 1;
+    name = joinName(wanted, String(n), convention);
+  }
+  return name;
+};
+
+/** The system or container `name` is directly in. */
+export const parentOf = (model: Model, name: string): string | undefined =>
+  nestingOf(model)
+    .ancestorsOf(name)
+    .find((b) => model.boundaries[b]?.kind !== "Enterprise");
+
+/** Parent and label → who has it, built once per model. */
+const labelsOf = new WeakMap<Model, ReadonlyMap<string, string>>();
+const labelKey = (parent: string | undefined, label: string): string =>
+  JSON.stringify([parent ?? "", label.trim().toLowerCase()]);
+
+/**
+ * What is already called `label` where a new element next to `anchor`
+ * goes. Structurizr rejects two containers of one system (components of one
+ * container, systems) with the same name. It is likely what the fix is
+ * about to add, so the fix is withheld rather than numbered.
+ */
+export const siblingLabelled = (
+  label: string,
+  anchor: string,
+  { model, syntax }: Pick<FixContext, "model" | "syntax">,
+): string | undefined => {
+  if (!syntax.impliesParentRelations) return undefined;
+  let labels = labelsOf.get(model);
+  if (!labels) {
+    labels = new Map(
+      [
+        ...Object.values(model.elements),
+        ...Object.values(model.boundaries),
+      ].map((n) => [labelKey(parentOf(model, n.name), n.label), n.name]),
+    );
+    labelsOf.set(model, labels);
+  }
+  return labels.get(labelKey(parentOf(model, anchor), label));
 };
 
 /**

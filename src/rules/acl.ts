@@ -30,15 +30,19 @@ import {
 } from "./lib/elementRoles";
 import {
   distinctDescription,
+  freeName,
   insertLinesAfter,
   isNameable,
   isNameTaken,
   isRepeatedByParent,
+  isSameName,
   movedRelation,
   namelessWarning,
+  parentOf,
   parentsSay,
   replaceRelation,
   saysMoreThan,
+  siblingLabelled,
 } from "./lib/fixText";
 import {
   detectNamingConvention,
@@ -130,6 +134,8 @@ interface Plan {
   /** A new ACL is declared next to this caller, on its C4 level. */
   readonly anchor: Anchor;
   readonly acl: string;
+  /** What a new ACL is called. */
+  readonly label?: string;
   /** Existing ACL declaration, or `undefined` when the fix declares it. */
   readonly existing?: Located<Element>;
 }
@@ -388,7 +394,8 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
     };
 
     const plans: Plan[] = [];
-    const planned = new Set<string>();
+    const planned: string[] = [];
+    const labels = new Set<string>();
     const reuse = (
       external: Element,
       calls: readonly Call[],
@@ -431,10 +438,8 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
       // Structurizr takes `Ext_ACL` and `ext_acl` for one name.
       const clash =
         model.elements[wanted] ??
-        Object.values(model.elements).find(
-          (e) =>
-            ctx.syntax.impliesParentRelations &&
-            e.name.toLowerCase() === wanted.toLowerCase(),
+        Object.values(model.elements).find((e) =>
+          isSameName(e.name, wanted, ctx),
         );
       const acl = clash?.name ?? wanted;
       const isTaken = clash
@@ -446,22 +451,46 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
         );
         continue;
       }
-      if (planned.has(acl)) {
+      if (planned.some((name) => isSameName(name, acl, ctx))) {
         consola.warn(
           `fix acl: skipping ${externalName} — ${acl} is already planned for another external system`,
         );
         continue;
       }
-      planned.add(acl);
+      planned.push(acl);
       if (clash && hasLocation(clash)) {
         reuse(external, calls, clash);
       } else {
+        // Two foreign systems may have a container of the same name.
+        const parent = parentOf(model, anchor.name) ?? "";
+        const plain = `${external.label} ACL`;
+        const inParent = (text: string): string =>
+          JSON.stringify([parent, text.toLowerCase()]);
+        const label = labels.has(inParent(plain))
+          ? `${plain} (${externalName})`
+          : plain;
+        const namesake = siblingLabelled(label, anchor.name, ctx);
+        if (namesake !== undefined) {
+          consola.warn(
+            `fix acl: skipping ${externalName} — "${namesake}" is already called "${label}"; route ${calls.map((c) => c.consumer.name).join(", ")} through it, or rename it and re-run`,
+          );
+          continue;
+        }
+        if (ctx.syntax.impliesParentRelations) labels.add(inParent(label));
+        const name = freeName(acl, convention, ctx);
         const own = calls.filter(
           ({ consumer, rel }) =>
             !isRepeatedByParent("acl", rel, consumer, anchor.name, model) &&
-            !closesParentCycle(consumer, anchor, acl),
+            !closesParentCycle(consumer, anchor, name),
         );
-        if (own.length > 0) plans.push({ external, calls: own, anchor, acl });
+        if (own.length > 0)
+          plans.push({
+            external,
+            calls: own,
+            anchor,
+            acl: name,
+            label,
+          });
       }
     }
 
@@ -517,7 +546,7 @@ const buildFixes = (
       block(first, index).decls.push(
         syntax.containerDecl({
           name: plan.acl,
-          label: `${plan.external.label} ACL`,
+          label: plan.label ?? plan.acl,
           kind: aclKindFor(plan.anchor.kind),
           external: false,
           description: "",

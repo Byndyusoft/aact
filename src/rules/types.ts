@@ -134,6 +134,11 @@ export interface FixContext<O = unknown> {
    */
   readonly readingOrder?: (file: string, offset: number) => number | undefined;
   /**
+   * Lower-cased names the source declares, also of what is not in the model
+   * (`FormatSyntax.identifiersDeclared`).
+   */
+  readonly declaredNames?: () => ReadonlySet<string>;
+  /**
    * Options of other rules that are enabled, for a fix that must not trade
    * its violation for one of theirs. A rule that is off, or has no options,
    * is absent: its defaults apply.

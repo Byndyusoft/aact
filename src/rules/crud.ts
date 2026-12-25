@@ -37,11 +37,14 @@ import {
 import type { RewiredRelations } from "./lib/fixText";
 import {
   canRedirect,
+  freeName,
   insertLinesAfter,
   isNameable,
   isNameTaken,
+  isSameName,
   namelessWarning,
   redirectRelation,
+  siblingLabelled,
 } from "./lib/fixText";
 import {
   DEFAULT_RELAY_NAME_PATTERNS,
@@ -182,11 +185,6 @@ const canonicalRepoTag = (
   const tags = options?.repoTags ?? DEFAULT_REPO_TAGS;
   return tags.find((tag) => tag.toLowerCase() !== RELAY_TAG) ?? tags.at(0);
 };
-
-/** Whether a new repo of this name, tagged as one, counts as a repo. */
-const canBeRepo = (name: string, options: CrudOptions | undefined): boolean =>
-  canonicalRepoTag(options) !== undefined ||
-  isRepo({ name, tags: [] }, options);
 
 /** A repo, or a component of one. */
 const isPartOfRepo = (
@@ -342,6 +340,46 @@ const indexReposByDb = (
   return tagged;
 };
 
+/**
+ * What to call a new repo for `db`, or why there can't be one: it has to
+ * count as a repo, and the format has to accept the name.
+ */
+const nameNewRepo = (
+  db: Element,
+  {
+    ctx,
+    model,
+    options,
+    convention,
+    createdRepos,
+  }: Omit<CrudFixRun, "pendingRepos">,
+): { readonly name: string } | { readonly problem: string } => {
+  const wanted = deriveRepoName(db.name, convention);
+  if (
+    isNameTaken(model, wanted) ||
+    [...createdRepos.values()].some((r) => isSameName(r.name, wanted, ctx))
+  ) {
+    return { problem: `"${wanted}" already exists` };
+  }
+  const label = deriveRepoLabel(db.name);
+  const namesake = siblingLabelled(label, db.name, ctx);
+  if (namesake !== undefined) {
+    return {
+      problem: `"${namesake}" next to it is already called "${label}"; use that one, or rename it and re-run`,
+    };
+  }
+  const name = freeName(wanted, convention, ctx);
+  if (
+    canonicalRepoTag(options) === undefined &&
+    !isRepo({ name, tags: [] }, options)
+  ) {
+    return {
+      problem: `repoTags is empty and "${name}" matches none of repoNamePatterns, so it would not count as a repo; add one by hand`,
+    };
+  }
+  return { name };
+};
+
 /** An existing repo for `db` other than `accessor` itself. */
 const findExistingRepo = (
   run: Pick<CrudFixRun, "reposByDb">,
@@ -384,9 +422,7 @@ const dbsGettingNewRepo = (
       if (isCrossBoundary(run, accessor, db)) continue;
       if (findExistingRepo(run, accessor, db)) continue;
       if (findRepoBoundary(run.model, db, run.options)) continue;
-      const repoName = deriveRepoName(db.name, run.convention);
-      if (isNameTaken(run.model, repoName)) continue;
-      if (!canBeRepo(repoName, run.options)) continue;
+      if ("problem" in nameNewRepo(db, run)) continue;
       if (!isNameable(db, run.ctx)) continue;
       out.add(db.name);
     }
@@ -528,23 +564,14 @@ const fixNonRepoAccessesDb = (
       ];
     }
 
-    const repoName = deriveRepoName(db.name, run.convention);
-    if (
-      isNameTaken(model, repoName) ||
-      [...run.createdRepos.values()].some((r) => r.name === repoName)
-    ) {
+    const repo = nameNewRepo(db, run);
+    if ("problem" in repo) {
       consola.warn(
-        `fix crud: cannot create repo for "${db.name}" — "${repoName}" already exists`,
+        `fix crud: cannot create repo for "${db.name}" — ${repo.problem}`,
       );
       return [];
     }
-
-    if (!canBeRepo(repoName, options)) {
-      consola.warn(
-        `fix crud: cannot create repo for "${db.name}" — repoTags is empty and "${repoName}" matches none of repoNamePatterns, so it would not count as a repo; add one by hand`,
-      );
-      return [];
-    }
+    const repoName = repo.name;
 
     if (!db.sourceLocation) return [];
     if (!isNameable(db, run.ctx)) {

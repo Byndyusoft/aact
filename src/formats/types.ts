@@ -106,6 +106,12 @@ export interface FormatSyntax {
    * what refers to it would break or show something else.
    */
   identifiersUsed?(source: string): ReadonlySet<string>;
+  /**
+   * Lower-cased names `source` declares, also of what is not in the Model
+   * (groups, relations, deployment nodes): a new element can't have one of
+   * them. Absent: only names of elements and boundaries are taken.
+   */
+  identifiersDeclared?(source: string): ReadonlySet<string>;
 }
 
 /** What `rewriteRelation` compares: a relation's endpoints and labels. */

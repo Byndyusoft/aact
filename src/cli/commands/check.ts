@@ -590,6 +590,15 @@ const generateFixes = (
     selectedRelations,
   );
   const editable = withoutLockedLocations(model, pinned);
+  let declared: ReadonlySet<string> | undefined;
+  const declaredNames = (): ReadonlySet<string> => {
+    declared ??= new Set(
+      [...new Set(files)].flatMap((file) => [
+        ...(syntax.identifiersDeclared?.(readSource(file) ?? "") ?? []),
+      ]),
+    );
+    return declared;
+  };
   const readingOrder = sources && createReadingOrder(sources);
   for (const result of results) {
     if (result.violations.length === 0) continue;
@@ -610,6 +619,7 @@ const generateFixes = (
             plannedRemovals,
             readSource,
             readingOrder,
+            declaredNames,
             otherRules: otherRuleOptions(rules),
           }),
         ),

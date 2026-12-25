@@ -1030,3 +1030,129 @@ Rel(orders, orders_db, "reads", "SQL")
     expect(applied).toMatchObject({ introduced: 0, remaining: 0 });
   });
 });
+
+describe("--fix gives a new element a name Structurizr accepts", () => {
+  const shop = `shop = softwareSystem "Shop" {
+      api = container "API"
+      db = container "DB" "" "PostgreSQL"
+      api -> db "Reads"
+    }`;
+
+  it.each([
+    ["a group", `db_repo = group "Data" {\n${shop}\n}`, "db_repo_2"],
+    ["another case", `DB_Repo = group "Data" {\n${shop}\n}`, "db_repo_2"],
+    ["a relation", `${shop}\ndb_repo = api -> email "Asks"`, "db_repo_2"],
+    [
+      "an environment",
+      `${shop}\ndb_repo = deploymentEnvironment "Live" {\n db_repo_2 = deploymentNode "Node"\n}`,
+      "db_repo_3",
+    ],
+    [
+      "nothing: only a text says it",
+      `${shop}\n// db_repo = group "Data"\napi -> email "db_repo = x"`,
+      "db_repo",
+    ],
+    [
+      "an element, of another system",
+      `!identifiers hierarchical\n${shop.replace("api -> db", "shop.api -> shop.db")}\ncrm = softwareSystem "CRM" {\n db_repo = container "X"\n}`,
+      "db_repo",
+    ],
+  ])("when %s has it", async (_, model, name) => {
+    const { text, applied } = await fix(
+      { "w.dsl": workspace(model) },
+      { crud: true },
+    );
+    expect(text).toContain(`${name} = container "Db Repo"`);
+    expect(applied).toMatchObject({ introduced: 0, remaining: 0 });
+  });
+
+  it("when an included file declares it", async () => {
+    const { text } = await fix(
+      {
+        "w.dsl": workspace(`${shop}\n!include live.dsl`),
+        "live.dsl": 'db_repo = deploymentEnvironment "Live"\n',
+      },
+      { crud: true },
+    );
+    expect(text).toContain('db_repo_2 = container "Db Repo"');
+  });
+
+  it("the ACL too, in the style of the file", async () => {
+    const { text } = await fix(
+      {
+        "w.dsl": workspace(`emailAcl = group "Mail" {
+      shop = softwareSystem "Shop" {
+        webApi = container "API"
+        webApi -> email "Sends"
+      }
+    }`),
+      },
+      { acl: true },
+    );
+    expect(text).toContain('emailAcl2 = container "Email ACL"');
+    expect(text).toContain('webApi -> emailAcl2 "Sends"');
+    expect(text).toContain('emailAcl2 -> email "Sends"');
+  });
+
+  it.each([
+    ["crud", "db repo", `api -> db "Reads"`],
+    ["acl", "Email ACL", `api -> email "Sends"`],
+  ])("%s leaves it when a sibling is called that", async (rule, label, rel) => {
+    const model = (where: "shop" | "crm"): string => {
+      const taken = `x = container "${label}"`;
+      return workspace(`shop = softwareSystem "Shop" {
+      api = container "API"
+      db = container "DB" "" "PostgreSQL"
+      group "Data" {
+        ${where === "shop" ? taken : ""}
+      }
+      ${rel}
+    }
+    crm = softwareSystem "CRM" {
+      ${where === "crm" ? taken : ""}
+    }`);
+    };
+    const held = await fix({ "w.dsl": model("shop") }, { [rule]: true });
+    expect(held.text).toBe(model("shop"));
+    expect(held.skipped).toEqual([
+      expect.stringMatching(/"x".* already called/),
+    ]);
+    const free = await fix({ "w.dsl": model("crm") }, { [rule]: true });
+    expect(free.applied).toMatchObject({ resolved: 1, introduced: 0 });
+  });
+
+  it("tells ACLs apart that front containers of the same name", async () => {
+    const foreign = (id: string): string =>
+      `${id} = softwareSystem "${id}" "" "External" {\n ${id}_api = container "API" "" "" "External"\n}`;
+    const { text, applied } = await fix(
+      {
+        "w.dsl": workspace(`${foreign("crm")}\n${foreign("erp")}
+    shop = softwareSystem "Shop" {
+      web = container "Web"
+      web -> crm_api "Asks"
+      web -> erp_api "Orders"
+    }`),
+      },
+      { acl: true },
+    );
+    expect(text).toContain('crm_api_acl = container "API ACL"');
+    expect(text).toContain('erp_api_acl = container "API ACL (erp_api)"');
+    expect(applied).toMatchObject({ introduced: 0, remaining: 0 });
+  });
+
+  it("PlantUML takes any label", async () => {
+    const { text } = await fix(
+      {
+        "w.puml": `@startuml
+Container(orders, "Orders")
+Container(store, "Orders Repo")
+ContainerDb(orders_db, "Orders DB")
+Rel(orders, orders_db, "reads")
+@enduml
+`,
+      },
+      { crud: true },
+    );
+    expect(text).toContain('Container(orders_repo, "Orders Repo"');
+  });
+});
