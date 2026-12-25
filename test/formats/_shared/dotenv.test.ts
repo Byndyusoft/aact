@@ -80,6 +80,15 @@ describe("interpolate", () => {
     ["$X-${X}-${X:-${A}}-${X:?needed}", "$X-${X}-a-${X}"],
     ["${X:-$$x}${X:-5$}", "$x5$"],
     ['${X:-{"a":1}}', '{"a":1}'],
+    // Braces in the default: it ends where Docker ends it.
+    ['${A:-{"a":1}} ${X:+{"a":1}}', "a "],
+    ["${X:-{}", "{"],
+    ["${A:-{}", "a"],
+    ["${X:-{{b}}}${X:-${A:+{b}}}", "{{b}}{b}"],
+    ["${A:-{ {b} }}${X:-}}", "a}"],
+    // Never closed, or closed on another line.
+    ["${X:-$A", "${X:-a"],
+    ["${X:-\n}", "${X:-\n}"],
     // Not references.
     ["$5 100$ $-", "$5 100$ $-"],
   ])("%s → %s", (text, expected) => {

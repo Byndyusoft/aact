@@ -138,12 +138,9 @@ describe("compose generate — literal $", () => {
     });
     const { content } = generate({ ...source, workspace: { name: "$hop" } })
       .files[0];
-    // An image and a model may hold a variable, nothing else does.
+    // An image may hold a variable, nothing else does here.
     expect(
-      content
-        .replaceAll("$$", "")
-        .replaceAll("image: org/api:$v", "")
-        .replaceAll("model: ai/$x", ""),
+      content.replaceAll("$$", "").replaceAll("image: org/api:$v", ""),
     ).not.toContain("$");
 
     const dir = await mkdtemp(path.join(tmpdir(), "aact-dollar-"));
@@ -194,7 +191,12 @@ describe("compose generate — variables in an image", () => {
     ["reg/api:${TAG}", "reg/api:${TAG}"],
     ["$REG/Api:$TAG", "$REG/api:$TAG"],
     ["${REG:-Docker.io}/api", "${REG:-Docker.io}/api"],
+    ["reg/Api:${TAG:-${Def:-1.0}}", "reg/api:${TAG:-${Def:-1.0}}"],
+    ["reg/api:${TAG:-{}", "reg/api:${TAG:-{}"],
+    ["reg/api:${TAG:-${Def:-{x}}}", "reg/api:${TAG:-${Def:-{x}}}"],
     // No references.
+    ["reg/api:${a:-${b!}${c}}", "reg/api:$${a:-$${b!}${c}}"],
+    ["reg/api:${a:-x", "reg/api:$${a:-x"],
     ["reg/api:$5", "reg/api:$$5"],
     ["reg/api:${a-}${x!}", "reg/api:${a-}$${x!}"],
   ])("writes %s as a reference and loads it back", async (tech, image) => {
@@ -228,6 +230,49 @@ describe("compose generate — variables in an image", () => {
       }),
     ).files[0];
     expect(content).toContain("model: ai/${MODEL}:$$5");
+  });
+
+  it.each([
+    ["ai/$$x", "ai/$$x", ["model-dollar-ambiguous"]],
+    ["ai/$$5", "ai/$$5", []],
+    ["ai/${M}", "ai/${M}", ["model-dollar-ambiguous"]],
+    ["ai/x:${M:-2}", "ai/x:2", []],
+  ])("keeps the AI model %s of a Compose file", async (from, to, codes) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-model-"));
+    const file = path.join(dir, "compose.yml");
+    await writeFile(
+      file,
+      `services: { api: { image: "a:1", models: [llm] } }\nmodels: { llm: { model: "${from}" } }`,
+    );
+    const { files, issues } = generate((await load(file)).model);
+    const { models } = YAML.parse(files[0].content) as {
+      models: Record<string, { model: string }>;
+    };
+    expect(models.llm.model).toBe(to);
+    expect((issues ?? []).map(({ code }) => code)).toEqual(codes);
+  });
+
+  it("names an AI model whose default does not load back", () => {
+    const { files, issues } = generate(
+      makeModel({
+        elements: [
+          {
+            name: "llm",
+            kind: "System",
+            external: true,
+            technology: "AI model",
+            description: "ai/${M:-x}",
+          },
+        ],
+      }),
+    );
+    expect(files[0].content).toContain("model: ai/${M:-x}");
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        code: "model-default-applied",
+        subjects: ["llm"],
+      }),
+    );
   });
 });
 

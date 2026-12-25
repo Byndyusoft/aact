@@ -12,7 +12,7 @@ import {
   parseImage,
   technologyLabel,
 } from "../_shared/imageHeuristic";
-import { outsideReferences } from "../_shared/interpolate";
+import { interpolate, outsideReferences } from "../_shared/interpolate";
 import { joinCsvTags, renamedTagsIssues } from "../_shared/tags";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { DEFAULT_MODEL_RELATION_DESC, DEPENDS_ON_DESC } from "./types";
@@ -114,6 +114,7 @@ export const generate = (model: Model, options?: unknown): FormatOutput => {
   const issues = [
     ...collectIssues(model, fold, services, models),
     ...renamedModels(modelKeys),
+    ...dollarIssues(models),
     ...renamedTagsIssues("compose", services),
     ...(isNameLost ? [nameDropped(workspaceName)] : []),
   ];
@@ -187,16 +188,54 @@ const nameDropped = (name: string): GenerateIssue => ({
   subjects: [name],
 });
 
-/** Keys whose value is an image or an AI model: a literal `$` has no
- *  place in one, so there a reference is a variable. */
-const REFERENCE_KEYS = new Set(["image", "model"]);
+const doubleDollars = (text: string): string => text.replaceAll("$", "$$$$");
+
+/** Keys that may hold a variable. A literal `$` has no place in an image,
+ *  so there every reference is one. In an AI model, whose `$NAME` may come
+ *  from `$$NAME` in Compose, only `${NAME}` is. */
+const WITH_REFERENCES: Readonly<Record<string, (value: string) => string>> = {
+  image: (value) => outsideReferences(value, doubleDollars),
+  model: (value) =>
+    outsideReferences(value, doubleDollars, (raw) => raw.startsWith("${")),
+};
+
+/** An AI model has no labels to say what its `$` meant. */
+const dollarIssues = (models: readonly Element[]): readonly GenerateIssue[] => {
+  const about = (
+    code: string,
+    problem: string,
+    matches: (text: string) => boolean,
+  ): GenerateIssue => {
+    const found = models.filter((el) => matches(el.description));
+    const list = found.map((el) => `${el.name} (${el.description})`).join(", ");
+    return {
+      source: "compose",
+      code,
+      message: `${problem}: ${list}`,
+      subjects: found.map((el) => el.name),
+    };
+  };
+  return [
+    about(
+      "model-dollar-ambiguous",
+      'Compose has no label on an AI model to say whether "$" starts a variable; "$NAME" is written as text, "${NAME}" as a variable',
+      (text) => outsideReferences(text, doubleDollars) !== doubleDollars(text),
+    ),
+    about(
+      "model-default-applied",
+      "Compose has no label on an AI model to keep the default of a variable; it loads back in place of the variable",
+      (text) => interpolate(WITH_REFERENCES.model(text)) !== text,
+    ),
+  ].filter(({ subjects }) => subjects.length > 0);
+};
 
 /** Compose reads `$` in any value as a variable; `$$` is a literal one. */
 const escapeDollars = (node: unknown, key?: string): unknown => {
   if (typeof node === "string") {
-    return key !== undefined && REFERENCE_KEYS.has(key)
-      ? outsideReferences(node, (text) => text.replaceAll("$", "$$$$"))
-      : node.replaceAll("$", "$$$$");
+    const write = Object.hasOwn(WITH_REFERENCES, key ?? "")
+      ? WITH_REFERENCES[key!]
+      : doubleDollars;
+    return write(node);
   }
   if (Array.isArray(node)) return node.map((item) => escapeDollars(item));
   if (!node || typeof node !== "object") return node;
