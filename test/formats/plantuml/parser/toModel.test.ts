@@ -568,3 +568,58 @@ describe("PUML toModel — elements with a body", () => {
     expect(parseErrors[0].message).toContain("found --> '{' <--");
   });
 });
+
+describe("PUML toModel — unquoted text with parentheses", () => {
+  it.each([
+    ["Container(a, API (v2), Go)", "API (v2)", "Go", ""],
+    ["Container(a, API(v2), Go)", "API(v2)", "Go", ""],
+    ["Container(a, (v2) core)", "(v2) core", undefined, ""],
+    ["Container(a, Orders (v2) core, Go)", "Orders (v2) core", "Go", ""],
+    [
+      "Container(a, Orders (new), Go, handles (all, old) things)",
+      "Orders (new)",
+      "Go",
+      "handles (all, old) things",
+    ],
+    ["Container(a, f (g (h)))", "f (g (h))", undefined, ""],
+    [
+      "Container(a,\n  Main Container (v2),\n  Go)",
+      "Main Container (v2)",
+      "Go",
+      "",
+    ],
+  ])("%s", (call, label, technology, description) => {
+    const { model, parseErrors } = parseSource(
+      `@startuml\n${call}\n@enduml\n`,
+      FILE,
+    );
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a).toMatchObject({ label, technology, description });
+  });
+
+  it.each([
+    ['Container(a, "A"', 'Container(b, "B")'],
+    ["Container(a, Api", "Container(b, B)"],
+    ["Container(a, Api", "Unknown(b, B)"],
+  ])("a call missing its `)` is still reported at the next one", (...lines) => {
+    const { parseErrors } = parseSource(
+      ["@startuml", ...lines, "@enduml", ""].join("\n"),
+      FILE,
+    );
+    expect(parseErrors[0]).toMatchObject({ line: 3, column: 1 });
+    expect(parseErrors[0].message).toContain("type --> RParen <--");
+  });
+
+  it("takes an empty named value like an empty positional", () => {
+    const { model, parseErrors } = parseSource(
+      '@startuml\nContainer(a, "A", $techn=, $descr="d")\nRel(a, a, "x", $tags=)\n@enduml\n',
+      FILE,
+    );
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a).toMatchObject({
+      technology: "",
+      description: "d",
+    });
+    expect(model.elements.a.relations[0].tags).toEqual([]);
+  });
+});

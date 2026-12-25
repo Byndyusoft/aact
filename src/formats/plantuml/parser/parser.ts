@@ -19,7 +19,8 @@
  * pass can report several errors, not only the first.
  */
 
-import { CstParser } from "chevrotain";
+import type { TokenType } from "chevrotain";
+import { CstParser, EOF } from "chevrotain";
 
 import { skipGrammarValidations } from "../../_shared/grammarValidation";
 import {
@@ -112,6 +113,19 @@ import {
   SystemQueue,
   SystemQueueExt,
 } from "./tokens";
+
+/** Functions of the C4 library that take arguments. */
+const C4_FUNCTIONS: ReadonlySet<string> = new Set([
+  "Index",
+  "LastIndex",
+  "SetIndex",
+]);
+const ARG_START: ReadonlySet<TokenType> = new Set([LParen, Comma, Equals]);
+const NOT_TEXT: ReadonlySet<TokenType> = new Set([
+  StringLiteral,
+  SingleStringLiteral,
+  NamedArgKey,
+]);
 
 class C4PumlParser extends CstParser {
   constructor() {
@@ -360,26 +374,83 @@ class C4PumlParser extends CstParser {
   private namedArg = this.RULE("namedArg", () => {
     this.CONSUME(NamedArgKey);
     this.CONSUME(Equals);
-    this.SUBRULE(this.argValue);
+    // `$techn=` passes an empty value.
+    this.OPTION(() => this.SUBRULE(this.argValue));
   });
 
   /**
    * `argValue` — an inline `Identifier(...)` call (sprites, shapes,
    * legend builders, `%version()`), or one or more atoms. Several
    * atoms in a row are an unquoted argument — `!unquoted procedure`
-   * lets `Container(c2, Container 2, Node.js)` go without quotes.
+   * lets `Container(c2, Container 2 (new), Node.js)` go without quotes.
    */
   private argValue = this.RULE("argValue", () => {
     this.OR([
       {
         // `Identifier(...)` — inline function call value (e.g.
         // `$index=Index()`, `$sprite=img:logo.png`, `RoundedBoxShape()`).
-        GATE: () => this.LA(2).tokenType === LParen,
+        GATE: () => this.LA(2).tokenType === LParen && this.isWholeCall(),
         ALT: () => this.SUBRULE(this.functionCallValue),
       },
-      { ALT: () => this.AT_LEAST_ONE(() => this.SUBRULE(this.argAtom)) },
+      {
+        ALT: () =>
+          this.AT_LEAST_ONE({
+            GATE: () => this.isSameText(),
+            DEF: () => this.SUBRULE(this.argAtom),
+          }),
+      },
     ]);
   });
+
+  /** `(v2)` in an unquoted text: parentheses and commas are part of it. */
+  private textInParens = this.RULE("textInParens", () => {
+    this.CONSUME(LParen);
+    this.MANY(() =>
+      this.OR([
+        { ALT: () => this.SUBRULE(this.argAtom) },
+        { ALT: () => this.CONSUME(PercentIdentifier) },
+        { ALT: () => this.CONSUME(Comma) },
+        { ALT: () => this.CONSUME(Equals) },
+      ]),
+    );
+    this.CONSUME(RParen);
+  });
+
+  /** `Index()` / `SetIndex(5)` are calls; `API (v2)`, and `Foo(2)` of a
+   *  function nobody defines, are texts. */
+  private isWholeCall(): boolean {
+    const name = this.LA(1);
+    if (name.tokenType === PercentIdentifier) return true;
+    let depth = 0;
+    for (let k = 2; this.LA(k).tokenType !== EOF; k++) {
+      const { tokenType } = this.LA(k);
+      if (tokenType === LParen) depth++;
+      else if (tokenType === RParen && --depth === 0) {
+        const after = this.LA(k + 1).tokenType;
+        return (
+          (after === Comma || after === RParen) &&
+          (k === 3 || C4_FUNCTIONS.has(name.image))
+        );
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Whether an unquoted text goes on. A `(` is part of it, but not after a
+   * string or a `$name`. A word with a `(` on a new line, no comma before
+   * it, is the next call: the `)` of this one is missing.
+   */
+  private isSameText(): boolean {
+    if (this.LA(1).tokenType === LParen)
+      return !NOT_TEXT.has(this.LA(0).tokenType);
+    if (this.LA(2).tokenType !== LParen) return true;
+    const previous = this.LA(0);
+    return (
+      ARG_START.has(previous.tokenType) ||
+      previous.endLine === this.LA(1).startLine
+    );
+  }
 
   private argAtom = this.RULE("argAtom", () => {
     this.OR([
@@ -394,6 +465,7 @@ class C4PumlParser extends CstParser {
       // C4/PlantUML examples occasionally use aliases that are exact
       // macro keywords, e.g. `Component(Component, "Component")`.
       { ALT: () => this.SUBRULE(this.keywordArgValue) },
+      { ALT: () => this.SUBRULE(this.textInParens) },
     ]);
   });
 

@@ -277,11 +277,16 @@ const directionOf = (macroName: string): Direction | undefined =>
   /_([DULR])(?:own|p|eft|ight)?$/u.exec(macroName)?.[1] as
     Direction | undefined;
 
-/** The single token an `argAtom` CST node holds. */
-const atomToken = (cst: CstNode): IToken => {
-  const keyword = (cst.children as { keywordArgValue?: CstNode[] })
-    .keywordArgValue;
-  return keyword ? firstChildToken(keyword[0]) : firstChildToken(cst);
+/** The tokens of an `argAtom` CST node: one, or a text in parentheses. */
+const atomTokens = (cst: CstNode): IToken[] => {
+  const { keywordArgValue: keyword, textInParens } = cst.children as {
+    keywordArgValue?: CstNode[];
+    textInParens?: CstNode[];
+  };
+  if (textInParens) {
+    return collectTokens(cst).toSorted((a, b) => a.startOffset - b.startOffset);
+  }
+  return [firstChildToken(keyword ? keyword[0] : cst)];
 };
 
 const atomValue = (t: IToken, file: string): ArgumentValue => {
@@ -661,10 +666,17 @@ class C4PumlAstBuilder extends BaseVisitor {
     const file = this.filePath;
     const children = cst.children as {
       NamedArgKey: IToken[];
-      argValue: CstNode[];
+      Equals: IToken[];
+      argValue?: CstNode[];
     };
     const keyToken = children.NamedArgKey[0];
-    const value = this.argValue(children.argValue[0]);
+    const value: ArgumentValue = children.argValue
+      ? this.argValue(children.argValue[0])
+      : {
+          kind: "bareToken",
+          range: tokenRange(children.Equals[0], file),
+          value: "",
+        };
     // Strip leading `$` from the key.
     const name = keyToken.image.startsWith("$")
       ? keyToken.image.slice(1)
@@ -686,7 +698,7 @@ class C4PumlAstBuilder extends BaseVisitor {
     if (children.functionCallValue) {
       return this.functionCallValue(children.functionCallValue[0]);
     }
-    const atoms = (children.argAtom ?? []).map((a) => atomToken(a));
+    const atoms = (children.argAtom ?? []).flatMap((a) => atomTokens(a));
     if (atoms.length === 0) {
       return { kind: "bareToken", range: cstRange(cst, file), value: "" };
     }

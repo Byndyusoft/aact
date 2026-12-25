@@ -278,26 +278,16 @@ Container(api, "a\tb\rc\"d\\e\zf")
     });
   });
 
-  it("empty named-arg value recovers to an empty bareToken", () => {
-    // `$tags=` with nothing after `=` makes chevrotain recover with an
-    // empty `argValue` CST node. The visitor must still produce a
-    // bareToken (value "") rather than throw — and `cstRange` on the
-    // childless node falls back to its 1:1 placeholder location.
+  it("empty named-arg value is an empty bareToken", () => {
     const src = `@startuml\nContainer(api, $tags=)\n@enduml\n`;
     const { ast, parseErrors } = parse(src);
-    // Error recovery means a parse error is expected here.
-    expect(parseErrors.length).toBeGreaterThan(0);
+    expect(parseErrors).toEqual([]);
     const stmt = ast.diagrams[0].statements[0];
     if (stmt.kind !== "elementMacro") throw new Error("expected elementMacro");
     const tags = stmt.namedArgs.find((a) => a.name === "tags");
-    expect(tags).toBeDefined();
     expect(tags!.value).toMatchObject({ kind: "bareToken", value: "" });
-    // Placeholder range from the empty-token `cstRange` fallback.
-    expect(tags!.value.range.start).toMatchObject({
-      line: 1,
-      col: 1,
-      offset: 0,
-    });
+    // The place of the `=`.
+    expect(tags!.value.range.start).toMatchObject({ line: 2, col: 21 });
   });
 });
 
