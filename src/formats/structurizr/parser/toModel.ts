@@ -478,6 +478,21 @@ const handleGroup = (
   // not stamp `group` on the containers of a grouped software system.
 };
 
+/** The group of a component whose body may say `group "X"`: that nests in
+ *  the group around it when the workspace has a separator. */
+const nestedGroup = (
+  body: readonly ElementBodyNode[],
+  around: string | undefined,
+  separator: string | undefined,
+): string | undefined => {
+  const names = body
+    .filter((item) => isGroupPropertyStatement(item))
+    .map((item) => item.name.value);
+  if (names.length === 0 || around === undefined || !separator)
+    return undefined;
+  return [around, ...names].join(separator);
+};
+
 /**
  * Add the enclosing group to an element's properties. An explicit
  * `group "<name>"` statement in the element body wins.
@@ -643,6 +658,10 @@ const handleLeaf = (
   const external = ctx.inheritedExternal || hasExternalTag(agg.tags);
   if (element.kind === "element") identifiers.custom.add(name);
   dropNestedElements(element, name, children, identifiers, issues);
+  const group =
+    element.kind === "component"
+      ? nestedGroup(element.body, ctx.currentGroupPath, ctx.groupSeparator)
+      : undefined;
   containers.push({
     name,
     label: displayName,
@@ -653,7 +672,10 @@ const handleLeaf = (
     technology: agg.technology,
     relations: [],
     link: agg.link,
-    properties: withGroup(agg.properties, ctx.currentGroupPath),
+    properties:
+      group === undefined
+        ? withGroup(agg.properties, ctx.currentGroupPath)
+        : { ...agg.properties, group },
     sourceLocation: element.range,
   });
   for (const child of children) {
@@ -1157,7 +1179,12 @@ const applyBody = (
 
   let leaf = indexByName(containers, name);
   if (leaf !== -1) {
+    const { kind, properties } = containers[leaf];
     containers[leaf] = mergeContainerBody(containers[leaf], body);
+    if (kind.startsWith("Component")) {
+      const group = nestedGroup(body, properties?.group, ctx.groupSeparator);
+      setGroup(name, group, state);
+    }
     if (newElements.length > 0) {
       promoteToBoundary(leaf, state);
       leaf = indexByName(containers, name);
