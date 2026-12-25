@@ -4,13 +4,14 @@
  * covers the DSL dispatch path — the JSON path is exercised
  * exhaustively by `load.test.ts`.
  */
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
 import path from "pathe";
 
 import { IncludeNotFoundError } from "../../../src/formats/_shared/includeError";
 import { load } from "../../../src/formats/structurizr/load";
+import { canSymlink } from "../../helpers/canSymlink";
 
 const ECOMMERCE_DSL = path.resolve(
   __dirname,
@@ -210,6 +211,48 @@ describe("structurizrFormat.load — .dsl edge cases", () => {
     );
     expect(Object.keys(model.elements)).toEqual(["s", "t", "x"]);
     expect(model.elements.s?.relations.map((r) => r.to)).toEqual(["t"]);
+  });
+
+  describe.skipIf(!canSymlink)("links in an included directory", () => {
+    const withLink = async (target: string, name: string): Promise<string> => {
+      const main = await writeAll({
+        "workspace.dsl": "workspace {\n  model {\n    !include parts\n  }\n}\n",
+        "parts/a.dsl": 'a = softwareSystem "A"\n',
+        "shared/b.dsl": 'b = softwareSystem "B"\n',
+        "shared/deep/c.dsl": "b -> a\n",
+      });
+      await symlink(target, path.join(path.dirname(main), "parts", name));
+      return main;
+    };
+
+    it.each([
+      ["a file", "../shared/b.dsl", "x.dsl", []],
+      ["a directory", "../shared", "x", ["a"]],
+    ])("follows one to %s", async (_, target, name, relations) => {
+      const { model } = await load(await withLink(target, name));
+      expect(Object.keys(model.elements)).toEqual(["a", "b"]);
+      expect(model.elements.b?.relations.map((r) => r.to)).toEqual(relations);
+    });
+
+    it.each([
+      ["itself", ".", "loop", /include cycle detected: .*parts/],
+      ["a directory above", "..", "up", /include cycle detected/],
+      ["nothing", "../gone.dsl", "x.dsl", /x\.dsl is a broken symbolic link/],
+      ["its own name", "x.dsl", "x.dsl", /x\.dsl is a broken symbolic link/],
+    ])("stops at one to %s", async (_, target, name, message) => {
+      await expect(load(await withLink(target, name))).rejects.toThrow(message);
+    });
+
+    it("reads a directory linked twice both times", async () => {
+      const main = await withLink("../shared/deep", "y");
+      await symlink("../shared/deep", path.join(path.dirname(main), "parts/z"));
+      await symlink(
+        "../shared/b.dsl",
+        path.join(path.dirname(main), "parts/b.dsl"),
+      );
+      const { model } = await load(main);
+      expect(model.elements.b?.relations).toHaveLength(2);
+    });
   });
 
   it("leaves directives in comments and text blocks alone", async () => {

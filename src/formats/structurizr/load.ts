@@ -1,3 +1,4 @@
+import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 
 import path from "pathe";
@@ -108,27 +109,51 @@ const loadJson = async (
   return workspaceToModel(JSON.parse(data));
 };
 
-/** A directory includes every file below it, in the order of their paths.
- *  Names compare by code unit, as in the reference: `B`, `_`, `a`. */
+/** What a link in an included directory leads to. */
+const followLink = async (link: string): Promise<Stats> => {
+  try {
+    return await fs.stat(link);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "ENOENT" && code !== "ELOOP") throw error;
+    throw new Error(
+      `Structurizr DSL !include: ${link} is a broken symbolic link to ${await fs.readlink(link)}. Fix the link or remove it from the included directory.`,
+    );
+  }
+};
+
+/** A directory includes every file below it, in the order of their paths,
+ *  links followed. Names compare by code unit, as in the reference: `B`,
+ *  `_`, `a`. */
 const expandDslIncludePath = async (
   includePath: string,
   expansion: Expansion,
 ): Promise<IncludePiece[]> => {
   const stat = await fs.stat(includePath);
   if (stat.isDirectory()) {
+    const { directories } = expansion;
+    const real = await fs.realpath(includePath);
+    if (directories.has(real)) {
+      throw new Error(
+        `Structurizr DSL include cycle detected: ${includePath} leads back to ${real}`,
+      );
+    }
+    directories.add(real);
     const entries = await fs.readdir(includePath, { withFileTypes: true });
     const parts: IncludePiece[] = [];
-    for (const [i, entry] of entries
-      .filter((e) => (e.isFile() || e.isDirectory()) && !e.name.startsWith("."))
-      .sort((a, b) => (a.name < b.name ? -1 : 1))
-      .entries()) {
-      if (i > 0) parts.push({ text: "\n" });
+    for (const entry of entries
+      .filter((e) => !e.name.startsWith("."))
+      .sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const file = path.join(includePath, entry.name);
+      const kind = entry.isSymbolicLink() ? await followLink(file) : entry;
+      if (!kind.isFile() && !kind.isDirectory()) continue;
+      if (parts.length > 0) parts.push({ text: "\n" });
       // Not a spread: a file may have more lines than a call takes arguments.
       for (const piece of await expandDslIncludePath(file, expansion)) {
         parts.push(piece);
       }
     }
+    directories.delete(real);
     return parts;
   }
   return expandDslIncludes(includePath, expansion);
@@ -227,6 +252,8 @@ const expandParent = async (
 interface Expansion {
   readonly texts?: PlannedTexts;
   readonly stack: Set<string>;
+  /** Real paths of the included directories being read. */
+  readonly directories: Set<string>;
   readonly constants: IncludeConstants;
   readonly extended: ExtendedState;
   /** Files read and characters taken so far, against the budget. */
@@ -370,6 +397,7 @@ const loadFromDsl = async (
   const pieces = await expandDslIncludes(filepath, {
     texts,
     stack: new Set(),
+    directories: new Set(),
     constants: new Map(),
     extended,
     files: 0,
