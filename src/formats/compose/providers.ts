@@ -1,4 +1,4 @@
-import type { Element } from "../../model";
+import type { Element, Relation } from "../../model";
 import type { SourceLocation } from "../../model";
 import type { ComposeProvider, ResolvedOptions } from "./types";
 
@@ -24,6 +24,7 @@ export interface ProviderElementInput {
   readonly description: string;
   readonly provider: ComposeProvider;
   readonly extraTags: readonly string[];
+  readonly relations?: readonly Relation[];
   readonly sourceLocation?: SourceLocation;
   readonly link?: string;
   readonly properties?: Readonly<Record<string, string>>;
@@ -47,7 +48,7 @@ export const buildProviderElement = (
         : `via Compose provider (${input.provider.type})`,
     technology: input.provider.type,
     tags: Object.freeze(tags),
-    relations: Object.freeze([]),
+    relations: input.relations ?? Object.freeze([]),
     ...(input.link === undefined ? {} : { link: input.link }),
     ...(input.properties === undefined ? {} : { properties: input.properties }),
     ...(input.sourceLocation === undefined

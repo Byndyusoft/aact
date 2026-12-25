@@ -427,6 +427,7 @@ const processService = (
         description: labelsMap.map[resolved.labels.description] ?? "",
         provider: ctx.service.provider,
         extraTags: parseCsvTags(labelsMap.map[resolved.labels.tags] ?? ""),
+        relations: buildRelations(ctx, resolved, names),
         link: labelsMap.map[resolved.labels.link] || undefined,
         sourceLocation: ctx.serviceLocation,
       },

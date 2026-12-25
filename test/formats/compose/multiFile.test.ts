@@ -264,6 +264,28 @@ describe("compose relations from environment and links", () => {
 `,
   };
 
+  it("reads the dependencies of a provider service, too", async () => {
+    const { model, targets } = await loadFiles({
+      "compose.yaml": `services:
+  tunnel:
+    provider: { type: awesomecloud }
+    depends_on: [api]
+    links: [db]
+    environment: { Q_URL: "amqp://queue:5672" }
+    models: [llm]
+  api: { image: api }
+  db: { image: postgres }
+  queue: { image: rabbitmq }
+models: { llm: { model: ai/x } }`,
+    });
+    expect(model.elements.tunnel).toMatchObject({
+      kind: "System",
+      external: true,
+      technology: "awesomecloud",
+    });
+    expect(targets("tunnel")).toEqual(["api", "db", "llm", "queue"]);
+  });
+
   it("adds a relation per service, once, by any name it answers to", async () => {
     const { targets, codes, model } = await loadFiles(files);
     expect(codes).toEqual([]);
