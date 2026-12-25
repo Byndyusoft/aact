@@ -285,7 +285,7 @@ const loadCompanion = async (): Promise<ViewCompanionModule> => {
       throw new ToolError("view.companionMissing", fullCompanionInstallHint);
     }
     const pm = detectPackageManager(cwd);
-    let approved = false;
+    let approved: boolean;
     try {
       approved = await promptInstall(pm);
     } catch {

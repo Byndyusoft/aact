@@ -151,16 +151,16 @@ const serviceVariables = (
       const scheme = typeof protocol === "string" ? protocol : "TCP";
       const url = `${scheme.toLowerCase()}://${name}:${port}`;
       if (index === 0) {
-        add("_SERVICE_PORT", `${port}`);
+        add("_SERVICE_PORT", String(port));
         add("_PORT", url);
       }
       if (typeof portName === "string" && portName !== "") {
-        add(`_SERVICE_PORT_${variableName(portName)}`, `${port}`);
+        add(`_SERVICE_PORT_${variableName(portName)}`, String(port));
       }
       const link = `_PORT_${port}_${scheme.toUpperCase()}`;
       add(link, url);
       add(`${link}_PROTO`, scheme.toLowerCase());
-      add(`${link}_PORT`, `${port}`);
+      add(`${link}_PORT`, String(port));
       add(`${link}_ADDR`, name);
     }
   }

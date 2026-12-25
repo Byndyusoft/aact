@@ -25,6 +25,8 @@ export default tseslint.config(
       // Cloned parser references (Java/structurizr-dsl etc.) — fetched
       // on demand by scripts/fetch-parser-refs.sh, not our code.
       ".parser-refs/",
+      // Worktrees of coding agents: whole copies of this repository.
+      ".claude/",
       "stryker.config.mjs",
       // Standalone Node adapter for the dotnet-monolith example —
       // a runnable script outside the TS project service, same reason
@@ -112,22 +114,21 @@ export default tseslint.config(
           // `src/formats/`. Новые форматы (compose / backstage /
           // terraform) не требуют правки этой регулярки. `_shared/`
           // выше уже забран как `format-shared`; `types.ts` /
-          // `registry.ts` ниже забираются как `format-core` (файловые
-          // паттерны), не subdirectory'ями.
+          // `registry.ts` забираются как `format-core` в
+          // `boundaries/files` ниже.
           pattern: "src/formats/*",
           capture: ["formatName"],
         },
-        {
-          type: "format-core",
-          pattern: "src/formats/(types|registry).ts",
-          mode: "file",
-        },
         { type: "rule", pattern: "src/rules" },
-        { type: "analyze", pattern: "src/analyze.ts", mode: "file" },
         { type: "diff", pattern: "src/diff" },
         { type: "cli", pattern: "src/cli" },
-        { type: "config", pattern: "src/config.ts", mode: "file" },
-        { type: "index", pattern: "src/index.ts", mode: "file" },
+      ],
+      // Single files that are a layer of their own.
+      "boundaries/files": [
+        { category: "format-core", pattern: "src/formats/(types|registry).ts" },
+        { category: "analyze", pattern: "src/analyze.ts" },
+        { category: "config", pattern: "src/config.ts" },
+        { category: "index", pattern: "src/index.ts" },
       ],
     },
     rules: {
@@ -136,58 +137,80 @@ export default tseslint.config(
         "error",
         {
           default: "disallow",
-          rules: [
+          policies: [
             // format-shared — только model
             {
-              from: { type: "format-shared" },
-              allow: { to: { type: "model" } },
+              from: { element: { type: "format-shared" } },
+              allow: { to: { element: { type: "model" } } },
             },
             // format-core (types.ts, registry.ts) — model + format + self
             // (registry.ts импортит Format type из types.ts)
             {
-              from: { type: "format-core" },
-              allow: { to: { type: ["model", "format", "format-core"] } },
+              from: { file: { categories: "format-core" } },
+              allow: {
+                to: [
+                  { element: { type: ["model", "format"] } },
+                  { file: { categories: "format-core" } },
+                ],
+              },
             },
             // format implementations — model, format-shared, format-core
             {
-              from: { type: "format" },
+              from: { element: { type: "format" } },
               allow: {
-                to: { type: ["model", "format-shared", "format-core"] },
+                to: [
+                  { element: { type: ["model", "format-shared"] } },
+                  { file: { categories: "format-core" } },
+                ],
               },
             },
             // rules — model + format-core (для SourceSyntax типа)
             {
-              from: { type: "rule" },
-              allow: { to: { type: ["model", "format-core"] } },
+              from: { element: { type: "rule" } },
+              allow: {
+                to: [
+                  { element: { type: "model" } },
+                  { file: { categories: "format-core" } },
+                ],
+              },
             },
             // analyze — model + rules
             {
-              from: { type: "analyze" },
-              allow: { to: { type: ["model", "rule"] } },
+              from: { file: { categories: "analyze" } },
+              allow: { to: { element: { type: ["model", "rule"] } } },
             },
             // diff — pure structural diff engine. Reads Model
             // (and saved Model JSON via format registry); does
             // not depend on rules / analyze / cli.
             {
-              from: { type: "diff" },
-              allow: { to: { type: ["model", "format", "format-core"] } },
+              from: { element: { type: "diff" } },
+              allow: {
+                to: [
+                  { element: { type: ["model", "format"] } },
+                  { file: { categories: "format-core" } },
+                ],
+              },
             },
             // cli — может всё кроме index'а
             {
-              from: { type: "cli" },
+              from: { element: { type: "cli" } },
               allow: {
-                to: {
-                  type: [
-                    "model",
-                    "format",
-                    "format-core",
-                    "format-shared",
-                    "rule",
-                    "analyze",
-                    "diff",
-                    "config",
-                  ],
-                },
+                to: [
+                  {
+                    element: {
+                      type: [
+                        "model",
+                        "format",
+                        "format-shared",
+                        "rule",
+                        "diff",
+                      ],
+                    },
+                  },
+                  {
+                    file: { categories: ["format-core", "analyze", "config"] },
+                  },
+                ],
               },
             },
             // index — public API barrel. Also re-exports the
@@ -197,20 +220,18 @@ export default tseslint.config(
             // runtime doesn't pull cli command implementations
             // into the library entrypoint.
             {
-              from: { type: "index" },
+              from: { file: { categories: "index" } },
               allow: {
-                to: {
-                  type: [
-                    "model",
-                    "format",
-                    "format-core",
-                    "rule",
-                    "analyze",
-                    "diff",
-                    "config",
-                    "cli",
-                  ],
-                },
+                to: [
+                  {
+                    element: {
+                      type: ["model", "format", "rule", "diff", "cli"],
+                    },
+                  },
+                  {
+                    file: { categories: ["format-core", "analyze", "config"] },
+                  },
+                ],
               },
             },
             // config — type-only зависимость от rule для typed customRules:
@@ -218,8 +239,8 @@ export default tseslint.config(
             // RuleDefinition's check signature в `rules{}` autocomplete.
             // Type-only dependency, runtime не тянет rules code.
             {
-              from: { type: "config" },
-              allow: { to: { type: "rule" } },
+              from: { file: { categories: "config" } },
+              allow: { to: { element: { type: "rule" } } },
             },
             // model — `default: disallow` сам запрещает любые outbound
             // imports (root layer). Не нужно явных rules.
@@ -248,8 +269,8 @@ export default tseslint.config(
       "@typescript-eslint/restrict-template-expressions": "warn",
 
       // relaxed — existing codebase conventions
-      "unicorn/prevent-abbreviations": "off",
-      "unicorn/no-array-for-each": "off",
+      "unicorn/name-replacements": "off",
+      "unicorn/no-for-each": "off",
       "unicorn/no-null": "off",
       "unicorn/prefer-top-level-await": "off",
       "unicorn/no-process-exit": "off",
@@ -261,6 +282,69 @@ export default tseslint.config(
       "unicorn/explicit-length-check": "off",
       "unicorn/no-array-sort": "off",
       "unicorn/no-useless-collection-argument": "off",
+
+      // Style rules added between unicorn 62 and 81. They ask for another
+      // way to write what is correct already.
+      "unicorn/consistent-boolean-name": "off",
+      "unicorn/consistent-class-member-order": "off",
+      "unicorn/consistent-compound-words": "off",
+      "unicorn/consistent-conditional-object-spread": "off",
+      "unicorn/max-nested-calls": "off",
+      "unicorn/no-adjacent-block-comments": "off",
+      "unicorn/no-asterisk-prefix-in-documentation-comments": "off",
+      "unicorn/no-break-in-nested-loop": "off",
+      "unicorn/no-computed-property-existence-check": "off",
+      "unicorn/no-declarations-before-early-exit": "off",
+      "unicorn/no-duplicate-loops": "off",
+      "unicorn/no-error-property-assignment": "off",
+      "unicorn/no-incorrect-template-string-interpolation": "off",
+      "unicorn/no-loop-iterable-mutation": "off",
+      "unicorn/no-magic-escape-sequences": "off",
+      "unicorn/no-negated-array-predicate": "off",
+      "unicorn/no-negated-condition": "off",
+      "unicorn/no-non-function-verb-prefix": "off",
+      "unicorn/no-return-array-push": "off",
+      "unicorn/no-top-level-assignment-in-function": "off",
+      "unicorn/no-unnecessary-array-flat-map": "off",
+      "unicorn/no-unnecessary-parameters": "off",
+      "unicorn/no-unreadable-array-destructuring": "off",
+      "unicorn/no-unreadable-for-of-expression": "off",
+      "unicorn/no-unsafe-string-replacement": "off",
+      "unicorn/no-useless-coercion": "off",
+      "unicorn/no-useless-undefined": "off",
+      "unicorn/operator-assignment": "off",
+      "unicorn/prefer-array-from-map": "off",
+      "unicorn/prefer-await": "off",
+      "unicorn/prefer-combined-guards": "off",
+      "unicorn/prefer-continue": "off",
+      "unicorn/prefer-default-parameters": "off",
+      "unicorn/prefer-direct-iteration": "off",
+      "unicorn/prefer-early-return": "off",
+      "unicorn/prefer-else-if": "off",
+      "unicorn/prefer-escaped-irregular-whitespace": "off",
+      "unicorn/prefer-global-number-constants": "off",
+      "unicorn/prefer-group-by": "off",
+      "unicorn/prefer-https": "off",
+      "unicorn/prefer-includes-over-repeated-comparisons": "off",
+      "unicorn/prefer-iterator-helpers": "off",
+      "unicorn/prefer-iterator-to-array": "off",
+      "unicorn/prefer-logical-operator-over-ternary": "off",
+      "unicorn/prefer-minimal-ternary": "off",
+      "unicorn/prefer-object-iterable-methods": "off",
+      "unicorn/prefer-options-parameter": "off",
+      "unicorn/prefer-set-methods": "off",
+      "unicorn/prefer-short-escape-sequences": "off",
+      "unicorn/prefer-simple-condition-first": "off",
+      "unicorn/prefer-simple-sort-comparator": "off",
+      "unicorn/prefer-simplified-conditions": "off",
+      "unicorn/prefer-smaller-scope": "off",
+      "unicorn/prefer-split-limit": "off",
+      "unicorn/prefer-string-raw": "off",
+      "unicorn/prefer-string-repeat": "off",
+      "unicorn/prefer-ternary": "off",
+      "unicorn/prefer-then-catch": "off",
+      "unicorn/prefer-unicode-code-point-escapes": "off",
+      "unicorn/single-line-block-comment-style": "off",
 
       // node plugin
       "n/no-unsupported-features/node-builtins": "off",
@@ -274,6 +358,8 @@ export default tseslint.config(
       "sonarjs/no-misleading-array-reverse": "warn",
       "sonarjs/no-commented-code": "off",
       "sonarjs/slow-regex": "warn",
+      "sonarjs/super-linear-regex": "warn",
+      "sonarjs/no-redundant-optional": "off",
       "sonarjs/prefer-regexp-exec": "warn",
       "sonarjs/deprecation": "warn",
 
@@ -385,6 +471,9 @@ export default tseslint.config(
       "sonarjs/no-alphabetical-sort": "off",
       "sonarjs/no-identical-functions": "off",
       "unicorn/import-style": "off",
+      // Names in fixtures are ASCII; the default order is the expected one.
+      "unicorn/require-array-sort-compare": "off",
+      "sonarjs/parameterized-tests": "off",
     },
   },
 );

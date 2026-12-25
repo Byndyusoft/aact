@@ -16,7 +16,7 @@ describe("Structurizr DSL — unquoted positional arguments", () => {
       }
     }
     a -> c "uses" gRPC Async
-    p = person ${"${name}"}
+    p = person \${name}
   }
 }`;
     const { model, parseErrors } = parse(src);

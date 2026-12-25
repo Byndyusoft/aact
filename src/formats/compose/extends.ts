@@ -162,7 +162,7 @@ const mergeModels = (
     if (isReset(tagLookup(key))) delete merged[key];
     else if (value != null) merged[key] = value;
   }
-  return merged as unknown as ParsedAiModel;
+  return merged;
 };
 
 interface ExtendsTarget {

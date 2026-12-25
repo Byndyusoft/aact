@@ -232,7 +232,7 @@ export const cliCommandWithConfig = <TArgs extends ArgsDef, TData>(
       const explicitConfigPath = readConfigArg(ctx.args);
 
       let config: AactConfig | null = null;
-      let resolvedConfigPath: string | null = explicitConfigPath ?? null;
+      let resolvedConfigPath: string | null;
       let loadError: unknown = null;
 
       try {

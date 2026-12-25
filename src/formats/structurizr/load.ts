@@ -118,6 +118,7 @@ const followLink = async (link: string): Promise<Stats> => {
     if (code !== "ENOENT" && code !== "ELOOP") throw error;
     throw new Error(
       `Structurizr DSL !include: ${link} is a broken symbolic link to ${await fs.readlink(link)}. Fix the link or remove it from the included directory.`,
+      { cause: error },
     );
   }
 };

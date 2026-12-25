@@ -1618,7 +1618,7 @@ const aggregateBodyStatements = (
         break;
       }
       case "properties": {
-        properties = properties ?? {};
+        properties ??= {};
         for (const entry of item.entries) {
           properties[entry.key.value] = entry.value.value;
         }
@@ -1636,7 +1636,7 @@ const aggregateBodyStatements = (
         // the group statement as a GroupNode in the body; when its
         // `members` array is empty, it's the property-statement form.
         if (item.members.length === 0) {
-          properties = properties ?? {};
+          properties ??= {};
           properties.group = item.name.value;
         }
         break;

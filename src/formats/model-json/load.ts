@@ -181,6 +181,7 @@ export const load = async (path: string): Promise<LoadResult> => {
       `${path}: invalid JSON — ${
         error instanceof Error ? error.message : String(error)
       }`,
+      { cause: error },
     );
   }
 

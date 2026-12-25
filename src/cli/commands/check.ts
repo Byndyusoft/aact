@@ -360,7 +360,7 @@ const isLocation = (value: unknown): boolean => {
   const offset = (pos: unknown): boolean =>
     typeof pos === "object" &&
     pos !== null &&
-    Number.isInteger((pos as Record<string, unknown>).offset);
+    Number.isSafeInteger((pos as Record<string, unknown>).offset);
   return typeof loc.file === "string" && offset(loc.start) && offset(loc.end);
 };
 
