@@ -1,9 +1,7 @@
 /**
  * Structurizr DSL parser (chevrotain CstParser).
  *
- * The accepted surface is the union of grammar.md §1 ("In scope")
- * minus the documented gaps in `grammar.md` ("Remaining gaps") —
- * archetype alias usage and selector body propagation. Everything in
+ * The accepted surface is grammar.md §1 ("In scope"). Everything in
  * §2 (opaque), §3 (deployment), §4 (tokenize-ignore), and §4a (hard-
  * removed) is stripped from the token stream pre-parse (`preParse.ts`)
  * and never reaches the rules below — the grammar stays narrow.
@@ -661,5 +659,3 @@ export const parseStructurizrDsl = (
     errors: parserInstance.errors,
   };
 };
-
-export { StructurizrParser };

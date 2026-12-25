@@ -166,11 +166,9 @@ export const Identifier = createToken({
 
 // ── Directives (start with `!`) ────────────────────────────────────────
 
-/** Helper to declare a `!keyword` directive that out-prioritises a
- * generic `Bang` catch-all and falls back to it for unknown bang
- * tokens (see BangDirective below). */
+/** Helper to declare a `!keyword` directive. */
 const directive = (name: string, pattern: RegExp) =>
-  createToken({ name, pattern, longer_alt: undefined });
+  createToken({ name, pattern });
 
 export const BangInclude = directive("BangInclude", /!include\b/);
 export const BangIncludeUrl = directive("BangIncludeUrl", /!includeurl\b/);
@@ -285,7 +283,7 @@ export const ContainerInstance = keyword(
 export const InstanceOf = keyword("InstanceOf", "instanceOf");
 export const HealthCheck = keyword("HealthCheck", "healthCheck");
 
-// Opaque blocks (round-trip via LoadResult.raw)
+// Opaque blocks (stripped by `preParse.ts`)
 export const Views = keyword("Views", "views");
 export const Styles = keyword("Styles", "styles");
 export const Configuration = keyword("Configuration", "configuration");

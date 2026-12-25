@@ -113,6 +113,11 @@ export interface ArchetypeAlias {
   readonly defaults: ArchetypeDefaults;
 }
 
+/** A kind keyword or an arrow with the defaults of its archetype. */
+export interface ArchetypedToken extends IToken {
+  readonly archetypeDefaults?: ArchetypeDefaults;
+}
+
 export interface ArchetypeDefaults {
   readonly description?: string;
   readonly technology?: string;
@@ -152,11 +157,8 @@ const OPAQUE_KEYWORDS = [
   Themes,
   Theme,
   // `archetypes { ... }` block — reference declares alias→base-kind
-  // mappings with default positional values here. aact strips the
-  // block so archetype-bearing fixtures parse; alias usages
-  // (`<alias> <id> "name"`) in the model body remain unrecognised by
-  // the grammar today (the inverse declaration form requires bigger
-  // grammar surgery — documented as a known gap in grammar.md).
+  // mappings with default positional values here. By the time the block
+  // is stripped `extractAndApplyArchetypes` has read it.
   Archetypes,
   // Block-form `!directives`: each opens a `{ ... }` body that the
   // linter does not interpret. Reference grammar lets these appear at
@@ -187,7 +189,7 @@ const DEPLOYMENT_KEYWORDS = [
 const DEPLOYMENT_HINT =
   "Deployment-family constructs are recognised but not modelled by aact yet. The block was skipped so the rest of the workspace still parses.";
 
-const HARD_REMOVED = new Map<unknown, { construct: string; hint: string }>([
+const HARD_REMOVED = new Map<TokenType, { construct: string; hint: string }>([
   [
     BangRefHardError,
     {
@@ -382,15 +384,8 @@ export const stripOpaqueBlocks = (
       i++;
       continue;
     }
-    let depth = 1;
-    let j = braceIdx + 1;
-    while (j < tokens.length && depth > 0) {
-      if (tokenMatcher(tokens[j], LBrace)) depth++;
-      else if (tokenMatcher(tokens[j], RBrace)) depth--;
-      if (depth === 0) break;
-      j++;
-    }
-    if (depth !== 0) {
+    const j = findMatchingBrace(tokens, braceIdx, tokens.length);
+    if (j < 0) {
       // Unbalanced — fall back to passing tokens through so the parser
       // surfaces a real error rather than us silently swallowing the
       // tail of the file.
@@ -438,13 +433,8 @@ const archetypeBlocks = (tokens: readonly IToken[]): ArchetypeBlock[] => {
     if (!tokenMatcher(token, Archetypes)) continue;
     const brace = findOpeningBrace(tokens, start);
     if (brace < 0) continue;
-    let depth = 1;
-    let end = brace + 1;
-    for (; end < tokens.length; end++) {
-      if (tokenMatcher(tokens[end], LBrace)) depth++;
-      else if (tokenMatcher(tokens[end], RBrace) && --depth === 0) break;
-    }
-    if (depth === 0) blocks.push({ start, brace, end });
+    const end = findMatchingBrace(tokens, brace, tokens.length);
+    if (end >= 0) blocks.push({ start, brace, end });
   }
   return blocks;
 };
@@ -459,10 +449,10 @@ const archetypeBlocks = (tokens: readonly IToken[]): ArchetypeBlock[] => {
  * `application = container { … }` becomes `springBoot → container`
  * with merged defaults).
  *
- * The substituted token carries a custom `payload` describing the
- * alias name and the defaults to apply — the visitor reads it when
- * building the element AST node so toModel can merge the defaults
- * onto the resulting Container without altering Source positions.
+ * The substituted token carries the defaults to apply — the visitor
+ * reads them when building the element AST node so toModel can merge
+ * the defaults onto the resulting Container without altering Source
+ * positions.
  *
  * Out of scope (deliberate):
  *   - `metadata` defaults and deployment-node archetypes.
@@ -534,15 +524,12 @@ export const extractAndApplyArchetypes = (
         out.push(t);
         continue;
       }
-      out.push(rewriteAsKeyword(t, alias));
+      out.push(withDefaults(retag(t, alias.baseTokenType), alias.defaults));
       continue;
     }
     if (tokenMatcher(t, Relationship)) {
-      const name = usages.get(t) ?? ARROW;
-      const defaults = relationshipMap.get(name);
-      out.push(
-        defaults ? ({ ...t, aliasUsage: { name, defaults } } as IToken) : t,
-      );
+      const defaults = relationshipMap.get(usages.get(t) ?? ARROW);
+      out.push(defaults ? withDefaults(t, defaults) : t);
       continue;
     }
     // Kind-default propagation: any keyword token whose lowercased
@@ -550,7 +537,7 @@ export const extractAndApplyArchetypes = (
     const kindKey = t.tokenType.name.toLowerCase();
     const kindDefault = kindDefaults.get(kindKey);
     if (kindDefault && isKindPosition(t, out.at(-1), tokens[k + 1])) {
-      out.push(attachKindDefault(t, kindKey, kindDefault));
+      out.push(withDefaults(t, kindDefault));
       continue;
     }
     out.push(t);
@@ -574,18 +561,6 @@ const isKindPosition = (
   const startsLine =
     tokenMatcher(prev, LBrace) || (prev.endLine ?? 0) < (token.startLine ?? 0);
   return startsLine && next !== undefined && tokenMatcher(next, Value);
-};
-
-const attachKindDefault = (
-  token: IToken,
-  aliasName: string,
-  defaults: ArchetypeDefaults,
-): IToken => {
-  const aliasShape: ArchetypeAlias = {
-    baseTokenType: token.tokenType,
-    defaults,
-  };
-  return rewriteAsKeyword(token, aliasShape, aliasName);
 };
 
 /**
@@ -644,11 +619,7 @@ const plainRelationshipArrows = (
   const usages = new Map<IToken, string>();
   const tokens = source.map((t) => {
     if (!tokenMatcher(t, ArchetypeRelationship)) return t;
-    const plain: IToken = {
-      ...t,
-      tokenType: Relationship,
-      tokenTypeIdx: Relationship.tokenTypeIdx!,
-    };
+    const plain = retag(t, Relationship);
     usages.set(plain, t.image.slice(2, -2).toLowerCase());
     return plain;
   });
@@ -708,9 +679,8 @@ const consumeAliasDecl = (
   kindDefaults: ReadonlyMap<string, ArchetypeDefaults>,
 ): number | undefined => {
   const aliasName = tokens[start].image;
-  const rhs = tokens[start + 2];
-  const rhsImage = rhs.image.toLowerCase();
-  const baseTokenType = resolveBaseType(rhs, rhsImage, aliasMap);
+  const rhsImage = tokens[start + 2].image.toLowerCase();
+  const baseTokenType = resolveBaseType(rhsImage, aliasMap);
   if (!baseTokenType) {
     // Unrecognised RHS — a kind we don't model. Skip past the `<id> = <rhs>` triple.
     return start + 3;
@@ -756,19 +726,13 @@ const consumeKindDefault = (
  * or another alias previously declared in the same block.
  */
 const resolveBaseType = (
-  rhs: IToken,
   rhsImageLower: string,
   aliasMap: ReadonlyMap<string, ArchetypeAlias>,
 ): TokenType | undefined => {
-  // Direct base keyword as a parsed keyword token.
-  const direct = ARCHETYPE_BASE_KEYWORDS.get(rhsImageLower);
-  if (direct && rhs.tokenType !== Identifier) return direct;
-  // Direct base keyword spelled in lowercase (lexed as Identifier).
-  if (direct && rhs.tokenType === Identifier) return direct;
-  // Chained alias — look up earlier declaration.
-  const chained = aliasMap.get(rhsImageLower);
-  if (chained) return chained.baseTokenType;
-  return undefined;
+  return (
+    ARCHETYPE_BASE_KEYWORDS.get(rhsImageLower) ??
+    aliasMap.get(rhsImageLower)?.baseTokenType
+  );
 };
 
 const findMatchingBrace = (
@@ -942,7 +906,7 @@ const parsePropertiesIntoMap = (
 /**
  * Parse `<name> <description> [value]` per-line inside `perspectives {
  * … }`. Mirrors the load-side convention from
- * `load.ts:toProperties` — stored as `perspective.<name>` (the
+ * `json.ts:toProperties` — stored as `perspective.<name>` (the
  * description) plus `perspective.<name>.value` when the optional
  * value slot was supplied.
  */
@@ -1038,32 +1002,11 @@ const EMPTY_DEFAULTS: ArchetypeDefaults = {
   perspectives: {},
 };
 
-/**
- * Re-tag an alias `Identifier` token as the alias's base keyword token
- * so the chevrotain parser dispatches to the correct element rule.
- * Attaches a non-standard `aliasUsage` property so the visitor can
- * recover the alias name + defaults at AST-build time.
- *
- * For kind-default usage (`container "X"` matching a kind-default
- * decl), the token type stays the same and `nameOverride` carries
- * the kind keyword as the alias-name (purely informational — the
- * `defaults` are what flows downstream).
- */
-const rewriteAsKeyword = (
+/** Attaches the archetype defaults the visitor puts on the AST node. */
+const withDefaults = (
   token: IToken,
-  alias: ArchetypeAlias,
-  nameOverride?: string,
-): IToken => {
-  const idxKey = "tokenTypeIdx";
-  const aliasName = nameOverride ?? token.image;
-  return {
-    ...token,
-    tokenType: alias.baseTokenType,
-    [idxKey]: (alias.baseTokenType as TokenType & { tokenTypeIdx?: number })
-      .tokenTypeIdx,
-    aliasUsage: { name: aliasName, defaults: alias.defaults },
-  } as IToken;
-};
+  defaults: ArchetypeDefaults,
+): ArchetypedToken => ({ ...token, archetypeDefaults: defaults });
 
 /**
  * Inline directive keywords that take 1–2 positional args and NO body:
@@ -1159,14 +1102,11 @@ export const normalizeKeywordCase = (tokens: readonly IToken[]): IToken[] => {
  * BOTH that and the `tokenType` reference are set. A copy, so the original
  * lexer array isn't disturbed.
  */
-const retag = (token: IToken, tokenType: TokenType): IToken => {
-  const idxKey = "tokenTypeIdx";
-  return {
-    ...token,
-    tokenType,
-    [idxKey]: (tokenType as TokenType & { tokenTypeIdx?: number }).tokenTypeIdx,
-  } as IToken;
-};
+const retag = (token: IToken, tokenType: TokenType): IToken => ({
+  ...token,
+  tokenType,
+  tokenTypeIdx: tokenType.tokenTypeIdx!,
+});
 
 export const stripInlineDirectives = (tokens: readonly IToken[]): IToken[] => {
   const out: IToken[] = [];
@@ -1241,15 +1181,8 @@ export const stripDeploymentBlocks = (
         j++;
       }
     } else {
-      let depth = 1;
-      j = braceIdx + 1;
-      while (j < tokens.length && depth > 0) {
-        if (tokenMatcher(tokens[j], LBrace)) depth++;
-        else if (tokenMatcher(tokens[j], RBrace)) depth--;
-        if (depth === 0) break;
-        j++;
-      }
-      if (depth !== 0) {
+      j = findMatchingBrace(tokens, braceIdx, tokens.length);
+      if (j < 0) {
         out.push(t);
         i++;
         continue;
@@ -1299,7 +1232,7 @@ export const findHardRemovedTokens = (
   let i = 0;
   while (i < tokens.length) {
     const t = tokens[i];
-    const meta = hardRemovedMeta(t);
+    const meta = HARD_REMOVED.get(t.tokenType);
     if (!meta) {
       out.push(t);
       i++;
@@ -1321,15 +1254,8 @@ export const findHardRemovedTokens = (
       i++;
       continue;
     }
-    let depth = 1;
-    let j = braceIdx + 1;
-    while (j < tokens.length && depth > 0) {
-      if (tokenMatcher(tokens[j], LBrace)) depth++;
-      else if (tokenMatcher(tokens[j], RBrace)) depth--;
-      if (depth === 0) break;
-      j++;
-    }
-    if (depth !== 0) {
+    const j = findMatchingBrace(tokens, braceIdx, tokens.length);
+    if (j < 0) {
       // Unbalanced — leave the rest of the stream alone so the parser
       // produces a normal "missing }" error.
       i++;
@@ -1340,10 +1266,3 @@ export const findHardRemovedTokens = (
 
   return { tokens: out, errors };
 };
-
-const hardRemovedMeta = (
-  t: IToken,
-): { construct: string; hint: string } | undefined =>
-  [...HARD_REMOVED.entries()].find(([tok]) =>
-    tokenMatcher(t, tok as Parameters<typeof tokenMatcher>[1]),
-  )?.[1];

@@ -5,9 +5,8 @@
  *     → tokenise → parse → CST → AST → Model
  *     → LoadResult
  *
- * Today's grammar coverage matches `parser.ts` (workspace + model +
+ * Grammar coverage matches `parser.ts` (workspace + model +
  * elements + body statements + directives + explicit relationships).
- * Remaining grammar.md surface area lands incrementally.
  */
 
 import type { IToken } from "chevrotain";
@@ -296,11 +295,7 @@ const parseChecked = (
   }
 
   return {
-    model: loadResult.model,
-    issues: loadResult.issues,
-    ...(loadResult.selectedRelations
-      ? { selectedRelations: loadResult.selectedRelations }
-      : {}),
+    ...loadResult,
     parseErrors,
     opaqueBlocks,
     infoBlocks,
@@ -434,6 +429,9 @@ const continuations = (text: string): RegExpExecArray[] =>
     return !COMMENT_LINE.test(text.slice(lineStart, m.index));
   });
 
+/** The text with continued lines joined and `${NAME}` replaced. */
+export const expandedText = (text: string): string => preLexRewrite(text).text;
+
 /**
  * Collect the rewrites the lexer needs, as replacements on the
  * original text:
@@ -451,19 +449,14 @@ const continuations = (text: string): RegExpExecArray[] =>
  * only further down counts too. Declarations are read from the
  * continuation-joined text, so one split across lines still counts.
  */
-/** The text with continued lines joined and `${NAME}` replaced. */
-export const expandedText = (text: string): string => preLexRewrite(text).text;
-
 const preLexRewrite = (text: string): RewrittenSource => {
   const continued = continuations(text);
-  const joined = rewrite(
-    text,
-    continued.map((m) => ({
-      start: m.index,
-      end: m.index + m[0].length,
-      text: " ",
-    })),
-  ).text;
+  const replacements = continued.map((m): Replacement => ({
+    start: m.index,
+    end: m.index + m[0].length,
+    text: " ",
+  }));
+  const joined = rewrite(text, replacements).text;
   const table = new Map<string, Declaration[]>();
   const declarations = [
     ...[...joined.matchAll(CONST_OR_VAR)].map((m): Declaration => {
@@ -531,14 +524,6 @@ const preLexRewrite = (text: string): RewrittenSource => {
     return offset - shift;
   };
 
-  const replacements: Replacement[] = [];
-  for (const m of continued) {
-    replacements.push({
-      start: m.index,
-      end: m.index + m[0].length,
-      text: " ",
-    });
-  }
   const quotesAround = quoteFinder(text);
   let inserted = 0;
   for (const m of text.matchAll(SUBSTITUTION)) {

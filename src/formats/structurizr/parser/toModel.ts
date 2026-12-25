@@ -74,12 +74,18 @@ interface RelationKey {
   readonly at: SourceLocation;
 }
 
+/** What the walk builds up. */
+interface ModelState {
+  readonly containers: Element[];
+  readonly boundaries: Boundary[];
+  readonly identifiers: IdentifierContext;
+  readonly issues: ModelIssue[];
+}
+
 /**
- * Convert a parsed Workspace AST into a `LoadResult`. Today the Model
+ * Convert a parsed Workspace AST into a `LoadResult`. The Model
  * contains the elements, body-statement data, and explicit relations
- * the parser recognises. `LoadResult.raw` (opaque blocks) and
- * ModelIssues (deployment family, hard-removed constructs) land in
- * later passes.
+ * the parser recognises.
  */
 export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
   const containers: Element[] = Object.values(base?.elements ?? {});
@@ -87,8 +93,8 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
 
   // Identifier index — declaration site → element name. We rely on this
   // to resolve relationship endpoints against assigned identifiers
-  // (`api = container "..."` → `api` resolves to the container's name
-  // = "API"). When no `assignedIdentifier` exists, the element's
+  // (`API = container "..."` → `api` resolves to the element's name
+  // `API`). When no `assignedIdentifier` exists, the element's
   // user-visible `name` doubles as the lookup key.
   const identifiers: IdentifierContext = {
     scope: "flat",
@@ -114,21 +120,22 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
   // (effectively no join); we mirror that by leaving the separator
   // undefined and falling back to the innermost name.
   const groupSeparator = readGroupSeparator(workspace);
+  const state: ModelState = {
+    containers,
+    boundaries,
+    identifiers,
+    issues: parserIssues,
+  };
 
   for (const node of workspace.body) {
     if (node.kind === "identifiers") identifiers.scope = node.scope;
     if (node.kind !== "model") continue;
     for (const child of node.children) {
       if (child.kind === "identifiers") identifiers.scope = child.scope;
-      collectModelChild(
-        child,
-        containers,
-        boundaries,
-        identifiers,
-        undefined,
-        parserIssues,
-        { groupSeparator, ...MODEL_SCOPE },
-      );
+      collectModelChild(child, state, undefined, {
+        groupSeparator,
+        ...MODEL_SCOPE,
+      });
     }
   }
 
@@ -300,12 +307,6 @@ const MODEL_SCOPE: Omit<WalkContext, "groupSeparator"> = {
 const pickModels = (workspace: WorkspaceNode): readonly ModelNode[] =>
   workspace.body.filter((b): b is ModelNode => b.kind === "model");
 
-/**
- * Visit a model body child. Elements become Containers or Boundaries;
- * relationships go onto the source Container's `relations[]`. Nested
- * elements recurse with the parent's name pushed into the relationship
- * `resolutionScope`.
- */
 const ELEMENT_KINDS = new Set([
   "person",
   "softwareSystem",
@@ -315,14 +316,6 @@ const ELEMENT_KINDS = new Set([
   "element",
 ]);
 
-type BodyStatementNode = Exclude<
-  ElementBodyNode,
-  ElementNode | RelationshipNode | SelectorNode
->;
-
-type AggregateBodyStatementNode =
-  BodyStatementNode | Extract<ElementNode, { kind: "group" }>;
-
 const isGroupPropertyStatement = (
   node: ElementBodyNode,
 ): node is Extract<ElementNode, { kind: "group" }> =>
@@ -331,92 +324,55 @@ const isGroupPropertyStatement = (
 const isStructuralElementNode = (node: ElementBodyNode): node is ElementNode =>
   ELEMENT_KINDS.has(node.kind) && !isGroupPropertyStatement(node);
 
+/**
+ * Visit a model body child. Elements become Containers or Boundaries;
+ * relationships go onto the source Container's `relations[]`. Nested
+ * elements recurse with the parent's identifier path.
+ */
 const collectModelChild = (
   child: ModelChildNode,
-  containers: Element[],
-  boundaries: Boundary[],
-  identifiers: IdentifierContext,
+  state: ModelState,
   parentIdentifierPath: string | undefined,
-  parserIssues: ModelIssue[],
   ctx: WalkContext,
 ): void => {
   if (child.kind === "relationship") {
-    handleRelationship(
-      child,
-      containers,
-      boundaries,
-      identifiers,
-      parserIssues,
-    );
+    handleRelationship(child, state);
     return;
   }
   if (child.kind === "reopen") {
-    handleReopen(child, containers, boundaries, identifiers, parserIssues, ctx);
+    handleReopen(child, state, ctx);
     return;
   }
   if (child.kind === "selector") {
-    handleSelector(
-      child,
-      { containers, boundaries, identifiers, issues: parserIssues },
-      parentIdentifierPath,
-      ctx,
-    );
+    handleSelector(child, state, parentIdentifierPath, ctx);
     return;
   }
   if (ELEMENT_KINDS.has(child.kind)) {
-    handleElement(
-      child as ElementNode,
-      containers,
-      boundaries,
-      identifiers,
-      parentIdentifierPath,
-      parserIssues,
-      ctx,
-    );
+    handleElement(child as ElementNode, state, parentIdentifierPath, ctx);
   }
   // Directives (include / const / var / identifiers /
-  // impliedRelationships) and `infoIssueBlock` diagnostics are present
-  // in the AST today but don't yet feed into the Model — they'll land
-  // alongside `LoadResult.raw` and ModelIssue wiring.
+  // impliedRelationships) add nothing to the Model themselves.
 };
 
+/** Nested elements and relationships declared in an element's body. An
+ *  empty `group "X"` statement there is a property, not a child. */
+const elementChildren = (
+  element: Exclude<ElementNode, { kind: "group" }>,
+): readonly (ElementNode | RelationshipNode)[] =>
+  element.body.filter(
+    (item): item is ElementNode | RelationshipNode =>
+      item.kind === "relationship" || isStructuralElementNode(item),
+  );
+
 /**
- * Convert an element AST node into either a Container or a Boundary
- * (softwareSystem → System_Boundary; container with nested components →
- * Container_Boundary; otherwise → Container).
- *
- * Simplification: every leaf element becomes a Container with the
- * appropriate `kind`. softwareSystem at model scope becomes a Boundary
- * if it has nested containers; otherwise a System Container.
- */
-/**
- * `GroupNode` has `members` instead of `body` — handle separately.
  * Non-empty group blocks are visual wrappers whose members are inlined
  * at the current scope. Empty group statements inside an element body
  * are grouping properties and are consumed by aggregateBody.
  */
-const elementChildren = (
-  element: ElementNode,
-): readonly (ElementNode | RelationshipNode)[] => {
-  if (element.kind === "group") {
-    return element.members.filter((m) => m.kind !== "selector");
-  }
-  const out: (ElementNode | RelationshipNode)[] = [];
-  for (const item of element.body) {
-    if (item.kind === "relationship" || isStructuralElementNode(item)) {
-      out.push(item);
-    }
-  }
-  return out;
-};
-
 const handleGroup = (
   group: Extract<ElementNode, { kind: "group" }>,
-  containers: Element[],
-  boundaries: Boundary[],
-  identifiers: IdentifierContext,
+  state: ModelState,
   parentIdentifierPath: string | undefined,
-  parserIssues: ModelIssue[],
   ctx: WalkContext,
 ): void => {
   // Compose the group path. With a `structurizr.groupSeparator`
@@ -436,38 +392,17 @@ const handleGroup = (
 
   for (const member of group.members) {
     if (member.kind === "relationship") {
-      handleRelationship(
-        member,
-        containers,
-        boundaries,
-        identifiers,
-        parserIssues,
-        undefined,
-        parentIdentifierPath,
-      );
+      handleRelationship(member, state, undefined, parentIdentifierPath);
     } else if (member.kind === "selector") {
-      handleSelector(
-        member,
-        { containers, boundaries, identifiers, issues: parserIssues },
-        parentIdentifierPath,
-        nestedCtx,
-      );
+      handleSelector(member, state, parentIdentifierPath, nestedCtx);
     } else {
-      handleElement(
-        member,
-        containers,
-        boundaries,
-        identifiers,
-        parentIdentifierPath,
-        parserIssues,
-        nestedCtx,
-      );
+      handleElement(member, state, parentIdentifierPath, nestedCtx);
     }
   }
   if (group.assignedIdentifier) {
-    identifiers.groups.set(
+    state.identifiers.groups.set(
       group.assignedIdentifier.name.toLowerCase(),
-      declaredNames(group, parentIdentifierPath, identifiers),
+      declaredNames(group, parentIdentifierPath, state.identifiers),
     );
   }
   // Members pick the group up from `nestedCtx` (see `withGroup`):
@@ -531,14 +466,12 @@ const declaredNames = (
 const handleBoundary = (
   element: Extract<ElementNode, { kind: "softwareSystem" | "container" }>,
   children: readonly (ElementNode | RelationshipNode)[],
-  containers: Element[],
-  boundaries: Boundary[],
-  identifiers: IdentifierContext,
+  state: ModelState,
   selfIdentifierPath: string,
   name: string,
-  parserIssues: ModelIssue[],
   ctx: WalkContext,
 ): void => {
+  const { boundaries, identifiers } = state;
   const displayName = element.name.value;
   const agg = aggregateBody(element);
   const childCtx: WalkContext = {
@@ -572,15 +505,7 @@ const handleBoundary = (
   const childNames: string[] = [];
   for (const child of children) {
     if (child.kind === "relationship") continue;
-    collectModelChild(
-      child,
-      containers,
-      boundaries,
-      identifiers,
-      selfIdentifierPath,
-      parserIssues,
-      childCtx,
-    );
+    collectModelChild(child, state, selfIdentifierPath, childCtx);
     // `group "Name" { … }` is a logical grouping, not a Model entity —
     // its members already landed in `containers` / `boundaries` via
     // `collectModelChild` above. Pushing the group's display name
@@ -593,15 +518,7 @@ const handleBoundary = (
   }
   for (const child of children) {
     if (child.kind === "relationship") {
-      handleRelationship(
-        child,
-        containers,
-        boundaries,
-        identifiers,
-        parserIssues,
-        name,
-        selfIdentifierPath,
-      );
+      handleRelationship(child, state, name, selfIdentifierPath);
     }
   }
   // Only now: `!element a { … }` in a later child may have made `a` a
@@ -627,114 +544,44 @@ const handleBoundary = (
  */
 const aggregateBody = (
   element: Exclude<ElementNode, { kind: "group" }>,
-): {
-  description: string | undefined;
-  technology: string | undefined;
-  tags: string[];
-  link: string | undefined;
-  properties: Record<string, string> | undefined;
-} => {
-  let description: string | undefined =
-    element.kind === "person" ||
-    element.kind === "softwareSystem" ||
-    element.kind === "container" ||
-    element.kind === "component" ||
-    element.kind === "element"
-      ? element.headerDescription?.value
-      : undefined;
-  let technology: string | undefined =
+): AggregatedBody => {
+  const body = aggregateBodyStatements(element.body);
+  const headerTechnology =
     element.kind === "container" || element.kind === "component"
       ? element.headerTechnology?.value
       : undefined;
-  // Only user-authored tags land in the Model. The reference parser
-  // stamps implicit styling tags ("Element" plus a kind tag) on every
-  // element, but those duplicate the typed `kind` field and no rule
-  // reads them — keeping them out makes `Model.tags` uniform with the
-  // PlantUML / kubernetes / compose loaders. The generator re-derives
-  // the DSL keyword from `kind`, so round-trips stay faithful.
-  const tags: string[] = [];
-  if (element.headerTags?.value)
-    tags.push(...splitTags(element.headerTags.value));
-  let link: string | undefined;
-  let properties: Record<string, string> | undefined;
-
-  for (const item of element.body) {
-    switch (item.kind) {
-      case "description": {
-        description = item.value.value;
-        break;
-      }
-      case "technology": {
-        technology = item.value.value;
-        break;
-      }
-      case "tags": {
-        tags.push(...splitTags(item.value.value));
-        break;
-      }
-      case "tag": {
-        // `tag` is an alias for `tags` in the reference; same split.
-        tags.push(...splitTags(item.value.value));
-        break;
-      }
-      case "url": {
-        link = item.value.value;
-        break;
-      }
-      case "properties": {
-        properties = properties ?? {};
-        for (const entry of item.entries) {
-          properties[entry.key.value] = entry.value.value;
-        }
-
-        break;
-      }
-      case "perspectives": {
-        properties = withPerspectives(properties, item.entries);
-
-        break;
-      }
-      case "group": {
-        // `<element> { group "<name>" }` (no `{ }` block on the
-        // group) — reference parser treats this as a property
-        // assignment: `Component.properties.group = "<name>"`
-        // (StructurizrDslParser.java:690-691). The visitor surfaces
-        // the group statement as a GroupNode in the body; when its
-        // `members` array is empty, it's the property-statement form.
-        if (item.members.length === 0) {
-          properties = properties ?? {};
-          properties.group = item.name.value;
-        }
-        break;
-      }
-      // No default
-    }
-  }
-  // De-dupe tags while preserving order.
-  const seen = new Set<string>();
-  const dedupedTags = tags.filter((t) =>
-    seen.has(t) ? false : (seen.add(t), true),
-  );
-  return { description, technology, tags: dedupedTags, link, properties };
+  return {
+    ...body,
+    description: body.description ?? element.headerDescription?.value,
+    technology: body.technology ?? headerTechnology,
+    // Only user-authored tags land in the Model. The reference parser
+    // stamps implicit styling tags ("Element" plus a kind tag) on every
+    // element, but those duplicate the typed `kind` field and no rule
+    // reads them — keeping them out makes `Model.tags` uniform with the
+    // PlantUML / kubernetes / compose loaders. The generator re-derives
+    // the DSL keyword from `kind`, so round-trips stay faithful.
+    tags: dedupeTags([
+      ...splitTags(element.headerTags?.value ?? ""),
+      ...body.tags,
+    ]),
+  };
 };
 
 const handleLeaf = (
   element: Exclude<ElementNode, { kind: "group" }>,
   children: readonly (ElementNode | RelationshipNode)[],
-  containers: Element[],
-  boundaries: Boundary[],
-  identifiers: IdentifierContext,
+  state: ModelState,
   name: string,
   parentIdentifierPath: string | undefined,
-  parserIssues: ModelIssue[],
   ctx: WalkContext,
 ): void => {
+  const { containers, identifiers, issues } = state;
   const displayName = element.name.value;
   const agg = aggregateBody(element);
   const kind = kindFromLeaf(element, agg.technology, agg.tags);
   const external = ctx.inheritedExternal || hasExternalTag(agg.tags);
   if (element.kind === "element") identifiers.custom.add(name);
-  dropNestedElements(element, name, children, identifiers, parserIssues);
+  dropNestedElements(element, name, children, identifiers, issues);
   containers.push({
     name,
     label: displayName,
@@ -750,38 +597,29 @@ const handleLeaf = (
   });
   for (const child of children) {
     if (child.kind === "relationship") {
-      handleRelationship(
-        child,
-        containers,
-        boundaries,
-        identifiers,
-        parserIssues,
-        name,
-        parentIdentifierPath,
-      );
+      handleRelationship(child, state, name, parentIdentifierPath);
     }
   }
 };
 
+/**
+ * Convert an element AST node into either a Container or a Boundary
+ * (softwareSystem → System_Boundary; container with nested components →
+ * Container_Boundary; otherwise → Container).
+ *
+ * Simplification: every leaf element becomes a Container with the
+ * appropriate `kind`. softwareSystem at model scope becomes a Boundary
+ * if it has nested containers; otherwise a System Container.
+ */
 const handleElement = (
   element: ElementNode,
-  containers: Element[],
-  boundaries: Boundary[],
-  identifiers: IdentifierContext,
+  state: ModelState,
   parentIdentifierPath: string | undefined,
-  parserIssues: ModelIssue[],
   ctx: WalkContext,
 ): void => {
+  const { identifiers, issues } = state;
   if (element.kind === "group") {
-    handleGroup(
-      element,
-      containers,
-      boundaries,
-      identifiers,
-      parentIdentifierPath,
-      parserIssues,
-      ctx,
-    );
+    handleGroup(element, state, parentIdentifierPath, ctx);
     return;
   }
 
@@ -792,7 +630,7 @@ const handleElement = (
   // contract: "PlantUML alias / Structurizr structurizr.dsl.identifier".
   // When the user omits the `id =` prefix, the display name doubles
   // as the identifier.
-  reportStructurizrIncompatible(element, ctx, parserIssues);
+  reportStructurizrIncompatible(element, ctx, issues);
   const lookupKey = element.assignedIdentifier?.name ?? displayName;
   const selfIdentifierPath = parentIdentifierPath
     ? `${parentIdentifierPath}.${lookupKey}`
@@ -811,23 +649,18 @@ const handleElement = (
   // duplicate too. Checking identifierMap.has on the lowercased key
   // catches that — identifierMap is populated only by handleElement,
   // not by reopen, so reopens don't trigger false positives.
-  const registrationKey =
-    identifiers.scope === "hierarchical" ? selfIdentifierPath : lookupKey;
-  const alreadyRegistered = identifiers.map.has(registrationKey.toLowerCase());
+  const alreadyRegistered = identifiers.map.has(modelName.toLowerCase());
   if (alreadyRegistered) {
-    parserIssues.push({
+    issues.push({
       kind: "duplicate-identifier",
-      identifier: registrationKey,
+      identifier: modelName,
     });
   }
   // Keys are stored lowercased and looked up lowercased to mirror the
   // reference parser's equalsIgnoreCase identifier resolution. The
   // mapped value is the canonical identifier itself (the
   // Model.elements key) — relations / reopens resolve to that.
-  identifiers.map.set(registrationKey.toLowerCase(), modelName);
-  if (identifiers.scope === "hierarchical" && !parentIdentifierPath) {
-    identifiers.map.set(lookupKey.toLowerCase(), modelName);
-  }
+  identifiers.map.set(modelName.toLowerCase(), modelName);
 
   const children = elementChildren(element);
   const nestedElements = children.filter(
@@ -841,32 +674,19 @@ const handleElement = (
     handleBoundary(
       element,
       children,
-      containers,
-      boundaries,
-      identifiers,
+      state,
       selfIdentifierPath,
       modelName,
-      parserIssues,
       ctx,
     );
   } else {
-    handleLeaf(
-      element,
-      children,
-      containers,
-      boundaries,
-      identifiers,
-      modelName,
-      parentIdentifierPath,
-      parserIssues,
-      ctx,
-    );
+    handleLeaf(element, children, state, modelName, parentIdentifierPath, ctx);
   }
   // Once the element itself is in the model, so that an expression can
   // name it.
   handleSelectorsIn(
     element.body,
-    { containers, boundaries, identifiers, issues: parserIssues },
+    state,
     selfIdentifierPath,
     ctx.groupSeparator,
   );
@@ -877,13 +697,26 @@ const kindFromLeaf = (
   technology: string | undefined,
   tags: readonly string[],
 ): ElementKind => {
-  if (element.kind === "container") {
-    return inferKindFromTechnology(technology, element.name.value, tags);
+  switch (element.kind) {
+    case "person": {
+      return "Person";
+    }
+    case "softwareSystem": {
+      return "System";
+    }
+    case "container": {
+      return inferKindFromTechnology(technology, element.name.value, tags);
+    }
+    case "component": {
+      return inferComponentKind(technology, element.name.value, tags);
+    }
+    case "element": {
+      // CustomElement is the escape hatch outside the five C4 kinds —
+      // `Element` is an abstract C4 concept, not a kind. Surface it
+      // as `Container` so the Model contract stays closed.
+      return "Container";
+    }
   }
-  if (element.kind === "component") {
-    return inferComponentKind(technology, element.name.value, tags);
-  }
-  return kindFromAstKind(element.kind);
 };
 
 /** Child kinds Structurizr accepts directly under each scope. */
@@ -996,35 +829,6 @@ const markDropped = (
   }
 };
 
-const kindFromAstKind = (k: ElementNode["kind"]): ElementKind => {
-  switch (k) {
-    case "person": {
-      return "Person";
-    }
-    case "softwareSystem": {
-      return "System";
-    }
-    case "container": {
-      return "Container";
-    }
-    case "component": {
-      return "Component";
-    }
-    case "group": {
-      // Groups have no Container counterpart and are handled before
-      // leaf kind mapping. This fallback keeps the switch exhaustive.
-      return "Container";
-    }
-    case "element": {
-      // CustomElement is the escape hatch outside the five C4 kinds —
-      // `Element` is an abstract C4 concept, not a kind. Surface it
-      // as `Container` so the Model contract stays closed, then tags
-      // (`["Element"]`) signal the special case to rules.
-      return "Container";
-    }
-  }
-};
-
 /**
  * Push a Relation onto the source Container's `relations[]`. Source/dest
  * identifiers are resolved through `identifiers`. When the relationship
@@ -1036,13 +840,11 @@ const kindFromAstKind = (k: ElementNode["kind"]): ElementKind => {
  */
 const handleRelationship = (
   rel: RelationshipNode,
-  containers: Element[],
-  boundaries: Boundary[],
-  identifiers: IdentifierContext,
-  parserIssues: ModelIssue[],
+  state: ModelState,
   enclosingElementName?: string,
   referenceContextPath?: string,
 ): void => {
+  const { containers, boundaries, identifiers, issues } = state;
   if (rel.arrow === "-/>") return; // no-relationship form — deployment-only
   const sourceName = resolveRelationshipSource(
     rel,
@@ -1057,7 +859,7 @@ const handleRelationship = (
     ? enclosingElementName
     : resolveIdentifierRef(rel.destination, identifiers, referenceContextPath);
   if (!sourceName) {
-    parserIssues.push({
+    issues.push({
       kind: "loader-warning",
       source: "structurizr",
       code: "relationship-source-not-resolved",
@@ -1071,7 +873,7 @@ const handleRelationship = (
     return;
   }
   if (!destinationName) {
-    parserIssues.push({
+    issues.push({
       kind: "loader-warning",
       source: "structurizr",
       code: "relationship-destination-not-resolved",
@@ -1089,7 +891,7 @@ const handleRelationship = (
     indexByName(containers, sourceName) === -1 ? boundaries : containers;
   const idx = indexByName(nodes, sourceName);
   if (idx === -1) {
-    parserIssues.push({
+    issues.push({
       kind: "loader-warning",
       source: "structurizr",
       code: "relationship-source-not-represented",
@@ -1104,7 +906,7 @@ const handleRelationship = (
   }
   const droppedDestination = droppedReason(destinationName, identifiers);
   if (droppedDestination !== undefined) {
-    parserIssues.push({
+    issues.push({
       kind: "loader-warning",
       source: "structurizr",
       code: "relationship-destination-not-represented",
@@ -1114,7 +916,7 @@ const handleRelationship = (
     return;
   }
 
-  const body = aggregateRelationshipBody(rel.body);
+  const body = aggregateBodyStatements(rel.body);
   const relation: Relation = {
     to: destinationName,
     description: rel.headerDescription?.value,
@@ -1207,45 +1009,6 @@ const sourceNotRepresentedMessage = (
   return `Relationship from "${sourceName}" to "${destinationName}" was ignored: no element "${sourceName}" is declared before it. Declare the element first, or fix the identifier.`;
 };
 
-const aggregateRelationshipBody = (
-  statements: readonly RelationshipBodyNode[],
-): {
-  tags: string[];
-  link: string | undefined;
-  properties: Record<string, string> | undefined;
-} => {
-  const tags: string[] = [];
-  let link: string | undefined;
-  let properties: Record<string, string> | undefined;
-
-  for (const item of statements) {
-    switch (item.kind) {
-      case "tags":
-      case "tag": {
-        tags.push(...splitTags(item.value.value));
-        break;
-      }
-      case "url": {
-        link = item.value.value;
-        break;
-      }
-      case "properties": {
-        properties = properties ?? {};
-        for (const entry of item.entries) {
-          properties[entry.key.value] = entry.value.value;
-        }
-        break;
-      }
-      case "perspectives": {
-        properties = withPerspectives(properties, item.entries);
-        break;
-      }
-    }
-  }
-
-  return { tags: dedupeTags(tags), link, properties };
-};
-
 /**
  * Re-open form: `existing { body }`. Find the previously declared
  * element by identifier (possibly hierarchical: `bank.api`) and merge
@@ -1255,18 +1018,14 @@ const aggregateRelationshipBody = (
  */
 const handleReopen = (
   reopen: ReopenNode,
-  containers: Element[],
-  boundaries: Boundary[],
-  identifiers: IdentifierContext,
-  parserIssues: ModelIssue[],
+  state: ModelState,
   ctx: WalkContext,
 ): void => {
-  const state = { containers, boundaries, identifiers, issues: parserIssues };
-  const target = resolveIdentifierRef(reopen.target, identifiers);
+  const target = resolveIdentifierRef(reopen.target, state.identifiers);
   if (target !== undefined && applyBody(target, reopen.body, state, ctx)) {
     return;
   }
-  parserIssues.push({
+  state.issues.push({
     kind: "loader-warning",
     source: "structurizr",
     code: "reopen-target-not-found",
@@ -1274,14 +1033,6 @@ const handleReopen = (
     element: reopen.target.name,
   });
 };
-
-/** What the walk builds up. */
-interface ModelState {
-  readonly containers: Element[];
-  readonly boundaries: Boundary[];
-  readonly identifiers: IdentifierContext;
-  readonly issues: ModelIssue[];
-}
 
 /**
  * Merge `body` into the element `name`: statements onto the element,
@@ -1294,20 +1045,14 @@ const applyBody = (
   state: ModelState,
   ctx: Pick<WalkContext, "groupSeparator" | "currentGroupPath">,
 ): boolean => {
-  const { containers, boundaries, identifiers, issues } = state;
-  const statements = body.filter(
-    (b): b is AggregateBodyStatementNode =>
-      b.kind !== "relationship" &&
-      b.kind !== "selector" &&
-      (!ELEMENT_KINDS.has(b.kind) || isGroupPropertyStatement(b)),
-  );
+  const { containers, boundaries, identifiers } = state;
   const newElements = body.filter((b): b is ElementNode =>
     isStructuralElementNode(b),
   );
 
   let leaf = indexByName(containers, name);
   if (leaf !== -1) {
-    containers[leaf] = mergeContainerBody(containers[leaf], statements);
+    containers[leaf] = mergeContainerBody(containers[leaf], body);
     if (newElements.length > 0) {
       promoteToBoundary(leaf, state);
       leaf = indexByName(containers, name);
@@ -1318,7 +1063,7 @@ const applyBody = (
 
   if (boundary !== -1) {
     // A promoted leaf already has the statements; merging is idempotent.
-    boundaries[boundary] = mergeBoundaryBody(boundaries[boundary], statements);
+    boundaries[boundary] = mergeBoundaryBody(boundaries[boundary], body);
     const childCtx: WalkContext = {
       groupSeparator: ctx.groupSeparator,
       currentGroupPath: undefined,
@@ -1328,15 +1073,7 @@ const applyBody = (
     const elementNames: string[] = [];
     const boundaryNames: string[] = [];
     for (const child of newElements) {
-      handleElement(
-        child,
-        containers,
-        boundaries,
-        identifiers,
-        name,
-        issues,
-        childCtx,
-      );
+      handleElement(child, state, name, childCtx);
       for (const nested of declaredNames(child, name, identifiers)) {
         const nestedBoundary = indexByName(boundaries, nested) !== -1;
         (nestedBoundary ? boundaryNames : elementNames).push(nested);
@@ -1354,15 +1091,7 @@ const applyBody = (
 
   for (const rel of body) {
     if (rel.kind === "relationship") {
-      handleRelationship(
-        rel,
-        containers,
-        boundaries,
-        identifiers,
-        issues,
-        name,
-        name,
-      );
+      handleRelationship(rel, state, name, name);
     }
   }
   setGroup(name, ctx.currentGroupPath, state);
@@ -1580,7 +1309,7 @@ const mergeIntoRelations = (
   body: readonly ElementBodyNode[],
   { containers, boundaries }: ModelState,
 ): void => {
-  const delta = aggregateRelationshipBody(
+  const delta = aggregateBodyStatements(
     body.filter(
       (b): b is RelationshipBodyNode =>
         b.kind === "tags" ||
@@ -1618,7 +1347,7 @@ const mergeIntoRelations = (
  */
 const mergeContainerBody = (
   c: Element,
-  statements: readonly AggregateBodyStatementNode[],
+  statements: readonly ElementBodyNode[],
 ): Element => {
   const delta = aggregateBodyStatements(statements);
   const technology = delta.technology ?? c.technology;
@@ -1659,7 +1388,7 @@ const inferKindForExistingContainer = (
 
 const mergeBoundaryBody = (
   b: Boundary,
-  statements: readonly AggregateBodyStatementNode[],
+  statements: readonly ElementBodyNode[],
 ): Boundary => {
   const delta = aggregateBodyStatements(statements);
   const tags = dedupeTags([...b.tags, ...delta.tags]);
@@ -1691,20 +1420,21 @@ const dedupeTags = (tags: readonly string[]): string[] => {
   return tags.filter((t) => (seen.has(t) ? false : (seen.add(t), true)));
 };
 
+interface AggregatedBody {
+  readonly description: string | undefined;
+  readonly technology: string | undefined;
+  readonly tags: readonly string[];
+  readonly link: string | undefined;
+  readonly properties: Record<string, string> | undefined;
+}
+
 /**
- * Aggregate a list of body statements into a normalised delta.
- * Mirrors the relevant cases from aggregateBody but without an
- * element header to seed defaults from.
+ * Aggregate the statements of an element or relationship body; nested
+ * elements, relationships and selectors in it are left to the caller.
  */
 const aggregateBodyStatements = (
-  statements: readonly AggregateBodyStatementNode[],
-): {
-  description: string | undefined;
-  technology: string | undefined;
-  tags: string[];
-  link: string | undefined;
-  properties: Record<string, string> | undefined;
-} => {
+  statements: readonly ElementBodyNode[],
+): AggregatedBody => {
   let description: string | undefined;
   let technology: string | undefined;
   const tags: string[] = [];
@@ -1721,10 +1451,7 @@ const aggregateBodyStatements = (
         technology = item.value.value;
         break;
       }
-      case "tags": {
-        tags.push(...splitTags(item.value.value));
-        break;
-      }
+      case "tags":
       case "tag": {
         // `tag` is an alias for `tags` in the reference; same split.
         tags.push(...splitTags(item.value.value));
@@ -1746,6 +1473,12 @@ const aggregateBodyStatements = (
         break;
       }
       case "group": {
+        // `<element> { group "<name>" }` (no `{ }` block on the
+        // group) — reference parser treats this as a property
+        // assignment: `Component.properties.group = "<name>"`
+        // (StructurizrDslParser.java:690-691). The visitor surfaces
+        // the group statement as a GroupNode in the body; when its
+        // `members` array is empty, it's the property-statement form.
         if (item.members.length === 0) {
           properties = properties ?? {};
           properties.group = item.name.value;

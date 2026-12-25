@@ -9,8 +9,8 @@
  *   - Opaque blocks (views / styles / configuration / branding /
  *     terminology / themes / archetypes) — we don't capture inner
  *     content on load, so we can't re-emit it
- *   - `!impliedRelationships` reverse — implied edges were materialised
- *     into `Element.relations` on load
+ *   - `!impliedRelationships` — the loader ignores it, so the Model does
+ *     not carry it
  *   - Deployment family — out of aact's C4 scope
  *   - `extends` workspace beyond the URL string
  *   - `!include` reconstruction
@@ -186,18 +186,11 @@ const dslKindForElement = (kind: Element["kind"]): string => {
  *  the auto `Container` tag, not `Software System`). Strip both the
  *  generic `Element` and the kind-specific tag for a given element. */
 const userTagsForElement = (element: Element): readonly string[] => {
-  const out: string[] = [];
-  for (const tag of element.tags) {
-    if (AUTO_ELEMENT_TAGS.has(tag)) continue;
-    out.push(tag);
-  }
+  const tags = element.tags.filter((t) => !AUTO_ELEMENT_TAGS.has(t));
   // Surface the External flag as an explicit `External` tag — the
-  // loader (`load.ts:isExternal`) recognises both the location field
+  // loader (`json.ts:isExternal`) recognises both the location field
   // and the tag.
-  if (element.external && !out.includes(STRUCTURIZR_LOCATION_EXTERNAL)) {
-    out.unshift(STRUCTURIZR_LOCATION_EXTERNAL);
-  }
-  return out;
+  return element.external ? [STRUCTURIZR_LOCATION_EXTERNAL, ...tags] : tags;
 };
 
 const userTagsForBoundary = (boundary: Boundary): readonly string[] =>
@@ -207,7 +200,7 @@ const userTagsForBoundary = (boundary: Boundary): readonly string[] =>
  * Strip the auto `Relationship` tag and surface user tags verbatim.
  * The `async` tag is preserved as-is — the DSL has no body-level
  * `interactionStyle` keyword, so on round-trip the loader recognises
- * the tag (`load.ts:STRUCTURIZR_TAG_ASYNC`) and maps it back to
+ * the tag (`json.ts:STRUCTURIZR_TAG_ASYNC`) and maps it back to
  * `interactionStyle = "Asynchronous"` in the JSON form. Reference:
  * `STRUCTURIZR_INTERACTION_ASYNC`.
  */
@@ -217,7 +210,7 @@ const userTagsForRelation = (relation: Relation): readonly string[] =>
 /** Split `Element` / `Boundary` properties into a regular bag (emit
  *  as `properties { ... }`) and a perspectives list (emit as
  *  `perspectives { ... }`). The `perspective.*` key prefix is the
- *  load-side convention from `load.ts:toProperties`. The `group`
+ *  load-side convention from `json.ts:toProperties`. The `group`
  *  pseudo-property is also stripped — group membership is rendered
  *  via the structured tree, not via properties. */
 interface ExtractedProperties {
@@ -238,15 +231,12 @@ const extractProperties = (
     description: string;
     value?: string;
   }[] = [];
-  const seenPerspectives = new Set<string>();
   if (!source) return { regular, perspectives };
   for (const [k, v] of Object.entries(source)) {
     if (k === "group") continue;
     if (k.startsWith("perspective.")) {
       const rest = k.slice("perspective.".length);
       if (rest.endsWith(".value")) continue; // collected via the description key
-      if (seenPerspectives.has(rest)) continue;
-      seenPerspectives.add(rest);
       const valueKey = `perspective.${rest}.value`;
       perspectives.push({
         name: rest,
