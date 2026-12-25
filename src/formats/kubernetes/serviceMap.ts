@@ -41,6 +41,15 @@ export interface ServiceMap {
   readonly statefulSets?: ReadonlySet<string>;
   /** Names of databases and queues run by operators. */
   readonly operated?: ReadonlySet<string>;
+  /** `ORDERS_SERVICE_HOST` and `ORDERS_SERVICE_PORT`, which the kubelet
+   *  sets for Service `orders`. The host is an address in the cluster;
+   *  here it is the name of the Service. */
+  readonly variables?: ReadonlyMap<string, readonly ServiceVariable[]>;
+}
+
+interface ServiceVariable {
+  readonly namespace: string | undefined;
+  readonly value: string;
 }
 
 /** `sentry.io` is a website, not Service `sentry` in namespace `io`,
@@ -101,6 +110,41 @@ export const resolveService = (
   if (anywhere) return anywhere;
   const keys = namespace === undefined ? keysOf(byName, name) : [];
   return keys.length === 1 ? (byName.get(keys[0]) ?? []) : [];
+};
+
+/** The value of `ORDERS_SERVICE_HOST` in a pod of namespace `from`. */
+export const resolveServiceVar = (
+  { variables }: ServiceMap,
+  name: string,
+  from: string | undefined,
+): string | undefined => {
+  const known = variables?.get(name) ?? [];
+  const found =
+    known.find(({ namespace }) => namespace === from) ??
+    known.find(
+      ({ namespace }) => from === undefined || namespace === undefined,
+    );
+  return found?.value;
+};
+
+const serviceVariables = (
+  services: readonly ParsedManifest[],
+): ServiceMap["variables"] => {
+  const variables = new Map<string, ServiceVariable[]>();
+  for (const { spec, metadata } of services) {
+    // Neither has an address of its own.
+    if (spec?.type === "ExternalName" || spec?.clusterIP === "None") continue;
+    const { name, namespace } = metadata;
+    const prefix = `${name.toUpperCase().replaceAll("-", "_")}_SERVICE`;
+    const add = (key: string, value: string): void => {
+      variables.set(key, [...(variables.get(key) ?? []), { namespace, value }]);
+    };
+    add(`${prefix}_HOST`, name);
+    const ports = Array.isArray(spec?.ports) ? (spec.ports as unknown[]) : [];
+    const [port] = ports as ({ port?: unknown } | null)[];
+    if (typeof port?.port === "number") add(`${prefix}_PORT`, `${port.port}`);
+  }
+  return variables;
 };
 
 const mayShareNamespace = (a: ParsedManifest, b: ParsedManifest): boolean =>
@@ -232,5 +276,12 @@ export const buildServiceMap = (
   const operated = new Set(
     workloads.filter((w) => operatorOf(w)).map((w) => w.metadata.name),
   );
-  return Object.freeze({ byName, declared, statefulSets, operated });
+  const variables = serviceVariables(services);
+  return Object.freeze({
+    byName,
+    declared,
+    statefulSets,
+    operated,
+    variables,
+  });
 };

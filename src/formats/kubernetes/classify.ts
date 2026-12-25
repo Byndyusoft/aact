@@ -47,7 +47,7 @@ export const classify = (manifest: ParsedManifest): ResourceCategory => {
 };
 
 /** The pod template: labels and annotations of the pods, and their spec. */
-const getPodTemplate = ({
+export const getPodTemplate = ({
   kind,
   spec,
 }: ParsedManifest): Record<string, unknown> =>

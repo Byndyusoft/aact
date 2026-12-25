@@ -74,6 +74,12 @@
 ссылкой, как написана: `${NAME}`. `network_mode`, `ipc` и `pid` вида
 `service:x`, а также `volumes_from` связей не дают; предупреждения нет.
 
+В `env` Kubernetes `$(NAME)` подставляется, если значение есть в манифестах: из
+`value`, ConfigMap, Secret или `fieldRef` на `metadata.namespace`, метку или
+аннотацию (`metadata.name` — только у `Pod`). `$(ORDERS_SERVICE_HOST)` и
+`$(ORDERS_SERVICE_PORT)` указывают на Service `orders` того же namespace. Прочие
+ссылки остаются как написаны.
+
 Если на входе не осталось ни одного элемента, `aact check` завершается с
 кодом `2`, а не сообщает, что нарушений нет.
 

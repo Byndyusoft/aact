@@ -1,9 +1,9 @@
 import type { Relation } from "../../model";
 import { hostsInEnvVar } from "../_shared/envRefs";
 import { parseCsvTags } from "../_shared/tags";
-import { getPodSpec } from "./classify";
+import { getPodSpec, getPodTemplate } from "./classify";
 import type { ServiceMap } from "./serviceMap";
-import { resolveService } from "./serviceMap";
+import { resolveService, resolveServiceVar } from "./serviceMap";
 import type { ParsedManifest, ResolvedAnnotationKeys } from "./types";
 
 /**
@@ -121,17 +121,39 @@ const NO_SOURCES: ConfigSources = new Map();
  *  a name that is not known stays as written. */
 const expandVars = (
   value: string,
-  vars: ReadonlyMap<string, string | undefined>,
+  lookup: (name: string) => string | undefined,
 ): string =>
   value.replaceAll(/\$\$|\$\(([^)]*)\)/gu, (raw, name: string | undefined) =>
-    name === undefined ? "$" : (vars.get(name) ?? raw),
+    name === undefined ? "$" : (lookup(name) ?? raw),
   );
+
+/** `fieldRef`, for the fields a manifest gives. The name of a pod is only
+ *  known when the manifest is the pod. */
+const fieldValue = (
+  manifest: ParsedManifest,
+  ref: unknown,
+): string | undefined => {
+  const { fieldPath } = asObject(ref);
+  if (fieldPath === "metadata.namespace") return manifest.metadata.namespace;
+  if (fieldPath === "metadata.name" && manifest.kind === "Pod") {
+    return manifest.metadata.name;
+  }
+  const match = /^metadata\.(labels|annotations)\['([^']*)'\]$/u.exec(
+    typeof fieldPath === "string" ? fieldPath : "",
+  );
+  if (!match) return undefined;
+  const { metadata } =
+    manifest.kind === "Pod" ? manifest : getPodTemplate(manifest);
+  return strings(asObject(metadata)[match[1]])[match[2]];
+};
 
 const getContainerEnvVars = (
   manifest: ParsedManifest,
   sources: ConfigSources,
+  serviceMap: ServiceMap,
 ): ReadonlyArray<readonly [name: string, value: string]> => {
-  const containers = getPodSpec(manifest)?.containers;
+  const podSpec = getPodSpec(manifest);
+  const containers = podSpec?.containers;
   if (!Array.isArray(containers)) return [];
   const source = (kind: string, ref: unknown): StringMap => {
     const { name } = asObject(ref);
@@ -140,6 +162,10 @@ const getContainerEnvVars = (
       sources.get(configKey(kind, manifest.metadata.namespace, name)) ?? {}
     );
   };
+  const serviceVar = (name: string): string | undefined =>
+    podSpec?.enableServiceLinks === false
+      ? undefined
+      : resolveServiceVar(serviceMap, name, manifest.metadata.namespace);
   return containers.flatMap((container) => {
     const { env, envFrom } = asObject(container);
     // `env` wins over `envFrom` on the same name, as in Kubernetes.
@@ -158,17 +184,21 @@ const getContainerEnvVars = (
     for (const item of Array.isArray(env) ? env : []) {
       const { name, value, valueFrom } = asObject(item);
       if (typeof name !== "string") continue;
-      const { configMapKeyRef, secretKeyRef } = asObject(valueFrom);
+      const { configMapKeyRef, secretKeyRef, fieldRef } = asObject(valueFrom);
       const { key } = asObject(configMapKeyRef ?? secretKeyRef);
       const referenced =
         typeof key === "string"
           ? (source("ConfigMap", configMapKeyRef)[key] ??
             source("Secret", secretKeyRef)[key])
-          : undefined;
+          : fieldValue(manifest, fieldRef);
       vars.set(
         name,
         // Variables further down the list are not known yet.
-        typeof value === "string" ? expandVars(value, vars) : referenced,
+        typeof value === "string"
+          ? expandVars(value, (n) =>
+              vars.has(n) ? vars.get(n) : serviceVar(n),
+            )
+          : referenced,
       );
     }
     return [...vars].map(([name, value]) => [name, value ?? ""] as const);
@@ -222,7 +252,11 @@ export const buildRelationsFor = (
 
   // Env-var heuristic
   const targets = new Set<string>();
-  for (const [name, value] of getContainerEnvVars(manifest, sources)) {
+  for (const [name, value] of getContainerEnvVars(
+    manifest,
+    sources,
+    serviceMap,
+  )) {
     for (const target of resolveEnvValueTargets(
       name,
       value,

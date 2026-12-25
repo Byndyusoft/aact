@@ -104,6 +104,86 @@ describe("kubernetes relations through ConfigMap and Secret", () => {
     expect(targets("api")).toEqual(["db", "kafka"]);
   });
 
+  const withEnv = (env: string, spec = "", ns = "shop") =>
+    `apiVersion: v1
+kind: Pod
+metadata: { name: api, namespace: ${ns}, labels: { db: db-svc } }
+spec: { ${spec}containers: [{ name: c, env: [${env}] }] }
+`;
+
+  it.each([
+    ["metadata.namespace", "db-svc.$(X).svc", ["db"]],
+    ["metadata.labels['db']", "$(X)", ["db"]],
+    ["metadata.labels['no']", "db-svc$(X)", []],
+    ["status.podIP", "db-svc$(X)", []],
+  ])("takes %s from the manifest", async (field, host, expected) => {
+    const { targets } = await loadDocs(
+      withEnv(
+        `{ name: X, valueFrom: { fieldRef: { fieldPath: "${field}" } } }, { name: U, value: "http://${host}:80" }`,
+      ),
+      ...TARGETS,
+    );
+    expect(targets("api")).toEqual(expected);
+  });
+
+  it("takes labels from the pod template of a workload, its name from nowhere", async () => {
+    const { targets } = await loadDocs(
+      workload(
+        "db",
+        `{ name: c, env: [{ name: A, valueFrom: { fieldRef: { fieldPath: "metadata.labels['app']" } } }, { name: N, valueFrom: { fieldRef: { fieldPath: metadata.name } } }, { name: U, value: "http://kafka-svc:80/$(A)" }, { name: V, value: "http://billing-svc$(N):80" }] }`,
+      ),
+      workload("kafka"),
+      workload("billing"),
+    );
+    expect(targets("db")).toEqual(["kafka"]);
+  });
+
+  describe("$(X_SERVICE_HOST)", () => {
+    const service = (name: string, extra = "", ns = "shop") =>
+      `apiVersion: v1
+kind: Service
+metadata: { name: ${name}, namespace: ${ns} }
+spec: { selector: { app: billing }, ports: [{ port: 80 }]${extra} }
+`;
+    const url = `{ name: U, value: "http://$(PAY_API_SERVICE_HOST):$(PAY_API_SERVICE_PORT)" }`;
+
+    it.each([
+      ["of a Service", url, "", service("pay-api"), ["billing"]],
+      [
+        "set by the pod itself",
+        `{ name: PAY_API_SERVICE_HOST, value: db-svc }, ${url}`,
+        "",
+        service("pay-api"),
+        ["db"],
+      ],
+      [
+        "set by the pod to something unknown",
+        `{ name: PAY_API_SERVICE_HOST, valueFrom: { fieldRef: { fieldPath: status.podIP } } }, ${url}`,
+        "",
+        service("pay-api"),
+        [],
+      ],
+      ["of another namespace", url, "", service("pay-api", "", "x"), []],
+      [
+        "of a headless Service",
+        url,
+        "",
+        service("pay-api", ", clusterIP: None"),
+        [],
+      ],
+      [
+        "with service links off",
+        url,
+        "enableServiceLinks: false, ",
+        service("pay-api"),
+        [],
+      ],
+    ])("%s", async (_, env, spec, extra, expected) => {
+      const { targets } = await loadDocs(withEnv(env, spec), extra, ...TARGETS);
+      expect(targets("api")).toEqual(expected);
+    });
+  });
+
   it("lets env win over envFrom and ignores another namespace", async () => {
     const { targets } = await loadDocs(
       workload(
