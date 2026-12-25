@@ -4,7 +4,7 @@ import type { Document } from "yaml";
 import type { ModelIssue } from "../../model";
 import { findKeyPair, YamlParseError } from "../_shared/yamlSourceMap";
 import { normalizeDependsOn } from "./dependsOn";
-import type { EnvFileRef } from "./envFiles";
+import type { EnvFileRef, Variables } from "./envFiles";
 import { envFileRefs } from "./envFiles";
 import { normalizeEnvironment, stringList } from "./environment";
 import type { IncludedFile, ResolveIncludeResult } from "./include";
@@ -179,11 +179,22 @@ const parseExtends = (raw: unknown): ExtendsTarget | undefined => {
   return typeof file === "string" ? { service, file } : undefined;
 };
 
+interface OpenedFile {
+  readonly file: IncludedFile | undefined;
+  readonly variables: Variables;
+}
+
+const haveSameValues = (a: Variables, b: Variables): boolean =>
+  a === b ||
+  (a.size === b.size && [...a].every(([name, value]) => b.get(name) === value));
+
 class ExtendsResolver {
   readonly issues: ModelIssue[] = [];
+  readonly #reported = new Set<string>();
   readonly #ownOnlyLabels: ReadonlySet<string>;
-  /** `undefined` — the file could not be read (already reported). */
-  readonly #files = new Map<string, IncludedFile | undefined>();
+  /** By path, once for each set of variables. No `file`: it could not be
+   *  read (already reported). */
+  readonly #files = new Map<string, OpenedFile[]>();
   readonly #docs = new Map<IncludedFile, Document>();
   readonly #done = new Map<IncludedFile, Map<string, ResolvedService>>();
 
@@ -193,7 +204,7 @@ class ExtendsResolver {
       // An extended file is read from its own directory, wherever the
       // project that includes it is.
       if (file.projectDir === path.dirname(file.file)) {
-        this.#files.set(pathKey(file.file), file);
+        this.#remember(file.file, { file, variables: file.variables });
       }
     }
   }
@@ -292,23 +303,25 @@ class ExtendsResolver {
     layer: ServiceLayer,
   ): Promise<IncludedFile | undefined> {
     const absolute = path.resolve(layer.file.projectDir, relative);
-    const key = pathKey(absolute);
-    if (!this.#files.has(key)) {
+    // The variables are those of the project that extends, also when the
+    // file came in through `include` with others.
+    const { variables } = layer.file;
+    const opened = this.#files
+      .get(pathKey(absolute))
+      ?.find((known) => haveSameValues(known.variables, variables));
+    let file = opened?.file;
+    if (!opened) {
       try {
-        this.#files.set(
-          key,
-          await loadComposeFile(absolute, {
-            variables: layer.file.variables,
-            directory: path.dirname(absolute),
-          }),
-        );
+        file = await loadComposeFile(absolute, {
+          variables,
+          directory: path.dirname(absolute),
+        });
       } catch (error) {
         // Exists but does not parse — a tool error, same as `include:`.
         if (error instanceof YamlParseError) throw error;
-        this.#files.set(key, undefined);
       }
+      this.#remember(absolute, { file, variables });
     }
-    const file = this.#files.get(key);
     if (!file) {
       this.#warn(
         "extends-read-error",
@@ -317,6 +330,11 @@ class ExtendsResolver {
       );
     }
     return file;
+  }
+
+  #remember(absolute: string, opened: OpenedFile): void {
+    const key = pathKey(absolute);
+    this.#files.set(key, [...(this.#files.get(key) ?? []), opened]);
   }
 
   /** `!reset` / `!override` on `services` / `models`, or on one of them. */
@@ -353,11 +371,15 @@ class ExtendsResolver {
   }
 
   #warn(code: string, layer: ServiceLayer, problem: string): void {
+    const message = `Service "${layer.name}" ${problem}; base service skipped`;
+    // A file read with other variables again has the same problems.
+    if (this.#reported.has(message)) return;
+    this.#reported.add(message);
     this.issues.push({
       kind: "loader-warning",
       source: "compose",
       code,
-      message: `Service "${layer.name}" ${problem}; base service skipped`,
+      message,
       element: layer.name,
     });
   }

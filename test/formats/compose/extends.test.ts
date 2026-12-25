@@ -203,6 +203,29 @@ services:
     expect(model.elements.api.technology).toBe("node");
   });
 
+  it("reads an included file again with its own variables", async () => {
+    const { model, codes } = await loadFiles({
+      "compose.yaml": `include: [{ path: base.yaml, env_file: base.env }]
+services:
+  api: { extends: { file: base.yaml, service: base } }
+`,
+      "base.yaml": `services:
+  base:
+    image: "\${IMG:-redis}"
+    extends: nope
+    environment: [DB_HOST]
+  db: { image: postgres }
+`,
+      "base.env": "IMG=node\nDB_HOST=db",
+    });
+    const { base, api } = model.elements;
+    expect([base.technology, api.technology]).toEqual(["node", "redis"]);
+    expect(base.relations.map((r) => r.to)).toEqual(["db"]);
+    expect(api.relations).toEqual([]);
+    // The problem of the base is reported once.
+    expect(codes).toEqual(["extends-service-not-found"]);
+  });
+
   it("reports a longer cycle and keeps both services", async () => {
     const { model, issues } = await loadFiles({
       "compose.yaml": `services:
