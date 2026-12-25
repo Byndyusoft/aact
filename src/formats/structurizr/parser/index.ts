@@ -312,6 +312,7 @@ const parseChecked = (
     issues: [
       ...loadResult.issues,
       ...undeclaredConstants(source.undeclared, loadResult.model),
+      ...commentsReadAsValues(hardRemoved.tokens),
     ],
     parseErrors,
     opaqueBlocks,
@@ -370,6 +371,18 @@ const misplacedComment = (token: IToken): ChevrotainParseError => ({
   line: token.startLine,
   column: token.startColumn,
 });
+
+/** A `#` or `//` on its own is hardly meant as a value: Structurizr takes
+ *  `person "A" # buyer` for a description and a tag, and says nothing. */
+const commentsReadAsValues = (tokens: readonly IToken[]): ModelIssue[] =>
+  tokens
+    .filter((t) => t.tokenType === Word && /^(?:#|\/\/)$/u.test(t.image))
+    .map(({ image, startLine }) => ({
+      kind: "loader-warning",
+      source: "structurizr",
+      code: "comment-read-as-value",
+      message: `Line ${startLine}: \`${image}\` behind a statement starts no comment, so Structurizr and aact read it and the words after it as values. Put the comment on a line of its own.`,
+    }));
 
 /** The most values after the keyword, and after the first word of a line in
  *  `properties` and `perspectives`. The grammar takes more, and would read

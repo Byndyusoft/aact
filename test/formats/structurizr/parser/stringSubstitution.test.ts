@@ -172,6 +172,7 @@ workspace {
     });
     expect(issues).toEqual([
       expect.objectContaining({ code: "constant-not-declared" }),
+      expect.objectContaining({ code: "comment-read-as-value" }),
     ]);
   });
 });

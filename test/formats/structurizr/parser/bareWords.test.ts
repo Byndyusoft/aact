@@ -231,7 +231,7 @@ describe("Structurizr DSL — forms found in public repositories", () => {
   });
 
   it("reads `#` and `//` behind a statement as values", () => {
-    const { model, parseErrors } = parse(`workspace {
+    const { model, issues, parseErrors } = parse(`workspace {
   model { # nothing is read behind the brace
     a = softwareSystem A # first
     b = softwareSystem B{ // second {
@@ -251,6 +251,13 @@ describe("Structurizr DSL — forms found in public repositories", () => {
       tags: ["first"],
       relations: [{ to: "b", description: "//cdn", technology: "HTTPS" }],
     });
+    // `#1` may be meant, a lone `#` hardly.
+    expect(issues).toEqual([
+      expect.objectContaining({
+        code: "comment-read-as-value",
+        message: expect.stringContaining("Line 3: `#`"),
+      }),
+    ]);
     expect(model.elements.b).toMatchObject({
       label: "B",
       description: "#1",
