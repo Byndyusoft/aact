@@ -2,10 +2,7 @@ import {
   parseDotenv,
   parseRawDotenv,
 } from "../../../src/formats/_shared/dotenv";
-import {
-  interpolate,
-  substitute,
-} from "../../../src/formats/_shared/interpolate";
+import { interpolate } from "../../../src/formats/_shared/interpolate";
 
 const parse = (text: string, project: Record<string, string> = {}) => {
   const values = new Map<string, string>();
@@ -51,6 +48,14 @@ describe("parseDotenv", () => {
     });
   });
 
+  it("turns $$ into $, except in single quotes", () => {
+    expect(
+      parse(
+        ["A=$$5", "B='$$5'", String.raw`C="\$x"`, "D=${NO:-d$$e}"].join("\n"),
+      ).values,
+    ).toEqual({ A: "$5", B: "$$5", C: "$x", D: "d$e" });
+  });
+
   it("keeps raw files verbatim", () => {
     const values = new Map<string, string>();
     expect(parseRawDotenv('# c\nA="$B" # x\n\nbroken\n', values)).toEqual([4]);
@@ -58,21 +63,25 @@ describe("parseDotenv", () => {
   });
 });
 
-describe("substitute", () => {
+describe("interpolate", () => {
   const known: Record<string, string> = { A: "a", EMPTY: "", D: "${A}" };
-  const put = (text: string) => substitute(text, (name) => known[name]);
+  const put = (text: string) => interpolate(text, (name) => known[name]);
 
   it.each([
     ["$A-${A}", "a-a"],
-    ["$$A", "$$A"],
+    ["$$A-$${A}-$$$A", "$A-${A}-$a"],
     ["${EMPTY:-x}${EMPTY-y}", "x"],
     ["${A:+yes}${EMPTY:+no}${EMPTY+set}", "yesset"],
     ["${A:?required}", "a"],
     ["${EMPTY:-${A}}", "a"],
     // A value is not expanded again.
     ["$D", "${A}"],
-    // Unknown references stay for `interpolate`.
-    ["$X-${X:-${A}}", "${X}-${X:-a}"],
+    // Unset: the default, or the reference as written.
+    ["$X-${X}-${X:-${A}}-${X:?needed}", "$X-${X}-a-${X}"],
+    ["${X:-$$x}${X:-5$}", "$x5$"],
+    ['${X:-{"a":1}}', '{"a":1}'],
+    // Not references.
+    ["$5 100$ $-", "$5 100$ $-"],
   ])("%s → %s", (text, expected) => {
     expect(put(text)).toBe(expected);
   });

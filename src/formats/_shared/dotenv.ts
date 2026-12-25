@@ -1,4 +1,4 @@
-import { interpolate, substitute } from "./interpolate";
+import { interpolate } from "./interpolate";
 
 /**
  * A `.env` file as Docker Compose reads it: `KEY=value`, `KEY: value`,
@@ -74,8 +74,10 @@ export const parseDotenv = (
   // A variable nobody sets is empty.
   const expand = (value: string): string =>
     interpolate(
-      substitute(value, (name) => lookup?.(name) ?? values.get(name)),
-    ).replaceAll(/\$\$|\$\{\w+\}/gu, (raw) => (raw === "$$" ? raw : ""));
+      value,
+      (name) => lookup?.(name) ?? values.get(name),
+      () => "",
+    );
   let offset = 0;
   let line = 1;
   while (offset < text.length) {

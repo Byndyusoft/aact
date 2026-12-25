@@ -58,6 +58,59 @@ describe("compose .env", () => {
     expect(targets("api")).toEqual(["db"]);
   });
 
+  it.each<Record<string, string>>([{}, { ".env": "UNRELATED=1" }])(
+    "applies defaults and dollar escapes in every value, with env files %j",
+    async (env) => {
+      const { model, issues, targets } = await loadFiles({
+        ...env,
+        "inc/i.yaml": "services: { inc: { image: x } }",
+        "base.yaml": `services: { base: { image: "base:1" } }`,
+        "d.env": "DB_HOST=inc\n",
+        "compose.yaml": `name: \${PROJECT:-shop}
+include: ["\${INC:-inc/i.yaml}"]
+services:
+  api:
+    extends: { file: "\${B:-base.yaml}", service: base }
+    env_file: "\${EF-d.env}"
+    depends_on: ["\${DEP:-mail}"]
+    environment: { CACHE_URL: "redis://cache-host:6379" }
+    labels:
+      aact.technology: "\${TECH:-Go}"
+      aact.description: "Costs $$5, not \${PRICE} or $\${PRICE}"
+  redis: { image: redis, container_name: "\${CN:-cache-host}" }
+  mail:
+    image: mail
+    env_file: { path: no.env, required: "\${CI:-false}" }`,
+      });
+      expect(issues).toEqual([]);
+      expect(model.workspace?.name).toBe("shop");
+      expect(model.elements.api).toMatchObject({
+        technology: "Go",
+        // Unset and without a default: the reference stays.
+        description: "Costs $5, not ${PRICE} or ${PRICE}",
+      });
+      expect(targets("api")).toEqual(["mail", "redis", "inc"]);
+    },
+  );
+
+  it("interpolates a value once", async () => {
+    const { model, targets } = await loadFiles({
+      ".env": "LITERAL='${X:-db}'\nESCAPED=$$\n",
+      "api.env": "B_HOST='${X:-db}'\nC_HOST=$${X:-db}\n",
+      "compose.yaml": `services:${STORES}
+  api:
+    image: "api:$\${X:-1}"
+    env_file: api.env
+    environment: { A_HOST: "$\${X:-db}", D_HOST: "$LITERAL" }
+    labels: { aact.description: "$LITERAL $ESCAPED{X}" }`,
+    });
+    expect(targets("api")).toEqual([]);
+    expect(model.elements.api).toMatchObject({
+      technology: "api:${X:-1}",
+      description: "${X:-db} ${X}",
+    });
+  });
+
   it("does not take variables from the shell", async () => {
     vi.stubEnv("AACT_TEST_STORE", "db");
     const { targets } = await loadFiles({

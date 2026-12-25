@@ -44,7 +44,7 @@ export interface IncludedFile {
   readonly parsed: ParsedComposeFile;
   /** The files of each `include` entry, later paths over earlier ones. */
   readonly includes: readonly (readonly IncludedFile[])[];
-  /** What `${NAME}` stands for; already put into `parsed`. */
+  /** What `${NAME}` stands for; `parsed` is interpolated already. */
   readonly variables: Variables;
   /** What `env_file` paths are relative to. */
   readonly projectDir: string;
@@ -108,7 +108,7 @@ export const loadComposeFile = async (
   return Object.freeze({
     file: absPath,
     source,
-    parsed: variables.size === 0 ? parsed : interpolateTree(parsed, variables),
+    parsed: /[$\\]/u.test(source) ? interpolateTree(parsed, variables) : parsed,
     includes: [],
     variables,
     projectDir: directory,

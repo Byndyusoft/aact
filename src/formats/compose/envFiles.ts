@@ -4,7 +4,7 @@ import path from "pathe";
 
 import type { ModelIssue } from "../../model";
 import { parseDotenv, parseRawDotenv } from "../_shared/dotenv";
-import { substitute } from "../_shared/interpolate";
+import { interpolate } from "../_shared/interpolate";
 import { normalizeEnvironment } from "./environment";
 import type { ResolvedService, ResolvedServices } from "./extends";
 import type { IncludedFile } from "./include";
@@ -91,10 +91,11 @@ export const readVariables = async (
   return { variables: new Map([...own, ...outer]), issues, absent };
 };
 
-/** Every string of a parsed compose file with the known variables put in. */
+/** Every string value of a parsed compose file as `docker compose config`
+ *  means it: variables, defaults and `$$` replaced. Keys stay. */
 export const interpolateTree = <T>(node: T, variables: Variables): T => {
   if (typeof node === "string") {
-    return substitute(node, (name) => variables.get(name)) as T;
+    return interpolate(node, (name) => variables.get(name)) as T;
   }
   if (Array.isArray(node)) {
     return node.map((item: unknown) => interpolateTree(item, variables)) as T;
@@ -107,6 +108,11 @@ export const interpolateTree = <T>(node: T, variables: Variables): T => {
     ]),
   ) as T;
 };
+
+/** `${CI:-false}` comes out of interpolation as text. */
+const isFalse = (value: unknown): boolean =>
+  value === false ||
+  (typeof value === "string" && /^(?:false|no|off|n|0)$/iu.test(value));
 
 /** `env_file:` in any of its forms: a path, a list, `{ path, … }`. */
 export const envFileRefs = (
@@ -124,7 +130,7 @@ export const envFileRefs = (
     if (typeof entry?.path !== "string") continue;
     refs.push({
       path: path.resolve(directory, entry.path),
-      required: entry.required !== false,
+      required: !isFalse(entry.required),
       raw: entry.format === "raw",
       variables,
     });

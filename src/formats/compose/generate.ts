@@ -9,7 +9,7 @@ import {
   compileImageHeuristic,
   inferKindFromImage,
   looksLikeImage,
-  parseImage,
+  parseInterpolatedImage,
   technologyLabel,
 } from "../_shared/imageHeuristic";
 import type { FormatOutput, GenerateIssue } from "../types";
@@ -85,7 +85,7 @@ export const generate = (model: Model, options?: unknown): FormatOutput => {
     doc.models = buildModelsBlock(models);
   }
 
-  const body = YAML.stringify(doc, {
+  const body = YAML.stringify(escapeDollars(doc), {
     indent: 2,
     lineWidth: 0,
     singleQuote: false,
@@ -105,6 +105,16 @@ export const generate = (model: Model, options?: unknown): FormatOutput => {
     ],
     ...(issues.length > 0 ? { issues } : {}),
   };
+};
+
+/** Compose reads `$` in any value as a variable; `$$` is a literal one. */
+const escapeDollars = (node: unknown): unknown => {
+  if (typeof node === "string") return node.replaceAll("$", "$$$$");
+  if (Array.isArray(node)) return node.map((item) => escapeDollars(item));
+  if (!node || typeof node !== "object") return node;
+  return Object.fromEntries(
+    Object.entries(node).map(([key, value]) => [key, escapeDollars(value)]),
+  );
 };
 
 /* ------------------------------------------------------------------ */
@@ -363,7 +373,7 @@ const buildLabels = (
   }
   // The loader derives technology from the image; pin it whenever that
   // would not give it back exactly (case, a bare label, no image).
-  const parsed = parseImage(image ?? "");
+  const parsed = parseInterpolatedImage(image ?? "");
   if (
     el.technology !== undefined &&
     el.technology !== technologyLabel(parsed)

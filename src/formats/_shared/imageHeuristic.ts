@@ -269,16 +269,15 @@ export interface ParsedImage {
   readonly digest: string;
 }
 
-const WHOLE_VAR_RE = /^\$\{(\w+)\}$/u;
+const WHOLE_VAR_RE = /^\$(?:(\w+)|\{(\w+)\})$/u;
 
 /**
  * A ref that is nothing but one variable without a default
  * (`${POSTGRES_IMAGE}`) still hints at the image by its name.
  */
-const expandImageVars = (input: string): string => {
-  const expanded = interpolate(input.trim());
-  const whole = WHOLE_VAR_RE.exec(expanded);
-  return whole ? whole[1].toLowerCase() : expanded;
+const expandWholeVar = (ref: string): string => {
+  const whole = WHOLE_VAR_RE.exec(ref);
+  return whole ? (whole[1] ?? whole[2]).toLowerCase() : ref;
 };
 
 const KNOWN_REGISTRY_HOSTS: readonly string[] = Object.freeze([
@@ -305,8 +304,15 @@ const hasRegistryPrefix = (firstSegment: string): boolean => {
  * Парсит image ref в структурированную форму. Безопасна на любом
  * input'е (env-var interp, malformed strings) — никогда не бросает.
  */
-export const parseImage = (input: string): ParsedImage => {
-  const expanded = expandImageVars(input);
+export const parseImage = (input: string): ParsedImage =>
+  Object.freeze({
+    ...parseInterpolatedImage(interpolate(input)),
+    raw: input,
+  });
+
+/** `parseImage` for a ref whose variables are already replaced. */
+export const parseInterpolatedImage = (input: string): ParsedImage => {
+  const expanded = expandWholeVar(input.trim());
   const raw = input;
 
   // Split digest (`@sha256:...`) сначала — `@` гарантированно

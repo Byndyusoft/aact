@@ -1,5 +1,8 @@
-/** Innermost `$NAME`, `${NAME}` or `${NAME<op>word}`; `$$` is a `$`. */
-const REFERENCE_RE = /\$\$|\$(\w+)|\$\{(\w+)(?:(:?[-?+])([^${}]*))?\}/gu;
+/** `$$`, or a `$` that starts no reference: a plain `$`. */
+const LITERAL_RE = /\$\$|\$(?![a-z_{])/giu;
+
+/** Innermost `$NAME`, `${NAME}` or `${NAME<op>word}`. */
+const REFERENCE_RE = /\$([a-z_]\w*)|\$\{([a-z_]\w*)(?:(:?[-?+])([^$}]*))?\}/giu;
 
 /** `$`, `{` and `}` of finished text, kept out of the next pass. */
 const HIDDEN = new Map([
@@ -24,7 +27,7 @@ type Replace = (
 /** Replace references from the inside out. */
 const replaceReferences = (input: string, replace: Replace): string => {
   if (!input.includes("$")) return input;
-  let current = input;
+  let current = input.replaceAll(LITERAL_RE, HIDDEN.get("$")!);
   for (;;) {
     const next = current.replaceAll(
       REFERENCE_RE,
@@ -34,12 +37,7 @@ const replaceReferences = (input: string, replace: Replace): string => {
         braced: string | undefined,
         operator: string | undefined,
         word: string | undefined,
-      ) => {
-        const name = bare ?? braced;
-        return name === undefined
-          ? hide(raw)
-          : replace(name, operator, word ?? "", raw);
-      },
+      ) => replace((bare ?? braced)!, operator, word ?? "", raw),
     );
     if (next === current) break;
     current = next;
@@ -52,30 +50,23 @@ const replaceReferences = (input: string, replace: Replace): string => {
 };
 
 /**
- * Compose variable interpolation with nothing set in the environment:
- * `${V:-x}` → `x`, `${V:?msg}` → `${V}`, `${V:+x}` → empty. A variable
- * without a default stays as `${V}` — its value is not in the file.
+ * Compose variable interpolation, with the variables `lookup` knows. Any
+ * other one is unset: `${V:-x}` → `x`, `${V:+x}` → empty. Without a
+ * default it stays as written (`${V:?msg}` as `${V}`), or becomes what
+ * `unset` makes of it. The result is final: `$$` is a `$` in it, so a
+ * second pass would read references that are not there.
  */
-export const interpolate = (input: string): string =>
-  replaceReferences(input, (name, operator, word, raw) => {
-    if (operator === undefined) return hide(raw);
-    if (operator.endsWith("-")) return word;
-    return operator.endsWith("+") ? "" : hide(`\${${name}}`);
-  });
-
-/**
- * Put in the variables `lookup` knows. A reference to any other one
- * stays, default included — see `interpolate` for those.
- */
-export const substitute = (
+export const interpolate = (
   input: string,
-  lookup: (name: string) => string | undefined,
+  lookup?: (name: string) => string | undefined,
+  unset: (reference: string) => string = (reference) => reference,
 ): string =>
   replaceReferences(input, (name, operator, word, raw) => {
-    const value = lookup(name);
-    // `$NAME` gets its braces, or it would run into what follows it.
-    if (value === undefined) return hide(operator ? raw : `\${${name}}`);
-    const isSet = !operator?.startsWith(":") || value !== "";
+    const value = lookup?.(name);
+    const isSet =
+      value !== undefined && !(operator?.startsWith(":") && value === "");
     if (operator?.endsWith("+")) return isSet ? word : "";
-    return isSet || operator?.endsWith("?") ? hide(value) : word;
+    if (isSet) return hide(value);
+    if (operator?.endsWith("-")) return word;
+    return hide(value ?? unset(operator ? `\${${name}}` : raw));
   });

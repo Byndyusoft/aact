@@ -7,7 +7,7 @@ import {
   compileImageHeuristic,
   inferKindFromImage,
   matchesGlob,
-  parseImage,
+  parseInterpolatedImage,
   technologyLabel,
 } from "../_shared/imageHeuristic";
 import { parseCsvTags } from "../_shared/tags";
@@ -291,7 +291,7 @@ const buildServiceElement = (
 ): Element => {
   const imageRaw =
     typeof ctx.service.image === "string" ? ctx.service.image : "";
-  const parsedImg = parseImage(imageRaw);
+  const parsedImg = parseInterpolatedImage(imageRaw);
   const inferredKind = inferKindFromImage(
     parsedImg.baseName,
     parsedImg.repo,

@@ -1,5 +1,4 @@
 import { hostsInEnvVar } from "../_shared/envRefs";
-import { interpolate } from "../_shared/interpolate";
 import type { ParsedService } from "./types";
 
 /** `environment:` as a mapping, whichever form it is written in. A name
@@ -74,7 +73,7 @@ export const environmentTargets = (
   }
   const environment = normalizeEnvironment(service.environment);
   const collect = (name: string, value: string, from: TargetSource): void => {
-    for (const host of hostsInEnvVar(name, interpolate(value))) {
+    for (const host of hostsInEnvVar(name, value)) {
       const target = hosts.get(host);
       if (target !== undefined && !targets.has(target)) {
         targets.set(target, from);

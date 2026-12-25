@@ -1,6 +1,11 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+
+import path from "pathe";
 import YAML from "yaml";
 
 import { generate } from "../../../src/formats/compose/generate";
+import { load } from "../../../src/formats/compose/load";
 import type { Model } from "../../../src/model";
 import type { ElementSpec } from "../../helpers/makeModel";
 import { makeModel } from "../../helpers/makeModel";
@@ -33,6 +38,50 @@ const buildOutput = (elements: ElementSpec[], workspace?: { name: string }) => {
     parsed: YAML.parse(output.files[0].content) as Record<string, unknown>,
   };
 };
+
+describe("compose generate — literal $", () => {
+  const TEXT = "Reads ${TOKEN}, ${a b} and $q, costs $5 or $$6";
+
+  it("is doubled in every value and loads back the same", async () => {
+    const source = makeModel({
+      elements: [
+        {
+          name: "api",
+          label: "$API",
+          description: TEXT,
+          technology: "org/api:$v",
+          tags: ["$paid"],
+          link: "https://x/?$q=1",
+          relations: [{ to: "llm" }],
+        },
+        {
+          name: "llm",
+          kind: "System",
+          external: true,
+          technology: "AI model",
+          description: "ai/$x",
+        },
+      ],
+    });
+    const { content } = generate({ ...source, workspace: { name: "$hop" } })
+      .files[0];
+    expect(content.replaceAll("$$", "")).not.toContain("$");
+
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-dollar-"));
+    const file = path.join(dir, "compose.yml");
+    await writeFile(file, content);
+    const { model } = await load(file);
+    expect(model.workspace?.name).toBe("$hop");
+    expect(model.elements.llm.description).toBe("ai/$x");
+    expect(model.elements.api).toMatchObject({
+      label: "$API",
+      description: TEXT,
+      technology: "org/api:$v",
+      tags: ["$paid"],
+      link: "https://x/?$q=1",
+    });
+  });
+});
 
 describe("compose generate — classification", () => {
   it("emits header even for empty model", () => {
