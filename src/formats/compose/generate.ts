@@ -15,6 +15,7 @@ import {
 import { outsideReferences } from "../_shared/interpolate";
 import { joinCsvTags, renamedTagsIssues } from "../_shared/tags";
 import type { FormatOutput, GenerateIssue } from "../types";
+import { DEFAULT_MODEL_RELATION_DESC, DEPENDS_ON_DESC } from "./types";
 
 /**
  * Compose generator: Model → `compose.yml` (single file).
@@ -56,7 +57,8 @@ import type { FormatOutput, GenerateIssue } from "../types";
  * part of `M` — emitted services with their name, kind, label,
  * description, technology, tags and link, `depends_on` relations between
  * them, and AI models with the relations to them. Relation description /
- * technology / tags are not carried (`depends_on` has no slot for them).
+ * technology / tags / link are not carried (`depends_on` has no slot for
+ * them): `relation-details-dropped`.
  * Everything else is listed in `issues`. Compose-specific runtime поля
  * (volumes / networks / resources / etc) генератор не пишет — это
  * runtime concerns, не architecture.
@@ -258,6 +260,24 @@ const collectIssues = (
     )
     .map(({ from, relation }) => `${from.name} -> ${relation.to}`)
     .toSorted(byName);
+  const dropped = new Set(relations);
+  const details = allRelations(model)
+    .filter(
+      ({ from, relation }) =>
+        deployedAs(from.name) !== deployedAs(relation.to) &&
+        (relation.technology ||
+          relation.tags.length > 0 ||
+          relation.link ||
+          Object.keys(relation.properties ?? {}).length > 0 ||
+          // The loader gives every relation one of these.
+          (relation.description &&
+            relation.description !==
+              (modelNames.has(relation.to)
+                ? DEFAULT_MODEL_RELATION_DESC
+                : DEPENDS_ON_DESC))),
+    )
+    .map(({ from, relation }) => `${from.name} -> ${relation.to}`)
+    .filter((subject) => !dropped.has(subject));
   const boundaries = Object.keys(model.boundaries)
     .filter((name) => !folded.has(name))
     .toSorted(byName);
@@ -280,6 +300,11 @@ const collectIssues = (
       "relations-dropped",
       "relations to or from elements it does not emit",
       relations,
+    ),
+    issue(
+      "relation-details-dropped",
+      "relation description / technology / tags / link (`depends_on` and `models` only name the target)",
+      [...new Set(details)].toSorted(byName),
     ),
     issue("boundaries-dropped", "boundaries", boundaries),
     {

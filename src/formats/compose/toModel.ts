@@ -31,6 +31,7 @@ import type {
   ParsedService,
   ResolvedOptions,
 } from "./types";
+import { DEFAULT_MODEL_RELATION_DESC, DEPENDS_ON_DESC } from "./types";
 
 /**
  * Merge список IncludedFile → один логический ParsedComposeFile.
@@ -107,7 +108,6 @@ const findOrigin = (
 
 const DEFAULT_PROVIDER_TAGS: readonly string[] = Object.freeze(["provider"]);
 const DEFAULT_MODEL_TAGS: readonly string[] = Object.freeze(["ai", "model"]);
-const DEFAULT_MODEL_RELATION_DESC = "uses AI model";
 
 const resolveOptions = (
   user: ComposeLoadOptions | undefined,
@@ -251,7 +251,7 @@ const buildRelations = (
     const relLocation = dependencyLocation(ctx.declarations, rawTo);
     return Object.freeze({
       to,
-      description: "depends on",
+      description: DEPENDS_ON_DESC,
       tags: Object.freeze([] as readonly string[]),
       ...(relLocation === undefined ? {} : { sourceLocation: relLocation }),
     } satisfies Relation);

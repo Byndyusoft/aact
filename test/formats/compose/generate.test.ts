@@ -657,6 +657,41 @@ describe("compose generate — issues for what is not represented", () => {
     expect(output.issues).toBeUndefined();
   });
 
+  it("lists relations whose details have no place in depends_on", () => {
+    const { issues } = generate(
+      makeModel({
+        elements: [
+          {
+            name: "api",
+            relations: [
+              { to: "a", description: "reads" },
+              { to: "b", technology: "HTTP" },
+              { to: "c", tags: ["async"] },
+              { to: "d", link: "https://x" },
+              // What the loader itself writes, or nothing at all.
+              { to: "e", description: "depends on" },
+              { to: "f" },
+              { to: "llm", description: "uses AI model" },
+            ],
+          },
+          ...["a", "b", "c", "d", "e", "f"].map((name) => ({ name })),
+          {
+            name: "llm",
+            kind: "System",
+            external: true,
+            technology: "AI model",
+          },
+        ],
+      }),
+    );
+    expect(issues?.map((i) => [i.code, i.subjects])).toEqual([
+      [
+        "relation-details-dropped",
+        ["api -> a", "api -> b", "api -> c", "api -> d"],
+      ],
+    ]);
+  });
+
   it("lists persons, external systems, their relations and boundaries", () => {
     const output = generate(
       makeModel({

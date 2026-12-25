@@ -262,3 +262,7 @@ export interface ParsedComposeFile {
   readonly include?: readonly ParsedIncludeEntry[];
   readonly [other: string]: unknown;
 }
+
+/** Descriptions the loader gives to relations: Compose has none. */
+export const DEPENDS_ON_DESC = "depends on";
+export const DEFAULT_MODEL_RELATION_DESC = "uses AI model";
