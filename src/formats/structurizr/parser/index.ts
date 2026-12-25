@@ -11,7 +11,7 @@
 
 import type { IToken } from "chevrotain";
 
-import type { Model, SourceLocation } from "../../../model";
+import type { Model, ModelIssue, SourceLocation } from "../../../model";
 import { buildModel } from "../../../model";
 import { knownPosition } from "../../_shared/includeMap";
 import type { LoadResult } from "../../types";
@@ -298,11 +298,36 @@ const parseChecked = (
 
   return {
     ...loadResult,
+    issues: [
+      ...loadResult.issues,
+      ...undeclaredConstants(source.undeclared, loadResult.model),
+    ],
     parseErrors,
     opaqueBlocks,
     infoBlocks,
     archetypeAliases: archetyped.aliasMap,
   };
+};
+
+/** The reference also looks a name up in the environment. aact does not, so
+ *  that a model never depends on the machine; views and styles, which it
+ *  does not read, are left out. */
+const undeclaredConstants = (
+  names: ReadonlySet<string>,
+  model: Model,
+): ModelIssue[] => {
+  if (names.size === 0) return [];
+  const text = JSON.stringify(model, (key, value: unknown) =>
+    key === "sourceLocation" ? undefined : value,
+  );
+  return [...names]
+    .filter((name) => text.includes(`\${${name}}`))
+    .map((name) => ({
+      kind: "loader-warning",
+      source: "structurizr",
+      code: "constant-not-declared",
+      message: `\${${name}} is not declared with !const or !var and stays as written. aact does not read environment variables; declare the constant in the workspace.`,
+    }));
 };
 
 /**

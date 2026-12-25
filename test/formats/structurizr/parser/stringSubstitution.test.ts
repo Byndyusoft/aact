@@ -118,4 +118,32 @@ workspace {
 }`);
     expect(parseErrors[0]).toMatchObject({ line: 4, column: 5 });
   });
+
+  it("warns once about each undeclared name that reaches the model", () => {
+    vi.stubEnv("AACT_FROM_ENV", "leaked");
+    const { model, issues } = parse(`workspace {
+  !const A "\${B}"
+  !const B "\${A}"
+  # \${COMMENT}
+  model {
+    api = softwareSystem "\${AACT_FROM_ENV}" \${AACT_FROM_ENV} "\${A}"
+    db = softwareSystem "DB" "\${TEAM} owns it"
+  }
+  views {
+    theme \${THEME}
+  }
+}`);
+    vi.unstubAllEnvs();
+    expect(model.elements.api?.label).toBe("\${AACT_FROM_ENV}");
+    expect(issues).toEqual([
+      expect.objectContaining({
+        kind: "loader-warning",
+        code: "constant-not-declared",
+        message: expect.stringContaining("\${AACT_FROM_ENV}") as string,
+      }),
+      expect.objectContaining({
+        message: expect.stringContaining("\${TEAM}") as string,
+      }),
+    ]);
+  });
 });
