@@ -1057,6 +1057,16 @@ describe("--fix gives a new element a name Structurizr accepts", () => {
       `!identifiers hierarchical\n${shop.replace("api -> db", "shop.api -> shop.db")}\ncrm = softwareSystem "CRM" {\n db_repo = container "X"\n}`,
       "db_repo",
     ],
+    [
+      "a group of its system",
+      `!identifiers hierarchical\n${shop.replace("db = container", 'db_repo = group "Data" {\n db = container').replace('"PostgreSQL"', '"PostgreSQL"\n }')}`,
+      "db_repo_2",
+    ],
+    [
+      "a group of its system, and an element of another",
+      `!identifiers hierarchical\ncrm = softwareSystem "CRM" {\n db_repo = container "X"\n}\n${shop.replace("db = container", 'db_repo = group "Data" {\n db = container').replace('"PostgreSQL"', '"PostgreSQL"\n }')}`,
+      "db_repo_2",
+    ],
   ])("when %s has it", async (_, model, name) => {
     const { text, applied } = await fix(
       { "w.dsl": workspace(model) },
@@ -1095,7 +1105,7 @@ describe("--fix gives a new element a name Structurizr accepts", () => {
   });
 
   it.each([
-    ["crud", "db repo", `api -> db "Reads"`],
+    ["crud", "Db Repo", `api -> db "Reads"`],
     ["acl", "Email ACL", `api -> email "Sends"`],
   ])("%s leaves it when a sibling is called that", async (rule, label, rel) => {
     const model = (where: "shop" | "crm"): string => {
@@ -1120,6 +1130,28 @@ describe("--fix gives a new element a name Structurizr accepts", () => {
     const free = await fix({ "w.dsl": model("crm") }, { [rule]: true });
     expect(free.applied).toMatchObject({ resolved: 1, introduced: 0 });
   });
+
+  it.each([
+    ["crud", "DB repo", `api -> db "Reads"`, "Db Repo"],
+    ["acl", "Email acl", `api -> email "Sends"`, "Email ACL"],
+  ])(
+    "%s adds it next to a sibling in another case",
+    async (rule, label, rel, added) => {
+      const { text, applied } = await fix(
+        {
+          "w.dsl": workspace(`shop = softwareSystem "Shop" {
+      api = container "API"
+      db = container "DB" "" "PostgreSQL"
+      x = container "${label}"
+      ${rel}
+    }`),
+        },
+        { [rule]: true },
+      );
+      expect(text).toContain(`= container "${added}"`);
+      expect(applied).toMatchObject({ resolved: 1, introduced: 0 });
+    },
+  );
 
   it("tells ACLs apart that front containers of the same name", async () => {
     const foreign = (id: string): string =>

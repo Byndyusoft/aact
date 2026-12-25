@@ -244,21 +244,57 @@ export const isSameName = (
     a.toLowerCase() === b.toLowerCase());
 
 /**
+ * Lower-cased local names that may be taken in `scope` (`shop.`, or "" for
+ * the whole file). The source declares them without their scope, so for one
+ * these are the names in the parent's text, and those no element explains:
+ * a group in a file the parent includes.
+ */
+const declaredIn = (
+  scope: string,
+  {
+    model,
+    declaredNames,
+    syntax,
+    readSource,
+  }: Pick<FixContext, "model" | "declaredNames" | "syntax" | "readSource">,
+): ReadonlySet<string> => {
+  const declared = declaredNames?.() ?? new Set<string>();
+  if (scope === "") return declared;
+  const local = (name: string): string =>
+    splitScopedName(name).local.toLowerCase();
+  const known = new Set(
+    [...Object.keys(model.elements), ...Object.keys(model.boundaries)].map(
+      local,
+    ),
+  );
+  const range = model.boundaries[scope.slice(0, -1)]?.sourceLocation;
+  const text =
+    range &&
+    sourceAt(readSource, range)?.slice(range.start.offset, range.end.offset);
+  return new Set([
+    ...[...declared].filter((name) => !known.has(name)),
+    ...(syntax.identifiersDeclared?.(text ?? "") ?? []),
+  ]);
+};
+
+/**
  * `wanted`, or with a number when something outside the model has it: a
  * group, a relation, a deployment node. For a name the model doesn't have
- * (`isNameTaken`). A scoped one (`shop.db`) is only taken by an element.
+ * (`isNameTaken`). A scoped one (`shop.db`) is taken by what its parent
+ * declares (`declaredIn`).
  */
 export const freeName = (
   wanted: string,
   convention: NamingConvention,
-  { model, declaredNames }: Pick<FixContext, "model" | "declaredNames">,
+  ctx: Pick<FixContext, "model" | "declaredNames" | "syntax" | "readSource">,
 ): string => {
-  if (wanted.includes(".")) return wanted;
-  const declared = declaredNames?.() ?? new Set<string>();
+  const { model } = ctx;
+  const { scope } = splitScopedName(wanted);
+  const declared = declaredIn(scope, ctx);
   let name = wanted;
   let n = 1;
   while (
-    declared.has(name.toLowerCase()) ||
+    declared.has(splitScopedName(name).local.toLowerCase()) ||
     (n > 1 && isNameTaken(model, name))
   ) {
     n += 1;
@@ -276,13 +312,14 @@ export const parentOf = (model: Model, name: string): string | undefined =>
 /** Parent and label → who has it, built once per model. */
 const labelsOf = new WeakMap<Model, ReadonlyMap<string, string>>();
 const labelKey = (parent: string | undefined, label: string): string =>
-  JSON.stringify([parent ?? "", label.trim().toLowerCase()]);
+  JSON.stringify([parent ?? "", label.trim()]);
 
 /**
  * What is already called `label` where a new element next to `anchor`
  * goes. Structurizr rejects two containers of one system (components of one
- * container, systems) with the same name. It is likely what the fix is
- * about to add, so the fix is withheld rather than numbered.
+ * container, systems) with the same name; another case is another name. It is
+ * likely what the fix is about to add, so the fix is withheld rather than
+ * numbered.
  */
 export const siblingLabelled = (
   label: string,

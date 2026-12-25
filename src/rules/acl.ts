@@ -465,7 +465,7 @@ Rel(payment_acl, payment_provider, "POST", "HTTPS")`,
         const parent = parentOf(model, anchor.name) ?? "";
         const plain = `${external.label} ACL`;
         const inParent = (text: string): string =>
-          JSON.stringify([parent, text.toLowerCase()]);
+          JSON.stringify([parent, text]);
         const label = labels.has(inParent(plain))
           ? `${plain} (${externalName})`
           : plain;
