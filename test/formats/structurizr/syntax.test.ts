@@ -24,6 +24,14 @@ describe("structurizrDslSyntax — escaping and tags", () => {
     ).toBe(String.raw`a -> b "say \"hi\" C:\\path" "a\\\"b"`);
   });
 
+  it("escapes line breaks: a string can't span lines", () => {
+    expect(
+      structurizrDslSyntax.relationDecl("a", "b", {
+        description: "one\ntwo\r",
+      }),
+    ).toBe(String.raw`a -> b "one\ntwo\r"`);
+  });
+
   it("joins relation tags with a comma", () => {
     expect(
       structurizrDslSyntax.relationDecl("a", "b", { tags: ["t1", "t2"] }),

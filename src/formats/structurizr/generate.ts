@@ -30,6 +30,8 @@ import {
   inferKindFromTechnology,
 } from "../_shared/kindHeuristics";
 import type { FormatOutput, GenerateIssue } from "../types";
+import { escapeForQuotes } from "./parser/strings";
+import { isPerspectiveDetail } from "./perspectives";
 import { STRUCTURIZR_LOCATION_EXTERNAL } from "./types";
 
 const INDENT = "    ";
@@ -65,14 +67,7 @@ const AUTO_RELATION_TAGS = new Set(["Relationship"]);
  * backslash reads back doubled there — there is no spelling of a lone
  * `\` before `n` or `"` that both parsers agree on.)
  */
-const quote = (s: string): string => {
-  const escaped = s
-    .replaceAll("\\", "\\\\")
-    .replaceAll('"', String.raw`\"`)
-    .replaceAll("\n", String.raw`\n`)
-    .replaceAll("\r", String.raw`\r`);
-  return `"${escaped}"`;
-};
+const quote = (s: string): string => `"${escapeForQuotes(s)}"`;
 
 /** `IdentifiersRegister.IDENTIFIER_PATTERN`, plus its no-leading-`-`
  *  check. */
@@ -219,6 +214,7 @@ interface ExtractedProperties {
     readonly name: string;
     readonly description: string;
     readonly value?: string;
+    readonly url?: string;
   }>;
 }
 
@@ -230,18 +226,19 @@ const extractProperties = (
     name: string;
     description: string;
     value?: string;
+    url?: string;
   }[] = [];
   if (!source) return { regular, perspectives };
   for (const [k, v] of Object.entries(source)) {
     if (k === "group") continue;
     if (k.startsWith("perspective.")) {
       const rest = k.slice("perspective.".length);
-      if (rest.endsWith(".value")) continue; // collected via the description key
-      const valueKey = `perspective.${rest}.value`;
+      if (isPerspectiveDetail(source, k)) continue;
       perspectives.push({
         name: rest,
         description: v,
-        value: source[valueKey],
+        value: source[`${k}.value`],
+        url: source[`${k}.url`],
       });
       continue;
     }
@@ -290,8 +287,19 @@ const emitBodyLines = (
   if (data.props.perspectives.length > 0) {
     lines.push(`${pad}perspectives {`);
     for (const p of data.props.perspectives) {
-      const valuePart = p.value === undefined ? "" : ` ${quote(p.value)}`;
       const name = isIdentifier(p.name) ? p.name : quote(p.name);
+      if (p.url) {
+        // Only the block form has a place for the url.
+        lines.push(
+          `${inner}perspective ${name} {`,
+          `${inner}${INDENT}description ${quote(p.description)}`,
+          ...(p.value ? [`${inner}${INDENT}value ${quote(p.value)}`] : []),
+          `${inner}${INDENT}url ${quote(p.url)}`,
+          `${inner}}`,
+        );
+        continue;
+      }
+      const valuePart = p.value === undefined ? "" : ` ${quote(p.value)}`;
       lines.push(`${inner}${name} ${quote(p.description)}${valuePart}`);
     }
     lines.push(`${pad}}`);

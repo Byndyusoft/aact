@@ -911,3 +911,71 @@ describe("Structurizr generator — fitting the Model into DSL nesting", () => {
     expect(emit(reloaded.model)).toBe(twice.files[0].content);
   });
 });
+
+describe("Structurizr generator — perspectives with a url", () => {
+  const PERSPECTIVE = `perspectives {
+        perspective "Sec" {
+          description "D"
+          value "V"
+          url "https://e.com"
+        }
+        Cost "Cheap"
+      }`;
+  const PROPERTIES = {
+    "perspective.Sec": "D",
+    "perspective.Sec.value": "V",
+    "perspective.Sec.url": "https://e.com",
+    "perspective.Cost": "Cheap",
+    "perspective.Cost.value": "",
+  };
+
+  it("writes the block form and reads the same back", () => {
+    const { emitted, second } = roundTrip(`workspace {
+  model {
+    s = softwareSystem "S" {
+      ${PERSPECTIVE}
+    }
+  }
+}`);
+    expect(emitted).toMatch(/perspective Sec \{\s+description "D"/);
+    expect(emitted).not.toContain("Sec.url");
+    expect(second.model.elements.s.properties).toEqual(PROPERTIES);
+  });
+
+  it("an archetype passes the url on, and nothing else", () => {
+    const { first } = roundTrip(`workspace {
+  model {
+    archetypes {
+      app = softwareSystem {
+        ${PERSPECTIVE}
+      }
+    }
+    s = app "S"
+  }
+}`);
+    expect(first.model.elements.s.properties).toEqual(PROPERTIES);
+  });
+});
+
+describe("Structurizr — !identifiers", () => {
+  it.each(["hierarchical", "Hierarchical", "HIERARCHICAL"])(
+    "%s is read whatever its case",
+    (scope) => {
+      const { model } = parseSource(
+        `workspace {
+  !identifiers ${scope}
+  model {
+    s = softwareSystem "S" {
+      a = container "A"
+    }
+    t = softwareSystem "T" {
+      a = container "A"
+    }
+  }
+}`,
+        "in.dsl",
+      );
+      expect(Object.keys(model.elements)).toEqual(["s.a", "t.a"]);
+    },
+  );
+});

@@ -11,13 +11,9 @@ import type {
   TextEdit,
 } from "../types";
 import { expandedText } from "./parser";
+import { escapeForQuotes } from "./parser/strings";
 
-const quote = (value: string): string => {
-  const escaped = value
-    .replaceAll("\\", "\\\\")
-    .replaceAll('"', String.raw`\"`);
-  return ['"', escaped, '"'].join("");
-};
+const quote = (value: string): string => `"${escapeForQuotes(value)}"`;
 
 /**
  * The identifier to declare. Under `!identifiers hierarchical` the model

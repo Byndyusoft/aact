@@ -17,6 +17,7 @@
 import type { CstNode, IToken } from "chevrotain";
 
 import type { SourceLocation, SourcePosition } from "../../../model";
+import { isPerspectiveDetail } from "../perspectives";
 import type {
   DescriptionOverride,
   ElementBodyNode,
@@ -849,7 +850,10 @@ class StructurizrCstToAst extends BaseVisitor {
     const scopeToken = ctx.scope[0];
     return {
       kind: "identifiers" as const,
-      scope: scopeToken.image === "hierarchical" ? "hierarchical" : "flat",
+      scope:
+        scopeToken.image.toLowerCase() === "hierarchical"
+          ? "hierarchical"
+          : "flat",
       range: rangeFromTokens(keyword, scopeToken, this.file),
     };
   }
@@ -1075,21 +1079,21 @@ class StructurizrCstToAst extends BaseVisitor {
     }
     // Perspectives: defaults.perspectives map is keyed
     // `perspective.<name>` (description) plus
-    // `perspective.<name>.value` (optional value). Reconstruct the
+    // `perspective.<name>.value` and `.url` (optional). Reconstruct the
     // PerspectiveEntry list so toModel routes through its standard
     // perspectives handler.
     const perspectiveNames = new Set<string>();
     for (const k of Object.keys(defaults.perspectives)) {
       if (!k.startsWith("perspective.")) continue;
-      const rest = k.slice("perspective.".length);
-      if (rest.endsWith(".value")) continue;
-      perspectiveNames.add(rest);
+      if (isPerspectiveDetail(defaults.perspectives, k)) continue;
+      perspectiveNames.add(k.slice("perspective.".length));
     }
     const perspectiveEntries: PerspectiveEntry[] = [];
     for (const name of perspectiveNames) {
       const description = defaults.perspectives[`perspective.${name}`];
       const valueKey = `perspective.${name}.value`;
       const hasValue = valueKey in defaults.perspectives;
+      const url = defaults.perspectives[`perspective.${name}.url`];
       perspectiveEntries.push({
         kind: "perspectiveEntry",
         name: { kind: "identifier", name, range },
@@ -1097,6 +1101,7 @@ class StructurizrCstToAst extends BaseVisitor {
         value: hasValue
           ? this.syntheticString(defaults.perspectives[valueKey], anchor)
           : undefined,
+        ...(url ? { url: this.syntheticString(url, anchor) } : {}),
         range,
       });
     }
