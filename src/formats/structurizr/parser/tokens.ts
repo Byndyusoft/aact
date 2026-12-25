@@ -15,6 +15,7 @@ import { createToken, Lexer } from "chevrotain";
 import { skipGrammarValidations } from "../../_shared/grammarValidation";
 import type { Comment } from "./comments";
 import { commentAt } from "./comments";
+import { WORD_PART } from "./strings";
 
 // ── Whitespace and comments ────────────────────────────────────────────
 
@@ -79,13 +80,6 @@ export const UnterminatedBlockComment = createToken({
 
 // ── Words ──────────────────────────────────────────────────────────────
 
-/**
- * What an unquoted word is made of. The reference tokenizer ends a word at
- * whitespace only; here a quote and a brace end it too, so `model{` and
- * `"X"}` still read as they always have. A `{…}` closed within the word
- * belongs to it: `/orders/{id}`, `${NAME}`.
- */
-export const WORD_PART = String.raw`[^\s"{}]|\{[^\s"{}]+\}`;
 const END = String.raw`(?!${WORD_PART})`;
 
 // ── Token categories ───────────────────────────────────────────────────
@@ -134,7 +128,7 @@ export const UnterminatedTextBlock = createToken({
 export const UrlLiteral = createToken({
   name: "UrlLiteral",
   pattern: new RegExp(
-    String.raw`[a-zA-Z][a-zA-Z0-9+.-]{0,32}:\/\/[^\s{}"]+${END}`,
+    String.raw`[a-zA-Z][a-zA-Z0-9+.-]{0,32}:\/\/[^\s{}]+${END}`,
   ),
   categories: [BareWord, Value],
 });

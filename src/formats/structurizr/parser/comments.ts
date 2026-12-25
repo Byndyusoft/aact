@@ -1,4 +1,4 @@
-import { QUOTED } from "./strings";
+import { QUOTED, WORD_PART } from "./strings";
 
 /** The rest of a comment line — never continued by a `\` at its end. */
 export const COMMENT_LINE = /^[ \t\uFEFF]*(?:\/\/|#)/;
@@ -124,6 +124,8 @@ const SPAN = new RegExp(
   [
     /(?<![^\s"{}])(?:\/\/|#|\/\*)/,
     /"""[\s\S]*?(?:"""|(?![\s\S]))/,
+    // A word, for the quotes in it.
+    new RegExp(String.raw`(?<![^\s"{}])(?!")(?:${WORD_PART})+`),
     new RegExp(`${QUOTED.source}?`),
   ]
     .map(({ source }) => `(?:${source})`)

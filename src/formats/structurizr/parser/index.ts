@@ -35,7 +35,12 @@ import {
 } from "./preParse";
 import type { Replacement, RewrittenSource } from "./rewriteMap";
 import { remapLexError, remapRange, remapTokens, rewrite } from "./rewriteMap";
-import { blockIndent, escapeForQuotes, unwrapTextBlock } from "./strings";
+import {
+  blockIndent,
+  escapeForQuotes,
+  unwrapTextBlock,
+  WORD_PART,
+} from "./strings";
 import {
   Equals,
   Group,
@@ -52,7 +57,6 @@ import {
   UnterminatedTextBlock,
   Value,
   Word,
-  WORD_PART,
 } from "./tokens";
 import { toModel } from "./toModel";
 import { buildAst } from "./visitor";
@@ -493,7 +497,7 @@ const CONST_OR_VAR = new RegExp(
 );
 /** `!const NAME value` with an unquoted value. */
 const CONST_OR_VAR_BARE = new RegExp(
-  String.raw`!(?:const|var)[ \t]+"?([\w.-]+)"?[ \t]+((?:${WORD_PART})+)`,
+  String.raw`!(?:const|var)[ \t]+"?([\w.-]+)"?[ \t]+((?!")(?:${WORD_PART})+)`,
   "gi",
 );
 
@@ -521,7 +525,7 @@ export const quoteFinder = (text: string): ((offset: number) => string) => {
 const isComment = (span: string): boolean => /^(?:\/\/|#|\/\*)/.test(span);
 
 const OPERATOR = /^(?:->|-\/>|--\w[\w-]*->|=)/;
-const REST_OF_WORD = /(?:\\(?!\r?\n)|[^\s"{}\\]|\{[^\s"{}]+\})*/y;
+const REST_OF_WORD = /(?:\\(?!\r?\n)|[^\s{}\\]|\{[^\s"{}]+\})*/y;
 
 /** Where the unquoted word around the `${NAME}` at `offset` starts and ends.
  *  An arrow or `=` written against it is not part of it. */
@@ -547,7 +551,11 @@ const wordAround = (
   };
 };
 
-const WHOLE_WORD = new RegExp(`^(?:${WORD_PART})+$`);
+/** A word as it is written inside `"…"`. */
+const withQuotesEscaped = (word: string): string =>
+  word.replaceAll(/(?<!\\)"/g, String.raw`\"`);
+
+const WHOLE_WORD = new RegExp(`^(?!")(?:${WORD_PART})+$`);
 
 /** Whether the lexer reads `text` as one token when it is not quoted, and
  *  the same way as when it is. */
@@ -619,7 +627,7 @@ const preLexRewrite = (
       at: m.index,
       name: m[1],
       value: m[2],
-      quoted: m[2],
+      quoted: withQuotesEscaped(m[2]),
     })),
   ].sort((x, y) => x.at - y.at);
   const joinedAround = quoteFinder(joined);
@@ -695,10 +703,13 @@ const preLexRewrite = (
       wordEnd = end;
       const word = text.slice(start, end);
       const expand = (form: "value" | "quoted"): string =>
-        word.replaceAll(SUBSTITUTION, (raw, name: string) => {
-          const known = valueAt(name, at);
-          return known ? resolve(known)![form] : raw;
-        });
+        (form === "quoted" ? withQuotesEscaped(word) : word).replaceAll(
+          SUBSTITUTION,
+          (raw, name: string) => {
+            const known = valueAt(name, at);
+            return known ? resolve(known)![form] : raw;
+          },
+        );
       const plain = expand("value");
       if (plain === word) continue;
       replacement = isOneToken(plain) ? plain : `"${expand("quoted")}"`;

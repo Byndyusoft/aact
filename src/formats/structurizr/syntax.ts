@@ -1,9 +1,5 @@
 import type { Element } from "../../model";
-import {
-  lineIndent,
-  offsetsOutsideQuotes,
-  textEdit,
-} from "../_shared/textEdit";
+import { lineIndent, textEdit } from "../_shared/textEdit";
 import type {
   FormatSyntax,
   RelationEnds,
@@ -73,6 +69,22 @@ const opensBlock = (text: string, offset: number): boolean => {
   return BLOCK_START.test(text);
 };
 
+/** Offsets of the characters outside `"…"` and `"""` blocks. */
+const offsetsOutsideQuotes = (text: string): number[] => {
+  const out: number[] = [];
+  let at = 0;
+  const upTo = (end: number): void => {
+    for (; at < end; at++) out.push(at);
+  };
+  for (const { start, end, isComment } of quotedAndComments(text)) {
+    if (isComment) continue;
+    upTo(start);
+    at = end;
+  }
+  upTo(text.length);
+  return out;
+};
+
 /**
  * `tags` statements are additive in Structurizr DSL, so tagging an
  * existing element is one new `tags "…"` line at the top of its block —
@@ -89,9 +101,7 @@ const addTags = (
   const text = source.slice(loc.start.offset, loc.end.offset);
   const indent = lineIndent(source, loc.start.offset);
   const statement = `tags ${quote(tags.join(","))}`;
-  const open = offsetsOutsideQuotes(text, "quote").find((i) =>
-    opensBlock(text, i),
-  );
+  const open = offsetsOutsideQuotes(text).find((i) => opensBlock(text, i));
   if (open !== undefined) {
     // Match the indentation of the block's first statement, if any.
     const next = /^[ \t]*\r?\n(?:[ \t]*\r?\n)*([ \t]*)[^\s}]/.exec(
@@ -141,7 +151,7 @@ const TOKENS: readonly (readonly [Token["kind"] | "space", RegExp])[] = [
   // An arrow may name an archetype, `--https->`.
   ["arrow", /(?:--[\w.-]+)?->/y],
   ["equals", /=/y],
-  ["word", /(?:\$\{[^\s{}]*\}|(?!->)[^\s"{}=])+/y],
+  ["word", /(?!")(?:\$\{[^\s{}]*\}|(?!->)[^\s{}=])+/y],
 ];
 
 /** Tokens of a relationship's head line — up to its `{` block, if any. */
@@ -280,7 +290,7 @@ const withoutComments = (source: string): string => {
  *  read from the text. */
 const relationsInViews: FormatSyntax["relationsInViews"] = (source) => {
   const text = withoutComments(expandedText(source));
-  const outside = new Set(offsetsOutsideQuotes(text, "quote"));
+  const outside = new Set(offsetsOutsideQuotes(text));
   const found: RelationEnds[] = [];
   for (const header of text.matchAll(/^[ \t]*"?dynamic"?[ \t]+(?!=|->)/gim)) {
     let depth = 0;

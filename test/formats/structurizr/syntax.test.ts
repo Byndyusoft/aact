@@ -128,6 +128,15 @@ describe("structurizrDslSyntax.addTags", () => {
     expect(repo.tags).toEqual(expect.arrayContaining(["legacy", "repo"]));
   });
 
+  it("finds the block behind a word with a quote in it", async () => {
+    const { content, element: repo } = await retag(
+      'workspace {\n  model {\n    repo = container it"s {\n    }\n  }\n}\n',
+      "repo",
+    );
+    expect(content).toContain('it"s {\n        tags "repo"\n    }');
+    expect(repo).toMatchObject({ label: 'it"s', tags: ["repo"] });
+  });
+
   it("tells a word in braces from a block", async () => {
     const { content, element: repo } = await retag(
       "workspace {\n  model {\n    repo = container /repo/{id} C# {id}\n  }\n}\n",
@@ -236,6 +245,16 @@ describe("structurizrDslSyntax.rewriteRelation", () => {
         },
       ),
     ).toBe("a -> b");
+  });
+
+  it("takes a quote inside a word for a part of it", () => {
+    expect(
+      structurizrDslSyntax.rewriteRelation!(
+        'a -> b"c "reads"',
+        { from: "a", to: 'b"c', description: "reads", tags: [] },
+        { from: "a", to: "d", description: "reads", tags: [] },
+      ),
+    ).toBe('a -> d "reads"');
   });
 
   it("gives up on what it can't edit in place", () => {

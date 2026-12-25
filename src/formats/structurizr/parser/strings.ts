@@ -28,9 +28,19 @@ export const unwrapTextBlock = (image: string): string => {
   return lines.map((l) => l.slice(indent)).join("\n");
 };
 
+/**
+ * What an unquoted word is made of; it can't start with a quote. The
+ * reference tokenizer ends a word at whitespace only, so a quote inside
+ * belongs to it: `it"s`, `token"`. Here a brace ends it too, so `model{`
+ * still reads as it always has. A `{…}` closed within the word belongs to
+ * it: `/orders/{id}`, `${NAME}`.
+ */
+export const WORD_PART = String.raw`[^\s{}]|\{[^\s"{}]+\}`;
+
 /** A `"…"` as the reference tokenizer ends it: at the first quote without
- *  a backslash in front, so `"\\"` goes on. */
-export const QUOTED = /"(?:[^"\\\n]|\\"|\\(?!"))*"/;
+ *  a backslash in front, so `"\\"` goes on. A quote inside a word opens
+ *  nothing: `it"s`. */
+export const QUOTED = /(?<![^\s"{}])"(?:[^"\\\n]|\\"|\\(?!"))*"/;
 
 /**
  * `text` as it has to be written between quotes to read back the same.
