@@ -5,6 +5,7 @@ import { allRelations, getBoundary, isDatabaseKind } from "../../model";
 import { foldContainers, isDeployable } from "../_shared/foldContainers";
 import { humanizeName } from "../_shared/humanize";
 import { looksLikeImage } from "../_shared/imageHeuristic";
+import { joinCsvTags, renamedTagsIssues } from "../_shared/tags";
 import type { FormatOutput, GenerateIssue } from "../types";
 import { FormatGenerationError } from "../types";
 
@@ -119,7 +120,7 @@ const aactAnnotations = (e: Element): Record<string, string> => {
     // derive a technology from it — breaking generate → load → generate.
     "aact.technology": e.technology ?? "",
     ...(e.description ? { "aact.description": e.description } : {}),
-    ...(e.tags.length > 0 ? { "aact.tags": e.tags.join(",") } : {}),
+    ...(e.tags.length > 0 ? { "aact.tags": joinCsvTags(e.tags) } : {}),
     ...(e.link ? { "aact.link": e.link } : {}),
     // The Model name carries underscores DNS-1123 can't; preserve it.
     ...(kebab === e.name ? {} : { "aact.element": e.name }),
@@ -253,7 +254,7 @@ const buildNamespace = (
             ? { "aact.description": boundary.description }
             : {}),
           ...(boundary.tags.length > 0
-            ? { "aact.tags": boundary.tags.join(",") }
+            ? { "aact.tags": joinCsvTags(boundary.tags) }
             : {}),
           ...(boundary.link ? { "aact.link": boundary.link } : {}),
         };
@@ -585,7 +586,16 @@ export const generate = (
         ]
       : [];
 
-  const issues = collectIssues(model, p, emitted);
+  const issues = [
+    ...collectIssues(model, p, emitted),
+    ...renamedTagsIssues("kubernetes", [
+      ...workloads,
+      ...externals,
+      ...p.namespaceBoundaries.flatMap(
+        (name) => getBoundary(model, name) ?? [],
+      ),
+    ]),
+  ];
   return {
     files: [...namespaceFiles, ...workloadFiles, ...externalFiles],
     ...(issues.length > 0 ? { issues } : {}),

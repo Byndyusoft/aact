@@ -13,6 +13,7 @@ import {
   technologyLabel,
 } from "../_shared/imageHeuristic";
 import { outsideReferences } from "../_shared/interpolate";
+import { joinCsvTags, renamedTagsIssues } from "../_shared/tags";
 import type { FormatOutput, GenerateIssue } from "../types";
 
 /**
@@ -111,6 +112,7 @@ export const generate = (model: Model, options?: unknown): FormatOutput => {
   const issues = [
     ...collectIssues(model, fold, services, models),
     ...renamedModels(modelKeys),
+    ...renamedTagsIssues("compose", services),
     ...(isNameLost ? [nameDropped(workspaceName)] : []),
   ];
   return {
@@ -462,7 +464,7 @@ const buildLabels = (
     labels[`${prefix}.description`] = el.description;
   }
   if (el.tags.length > 0) {
-    labels[`${prefix}.tags`] = el.tags.join(",");
+    labels[`${prefix}.tags`] = joinCsvTags(el.tags);
   }
   // The loader derives technology from the image; pin it whenever that
   // would not give it back exactly (case, a bare label, no image).

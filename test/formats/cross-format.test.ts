@@ -487,3 +487,46 @@ describe("a tag with a plus", () => {
     expect(model.elements.a.tags).toEqual(["x", "y"]);
   });
 });
+
+describe("a tag with a comma", () => {
+  it.each([
+    ["compose", generateCompose, loadCompose],
+    ["kubernetes", generateKubernetes, loadKubernetes],
+  ])(
+    "stays one tag in %s, and generate says how",
+    async (name, generate, load) => {
+      const { files, issues } = generate(
+        makeModel({
+          elements: [
+            { name: "api", tags: ["a,b", "c"] },
+            { name: "web", tags: ["c"] },
+          ],
+        }),
+      );
+      expect(issues).toEqual([
+        {
+          source: name,
+          code: "tags-renamed",
+          message: expect.stringContaining("api (`a,b` as `a_b`)") as string,
+          subjects: ["api"],
+        },
+      ]);
+      const file = path.join(tmpDir, `comma-${name}.yaml`);
+      await writeFile(file, files[0].content, "utf8");
+      const { model } = await load(file);
+      expect(model.elements.api.tags).toEqual(["a_b", "c"]);
+    },
+  );
+
+  it("is reported for a namespace", () => {
+    const { issues } = generateKubernetes(
+      makeModel({
+        elements: [{ name: "api" }],
+        boundaries: [{ name: "shop", elementNames: ["api"], tags: ["a,b"] }],
+      }),
+    );
+    expect(issues?.map((i) => [i.code, i.subjects])).toEqual([
+      ["tags-renamed", ["shop"]],
+    ]);
+  });
+});
