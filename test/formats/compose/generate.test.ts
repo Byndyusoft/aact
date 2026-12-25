@@ -39,6 +39,79 @@ const buildOutput = (elements: ElementSpec[], workspace?: { name: string }) => {
   };
 };
 
+describe("compose generate — names that are no valid keys", () => {
+  it("writes a valid key and keeps the name", async () => {
+    const service = (name: string, ...to: string[]) => ({
+      name,
+      relations: to.map((target) => ({ to: target })),
+    });
+    const llm = (name: string) => ({
+      name,
+      kind: "System" as const,
+      external: true,
+      technology: "AI model",
+      description: "ai/x",
+    });
+    const source = makeModel({
+      elements: [
+        service("web", "Pay Svc", "Pay-Svc", "Pay/Svc", "оплата", "big llm"),
+        service("Pay Svc"),
+        service("Pay-Svc"),
+        service("Pay/Svc"),
+        service("оплата", "Pay Svc"),
+        service("склад"),
+        service("big-llm"),
+        llm("big llm"),
+        llm("ok.llm"),
+      ],
+    });
+    const { files, issues } = generate(source);
+    const parsed = YAML.parse(files[0].content) as {
+      services: Record<string, { depends_on?: string[]; models?: string[] }>;
+      models: Record<string, unknown>;
+    };
+    for (const key of [
+      ...Object.keys(parsed.services),
+      ...Object.keys(parsed.models),
+    ]) {
+      expect(key).toMatch(/^[a-zA-Z0-9._-]+$/);
+    }
+    expect(Object.keys(parsed.services).toSorted()).toEqual(
+      [
+        "Pay-Svc",
+        "Pay-Svc-2",
+        "Pay-Svc-3",
+        "big-llm",
+        "service",
+        "service-2",
+        "web",
+      ].toSorted(),
+    );
+    expect(Object.keys(parsed.models)).toEqual(["big-llm-2", "ok.llm"]);
+    expect(issues?.find((i) => i.code === "models-renamed")).toMatchObject({
+      subjects: ["big llm"],
+    });
+
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-keys-"));
+    const file = path.join(dir, "compose.yml");
+    await writeFile(file, files[0].content);
+    const { model, issues: loaded } = await load(file);
+    expect(loaded).toEqual([]);
+    const targets = (name: string) =>
+      model.elements[name].relations.map((r) => r.to).toSorted();
+    expect(Object.keys(model.elements).toSorted()).toEqual(
+      Object.keys(source.elements)
+        .map((name) => (name === "big llm" ? "big-llm-2" : name))
+        .toSorted(),
+    );
+    expect(targets("web")).toEqual(
+      ["Pay Svc", "Pay-Svc", "Pay/Svc", "big-llm-2", "оплата"].toSorted(),
+    );
+    expect(targets("оплата")).toEqual(["Pay Svc"]);
+    expect(generate(model).files).toEqual(files);
+  });
+});
+
 describe("compose generate — literal $", () => {
   const TEXT = "Reads ${TOKEN}, ${a b} and $q, costs $5 or $$6";
 
