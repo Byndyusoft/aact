@@ -413,7 +413,7 @@ const QUOTED_OR_COMMENT = new RegExp(
 
 /** Tells, for offsets asked in rising order, the comment, `"…"` or `"""`
  *  block around each. One pass over the text, however many are asked. */
-const quoteFinder = (text: string): ((offset: number) => string) => {
+export const quoteFinder = (text: string): ((offset: number) => string) => {
   const spans = text.matchAll(QUOTED_OR_COMMENT);
   let span = spans.next();
   return (offset) => {

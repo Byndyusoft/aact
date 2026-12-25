@@ -186,6 +186,59 @@ workspace {
 });
 
 describe("structurizrFormat.load — .dsl edge cases", () => {
+  const writeAll = async (files: Record<string, string>): Promise<string> => {
+    const dir = await mkdtemp(path.join(tmpdir(), "aact-struct-include-"));
+    for (const [name, text] of Object.entries(files)) {
+      const file = path.join(dir, name);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, text, "utf8");
+    }
+    return path.join(dir, "workspace.dsl");
+  };
+
+  it("includes a directory with everything below it, by code unit", async () => {
+    const { model } = await load(
+      await writeAll({
+        "workspace.dsl": "workspace {\n  model {\n    !Include parts\n  }\n}\n",
+        "parts/Systems.dsl": 's = softwareSystem "S"\n',
+        "parts/_x.dsl": 'x = softwareSystem "X"\n',
+        "parts/crm/deep/t.dsl": 't = softwareSystem "T"\n',
+        "parts/relations.dsl": "s -> t\n",
+        "parts/crm/.hidden.dsl": "nonsense {",
+        "parts/.git/config.dsl": "nonsense {",
+      }),
+    );
+    expect(Object.keys(model.elements)).toEqual(["s", "t", "x"]);
+    expect(model.elements.s?.relations.map((r) => r.to)).toEqual(["t"]);
+  });
+
+  it("leaves directives in comments and text blocks alone", async () => {
+    const { model } = await load(
+      await writeAll({
+        "workspace.dsl": `workspace {
+  !const PART used
+  /*
+  !const PART old
+  !include old.dsl
+  !include there.dsl
+  */
+  model {
+    s = softwareSystem "S" """
+      !include old.dsl
+      """
+    # !include old.dsl
+    !include \${PART}.dsl
+  }
+}
+`,
+        "there.dsl": '/* x */\nz = softwareSystem "Z"\n',
+        "used.dsl": 'u = softwareSystem "U"\n',
+      }),
+    );
+    expect(Object.keys(model.elements)).toEqual(["s", "u"]);
+    expect(model.elements.s?.description).toBe("!include old.dsl");
+  });
+
   it("expands a quoted !include target", async () => {
     // A quoted include path exercises stripQuoted's trim + slice path
     // (load.ts:stripQuoted).

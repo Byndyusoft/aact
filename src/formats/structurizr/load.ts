@@ -15,7 +15,7 @@ import {
 import { SourceParseError } from "../_shared/sourceParseError";
 import type { LoadResult, PlannedTexts } from "../types";
 import { workspaceToModel } from "./json";
-import { parseSource } from "./parser";
+import { parseSource, quoteFinder } from "./parser";
 import { StructurizrLexer } from "./parser/tokens";
 
 const HTTP_URL_RE = /^https?:\/\//i;
@@ -33,7 +33,7 @@ const stripQuoted = (value: string): string => {
 
 const parseLocalIncludeTarget = (line: string): string | undefined => {
   const trimmed = line.trimStart();
-  if (!trimmed.startsWith("!include")) return undefined;
+  if (!/^!include/i.test(trimmed)) return undefined;
   const raw = trimmed.slice("!include".length);
   if (raw.length === 0 || !/\s/u.test(raw[0])) return undefined;
 
@@ -49,7 +49,7 @@ const parseLocalIncludeTarget = (line: string): string | undefined => {
 /** `!const NAME value` / `!var NAME value` on one line — quoted or bare
  * value. Text-block values (`"""`) never name an include path. */
 const CONST_DECLARATION =
-  /^\s*!(?:const|var)\s+"?([a-zA-Z0-9_.-]+)"?\s+("(?:[^"\\]|\\.)*"|[^\s"]\S*)\s*$/u;
+  /^\s*!(?:const|var)\s+"?([\w.-]+)"?\s+("(?:[^"\\]|\\.)*"|[^\s"]\S*)\s*$/i;
 const SUBSTITUTION = /\$\{([a-zA-Z0-9_.-]+)\}/gu;
 
 /**
@@ -108,6 +108,8 @@ const loadJson = async (
   return workspaceToModel(JSON.parse(data));
 };
 
+/** A directory includes every file below it, in the order of their paths.
+ *  Names compare by code unit, as in the reference: `B`, `_`, `a`. */
 const expandDslIncludePath = async (
   includePath: string,
   expansion: Expansion,
@@ -117,13 +119,13 @@ const expandDslIncludePath = async (
     const entries = await fs.readdir(includePath, { withFileTypes: true });
     const parts: IncludePiece[] = [];
     for (const [i, entry] of entries
-      .filter((e) => e.isFile() && !e.name.startsWith("."))
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .filter((e) => (e.isFile() || e.isDirectory()) && !e.name.startsWith("."))
+      .sort((a, b) => (a.name < b.name ? -1 : 1))
       .entries()) {
       if (i > 0) parts.push({ text: "\n" });
       const file = path.join(includePath, entry.name);
       // Not a spread: a file may have more lines than a call takes arguments.
-      for (const piece of await expandDslIncludes(file, expansion)) {
+      for (const piece of await expandDslIncludePath(file, expansion)) {
         parts.push(piece);
       }
     }
@@ -270,6 +272,7 @@ const expandDslIncludes = async (
       const blank = " ".repeat(clause.end - clause.start);
       text = text.slice(0, clause.start) + blank + text.slice(clause.end);
     }
+    const blockAround = quoteFinder(text);
     let lineNumber = 0;
     let lineOffset = 0;
     for (const line of text.split(/(?<=\n)/u)) {
@@ -280,6 +283,10 @@ const expandDslIncludes = async (
         offset: lineOffset,
         line: lineNumber,
       };
+      // In a comment or a text block a directive is only text.
+      const isStatement =
+        !/^\s*!/.test(line) ||
+        blockAround(lineOffset + line.search(/!/)) === "";
       lineOffset += line.length;
       let newline = "";
       if (line.endsWith("\r\n")) {
@@ -288,9 +295,11 @@ const expandDslIncludes = async (
         newline = "\n";
       }
       const content = newline ? line.slice(0, -newline.length) : line;
-      const rawTarget = parseLocalIncludeTarget(content);
+      const rawTarget = isStatement
+        ? parseLocalIncludeTarget(content)
+        : undefined;
       if (rawTarget === undefined) {
-        recordConstant(content, constants);
+        if (isStatement) recordConstant(content, constants);
         out.push(piece);
         continue;
       }
