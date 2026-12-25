@@ -83,6 +83,11 @@
 workspace без латинских букв и цифр в Compose (`workspace-name-dropped`).
 Запятая внутри тега заменяется на `_` (`tags-renamed`).
 
+У AI-модели в Compose нет меток, поэтому смысл `$` в её `description` не
+сохранить: `$NAME` записывается как текст (`$$NAME`), `${NAME}` — как переменная
+(`model-dollar-ambiguous`). Переменная со значением по умолчанию читается обратно
+как это значение (`model-default-applied`). В образе любая ссылка — переменная.
+
 ## Что не раскрывается
 
 Обо всём перечисленном aact предупреждает, кроме того, где сказано обратное.
@@ -100,9 +105,18 @@ workspace без латинских букв и цифр в Compose (`workspace-
 
 В `env` Kubernetes `$(NAME)` подставляется, если значение есть в манифестах: из
 `value`, ConfigMap, Secret или `fieldRef` на `metadata.namespace`, метку или
-аннотацию (`metadata.name` — только у `Pod`). `$(ORDERS_SERVICE_HOST)` и
-`$(ORDERS_SERVICE_PORT)` указывают на Service `orders` того же namespace. Прочие
-ссылки остаются как написаны.
+аннотацию (`metadata.name` — только у `Pod`). Переменные, которые Kubernetes сам
+задаёт для Service `orders`, — `$(ORDERS_SERVICE_HOST)`, `$(ORDERS_SERVICE_PORT)`,
+`$(ORDERS_PORT)`, `$(ORDERS_PORT_80_TCP_ADDR)` и подобные — указывают на `orders`
+того же namespace. Прочие ссылки остаются как написаны.
+
+Если в адресе неизвестен только порт, связь всё равно строится:
+`postgres://db:${DB_PORT}/app`. В записи без схемы (`db:${DB_PORT}`) имя
+переменной должно содержать слово `PORT`, иначе это может быть образ с тегом.
+
+В `images` Kustomize имя — регулярное выражение Go. Если aact не может его
+прочитать, запись не применяется, и aact предупреждает об этом
+(`kustomize-image-not-applied`).
 
 Если на входе не осталось ни одного элемента, `aact check` завершается с
 кодом `2`, а не сообщает, что нарушений нет.
