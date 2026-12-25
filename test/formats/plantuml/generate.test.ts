@@ -457,6 +457,13 @@ describe("plantuml generate — stdlib include and macro fidelity", () => {
       },
       'SystemDb_Ext(b, "Orders", "d", $tags="t", $link="https://x.y", $type="SaaS") {',
     ],
+    ...["Person", "Person_Ext"].map(
+      (macro) =>
+        [
+          { kind: "System", properties: { "plantuml.macro": macro } },
+          `${macro}(b, "Orders", "d", $tags="t", $link="https://x.y") {`,
+        ] as const,
+    ),
   ] as const)("keeps %j of a boundary", (more, written) => {
     const base = makeModel({
       elements: [{ name: "a" }, { name: "c", relations: [{ to: "b" }] }],

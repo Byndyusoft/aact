@@ -669,6 +669,8 @@ describe("PUML toModel — external and shaped bodies", () => {
     ["System_Ext", "System_Ext"],
     ["SystemDb", "SystemDb"],
     ["ContainerQueue_Ext", "ContainerQueue_Ext"],
+    ["Person", "Person"],
+    ["Person_Ext", "Person_Ext"],
     ["Container", undefined],
   ])("%s keeps its macro", (macro, recorded) => {
     const { model } = parseSource(

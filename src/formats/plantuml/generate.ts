@@ -189,10 +189,11 @@ const boundaryAsElement = (boundary: Boundary): Element | undefined => {
   if (boundary.elementNames.length + boundary.boundaryNames.length === 0)
     return undefined;
   const { name, label, description = "", tags, link } = boundary;
+  const plainKind = macro?.startsWith("Person") ? "Person" : kind;
   return {
     name,
     label,
-    kind: store ? `${kind as "Container"}${suffix}` : kind,
+    kind: store ? `${kind as "Container"}${suffix}` : plainKind,
     external: macro?.endsWith("_Ext") ?? false,
     description,
     technology,

@@ -197,9 +197,10 @@ const elementAsBoundary = (
     boundaryNames: children.boundaryNames,
     link,
     // A boundary has no other place for these.
-    properties: macroName.endsWith("_Ext")
-      ? { "plantuml.macro": macroName }
-      : systemShapeProperties(macroName),
+    properties:
+      kind === "Person" || macroName.endsWith("_Ext")
+        ? { "plantuml.macro": macroName }
+        : systemShapeProperties(macroName),
     sourceLocation: range,
   };
 };

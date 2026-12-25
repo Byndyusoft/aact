@@ -67,7 +67,8 @@ verbatim; `toModel` resolves defaults.
 
 A call may open a `{ ... }` body on its own line. With elements inside, it
 becomes a boundary of the same kind (`System(shop, "Shop") { ... }`); with
-an empty body it stays an element.
+an empty body it stays an element. The Model has no boundary of a person:
+its kind is `System`, and the property `plantuml.macro` keeps the macro.
 
 #### Context level — Person / System (`C4_Context.puml`)
 
