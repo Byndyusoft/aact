@@ -40,6 +40,7 @@ import {
   BangElementSelector,
   BangElementsSelector,
   BangExtendHardError,
+  BangInclude,
   BangPlugin,
   BangRefHardError,
   BangRelationshipSelector,
@@ -55,6 +56,7 @@ import {
   DeploymentGroup,
   DeploymentNode,
   Description,
+  DIRECTIVES,
   Element,
   EnterpriseHardError,
   Equals,
@@ -68,6 +70,7 @@ import {
   LBrace,
   Model,
   Name,
+  NoRelationship,
   Person,
   Perspectives,
   Properties,
@@ -159,7 +162,7 @@ export interface ParsedInfoBlock {
   readonly range: SourceLocation;
 }
 
-const OPAQUE_KEYWORDS = [
+const OPAQUE_KEYWORDS = new Set<TokenType>([
   Views,
   Styles,
   Configuration,
@@ -178,7 +181,7 @@ const OPAQUE_KEYWORDS = [
   BangScript,
   BangPlugin,
   BangComponents,
-];
+]);
 
 /**
  * Deployment-family keywords. These ARE parsed by the reference DSL,
@@ -186,7 +189,7 @@ const OPAQUE_KEYWORDS = [
  * blocks and emit one info-issue per occurrence so users know what
  * was skipped.
  */
-const DEPLOYMENT_KEYWORDS = [
+const DEPLOYMENT_KEYWORDS = new Set<TokenType>([
   DeploymentEnvironment,
   DeploymentNode,
   DeploymentGroup,
@@ -195,7 +198,7 @@ const DEPLOYMENT_KEYWORDS = [
   ContainerInstance,
   InstanceOf,
   HealthCheck,
-];
+]);
 
 const DEPLOYMENT_HINT =
   "Deployment-family constructs are recognised but not modelled by aact yet. The block was skipped so the rest of the workspace still parses.";
@@ -232,10 +235,10 @@ const HARD_REMOVED = new Map<TokenType, { construct: string; hint: string }>([
 ]);
 
 const isOpaqueKeyword = (token: IToken): boolean =>
-  OPAQUE_KEYWORDS.some((k) => tokenMatcher(token, k));
+  OPAQUE_KEYWORDS.has(token.tokenType);
 
 const isDeploymentKeyword = (token: IToken): boolean =>
-  DEPLOYMENT_KEYWORDS.some((k) => tokenMatcher(token, k));
+  DEPLOYMENT_KEYWORDS.has(token.tokenType);
 
 /**
  * Find the opening `{` of a block introduced by `tokens[keywordIdx]`.
@@ -1207,26 +1210,51 @@ const isArrow = (token: IToken | undefined): boolean =>
 
 /**
  * Follows the braces of a token stream and tells, for each token in turn,
- * whether it stands in a `properties` or `perspectives` block. Every word
- * there is a plain key or value.
+ * how many words a line has at most in the `properties` or `perspectives`
+ * block it stands in; 0 outside of one. Every word there is a plain key or
+ * value.
  */
 const pairBlocks = (): ((
   token: IToken,
   prev: IToken | undefined,
   beforePrev: IToken | undefined,
-) => boolean) => {
-  const blocks: boolean[] = [];
+) => number) => {
+  const blocks: number[] = [];
   return (token, prev, beforePrev) => {
-    const isInside = blocks.at(-1) ?? false;
+    const most = blocks.at(-1) ?? 0;
     if (token.tokenType === LBrace) {
-      const opensPairs =
-        prev !== undefined &&
-        /^(?:properties|perspectives)$/iu.test(prev.image) &&
-        startsStatement(prev, beforePrev);
-      blocks.push(isInside || opensPairs);
+      const opener =
+        prev !== undefined && startsStatement(prev, beforePrev)
+          ? prev.image.toLowerCase()
+          : "";
+      if (most > 0 || opener === "properties") blocks.push(2);
+      else blocks.push(opener === "perspectives" ? 3 : 0);
     } else if (token.tokenType === RBrace) blocks.pop();
-    return isInside;
+    return most;
   };
+};
+
+/** Keywords with a value right behind them: `description ->z` and
+ *  `container =x` are neither a relationship nor an assignment. */
+const TAKES_VALUE = new Set<TokenType>([
+  Workspace,
+  Person,
+  SoftwareSystem,
+  Container,
+  Component,
+  Group,
+  Element,
+  Name,
+  Description,
+  Technology,
+  Tags,
+  Tag,
+  Url,
+]);
+
+const takesValue = ({ image }: IToken): boolean => {
+  const keyword = KEYWORDS.get(image.toLowerCase());
+  return keyword !== undefined && TAKES_VALUE.has(keyword);
 };
 
 /**
@@ -1242,13 +1270,16 @@ const splitAssignments = (tokens: readonly IToken[]): readonly IToken[] => {
     const prev = tokens.at(i - 1);
     const first = i > 0 ? prev : undefined;
     const second = i > 1 ? tokens[i - 2] : undefined;
-    if (inPairs(token, first, second) || token.tokenType !== Word)
+    if (inPairs(token, first, second) > 0 || token.tokenType !== Word)
       return [token];
     const parts = /^([\w.-]*)(=)(.*)$/su.exec(token.image);
     if (!parts) return [token];
     const isWhole = parts[1] !== "" && startsStatement(token, first);
     const isRest =
-      parts[1] === "" && first !== undefined && startsStatement(first, second);
+      parts[1] === "" &&
+      first !== undefined &&
+      startsStatement(first, second) &&
+      !takesValue(first);
     if (!isWhole && !isRest) return [token];
     let at = 0;
     return parts.slice(1).flatMap((part) => {
@@ -1276,21 +1307,126 @@ const isQuotedEnd = (tokens: readonly IToken[], i: number): boolean => {
   return isArrow(tokens[i + 1]) && (i === 0 || before?.startLine !== startLine);
 };
 
+const OPERATORS = new Set<TokenType>([
+  Equals,
+  Relationship,
+  NoRelationship,
+  ArchetypeRelationship,
+]);
+
+const isGlued = (token: IToken, next: IToken | undefined): boolean =>
+  next !== undefined && token.endOffset! + 1 === next.startOffset;
+
+/** Whether the statement `token` is in goes on with `next`. */
+const continuesLine = (token: IToken, next: IToken | undefined): boolean =>
+  next !== undefined &&
+  next.tokenType !== RBrace &&
+  !startsStatement(next, token);
+
+/**
+ * `=` and arrows are operators only as the first or second word of a
+ * statement (after `id =`); anywhere else they are words: `softwareSystem
+ * "A" =`, `tags ->z`. One written against a word is one word with it.
+ */
+const plainOperators = (tokens: readonly IToken[]): readonly IToken[] => {
+  if (!tokens.some((t) => OPERATORS.has(t.tokenType))) return tokens;
+  const inPairs = pairBlocks();
+  const out: IToken[] = [];
+  let index = 0;
+  let isAssigned = false;
+  let head: IToken | undefined;
+  let last = -1;
+  for (const [i, token] of tokens.entries()) {
+    // Part of the word before it.
+    if (i <= last) continue;
+    const prev = i > 0 ? tokens[i - 1] : undefined;
+    const isPair = inPairs(token, prev, i > 1 ? tokens[i - 2] : undefined) > 0;
+    if (startsStatement(token, prev)) {
+      index = 0;
+      isAssigned = false;
+      head = token;
+    }
+    const at = index;
+    index += 1;
+    if (!OPERATORS.has(token.tokenType)) {
+      out.push(token);
+      continue;
+    }
+    const next = tokens.at(i + 1);
+    if (isPair) {
+      // A lone operator is left to `asPairWord`, which reports a third word.
+      if (!isGlued(token, next)) {
+        out.push(token);
+        continue;
+      }
+    } else if (token.tokenType === Equals) {
+      if (at === 1 && !isAssigned && continuesLine(token, next)) {
+        out.push(token);
+        isAssigned = true;
+        index = 0;
+        head = next;
+        continue;
+      }
+    } else if (
+      at === 0 ||
+      (at === 1 &&
+        continuesLine(token, next) &&
+        ((token.tokenType === Relationship && !isGlued(token, next)) ||
+          !takesValue(head!)))
+    ) {
+      out.push(token);
+      continue;
+    }
+    last = i;
+    while (
+      isGlued(tokens[last], tokens[last + 1]) &&
+      (OPERATORS.has(tokens[last + 1].tokenType) ||
+        tokenMatcher(tokens[last + 1], BareWord))
+    ) {
+      last += 1;
+    }
+    out.push(joined(tokens.slice(i, last + 1)));
+  }
+  return out;
+};
+
+const joined = (tokens: readonly IToken[]): IToken => {
+  const last = tokens.at(-1)!;
+  return {
+    ...retag(tokens[0], Word),
+    image: tokens.map((t) => t.image).join(""),
+    endOffset: last.endOffset,
+    endLine: last.endLine,
+    endColumn: last.endColumn,
+  };
+};
+
 /** Give every word the token type it has where it stands. */
 export const normalizeKeywordCase = (source: readonly IToken[]): IToken[] => {
-  const tokens = splitAssignments(source);
+  const tokens = plainOperators(splitAssignments(source));
   const inPairs = pairBlocks();
   const out: IToken[] = [];
   for (const [i, token] of tokens.entries()) {
     const prev = out.at(-1);
+    const most = inPairs(token, prev, out.at(-2));
     out.push(
-      inPairs(token, prev, out.at(-2))
-        ? asPairWord(tokens, i)
-        : normalized(tokens, i, prev),
+      most > 0 ? asPairWord(tokens, i, most) : normalized(tokens, i, prev),
     );
   }
   return out;
 };
+
+/**
+ * What a pass below cuts out of the token stream or rejects. The reference
+ * looks at the first word of a statement only, so a tag `enterprise`, a
+ * technology `configuration` or a description `!docs` is a plain word.
+ */
+const STATEMENT_ONLY = new Set<TokenType>([
+  ...OPAQUE_KEYWORDS,
+  ...DEPLOYMENT_KEYWORDS,
+  ...DIRECTIVES,
+  EnterpriseHardError,
+]);
 
 const normalized = (
   tokens: readonly IToken[],
@@ -1302,6 +1438,12 @@ const normalized = (
     return { ...retag(token, Identifier), image: token.image.slice(1, -1) };
   if (isNameSlot(tokens, i))
     return token.tokenType === Identifier ? token : retag(token, Identifier);
+  if (
+    STATEMENT_ONLY.has(token.tokenType) &&
+    prev?.tokenType !== Equals &&
+    !startsStatement(token, prev)
+  )
+    return retag(token, Word);
   if (token.tokenType !== Identifier) return token;
   const keyword = keywordFor(tokens, i, prev);
   return keyword ? retag(token, keyword) : token;
@@ -1317,21 +1459,33 @@ const PLAIN_WORDS = new Set<TokenType>([
   RBrace,
 ]);
 
+/** Read before the entries of a block, in the reference as well. */
+const READ_FIRST = new Set<TokenType>([BangInclude, BangPlugin, BangScript]);
+
 /** A keyword in `properties { … }` is a word like any other, and so is an
- *  operator as the value: `separator ->`. */
-const asPairWord = (tokens: readonly IToken[], i: number): IToken => {
+ *  operator as the key or the value: `separator ->`. */
+const asPairWord = (
+  tokens: readonly IToken[],
+  i: number,
+  most: number,
+): IToken => {
   const token = tokens[i];
   if (PLAIN_WORDS.has(token.tokenType)) return token;
-  if (tokenMatcher(token, BareWord)) return retag(token, Word);
-  const next = tokens.at(i + 1);
-  const isValue =
-    i > 1 &&
-    !startsStatement(token, tokens[i - 1]) &&
-    startsStatement(tokens[i - 1], tokens[i - 2]) &&
-    (next === undefined ||
-      next.tokenType === RBrace ||
-      startsStatement(next, token));
-  return isValue ? retag(token, Word) : token;
+  const isFirst = startsStatement(token, i > 0 ? tokens[i - 1] : undefined);
+  if (isFirst && READ_FIRST.has(token.tokenType)) return token;
+  if (!OPERATORS.has(token.tokenType)) return retag(token, Word);
+  // A line with a word too many is an error, so it keeps its operator.
+  let first = i;
+  while (first > 0 && !startsStatement(tokens[first], tokens[first - 1]))
+    first -= 1;
+  let last = i;
+  while (continuesLine(tokens[last], tokens.at(last + 1))) last += 1;
+  const words = last - first + 1;
+  const isAssignment =
+    token.tokenType === Equals && i === first + 1 && words > 2;
+  return words >= 2 && words <= most && !isAssignment
+    ? retag(token, Word)
+    : token;
 };
 
 /**

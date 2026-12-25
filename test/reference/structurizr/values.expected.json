@@ -1,0 +1,107 @@
+{
+  "model": {
+    "people": [
+      {
+        "description": "Buys",
+        "id": "1",
+        "name": "P",
+        "properties": {
+          "structurizr.dsl.identifier": "p"
+        },
+        "relationships": [
+          {
+            "description": "views",
+            "destinationId": "2",
+            "id": "8",
+            "sourceId": "1",
+            "tags": "Relationship,->",
+            "technology": "="
+          },
+          {
+            "description": "=",
+            "destinationId": "6",
+            "id": "9",
+            "sourceId": "1",
+            "tags": "Relationship"
+          }
+        ],
+        "tags": "Element,Person,enterprise"
+      }
+    ],
+    "softwareSystems": [
+      {
+        "containers": [
+          {
+            "description": "Loads",
+            "id": "3",
+            "name": "Settings",
+            "properties": {
+              "structurizr.dsl.identifier": "c"
+            },
+            "tags": "Element,Container,core",
+            "technology": "configuration",
+            "url": "https://example.com"
+          },
+          {
+            "components": [
+              {
+                "description": "healthCheck",
+                "id": "5",
+                "name": "styles",
+                "properties": {
+                  "structurizr.dsl.identifier": "k"
+                },
+                "tags": "Element,Component,theme,archetypes,!include,->,=",
+                "technology": "terminology"
+              }
+            ],
+            "description": "Holds settings",
+            "id": "4",
+            "name": "configuration",
+            "properties": {
+              "structurizr.dsl.identifier": "d"
+            },
+            "tags": "Element,Container",
+            "technology": "deploymentNode"
+          }
+        ],
+        "description": "!docs",
+        "id": "2",
+        "name": "views",
+        "properties": {
+          "structurizr.dsl.identifier": "s"
+        },
+        "tags": "Element,Software System,enterprise,core,!script,instanceOf"
+      },
+      {
+        "description": "->z",
+        "id": "6",
+        "name": "T",
+        "perspectives": [
+          {
+            "description": "->",
+            "name": "Cost",
+            "value": "="
+          }
+        ],
+        "properties": {
+          "structurizr.dsl.identifier": "t",
+          "->": "m",
+          "k": "=",
+          "l": "->z",
+          "!docs": "n"
+        },
+        "tags": "Element,Software System,="
+      },
+      {
+        "description": "C:\new\\data",
+        "id": "7",
+        "name": "Path",
+        "properties": {
+          "structurizr.dsl.identifier": "path"
+        },
+        "tags": "Element,Software System"
+      }
+    ]
+  }
+}

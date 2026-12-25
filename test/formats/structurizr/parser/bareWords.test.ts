@@ -305,6 +305,52 @@ describe("Structurizr DSL — forms found in public repositories", () => {
     });
   });
 
+  it("reads `=` and arrows as values", () => {
+    const { model, parseErrors } = parse(`workspace {
+  model {
+    a = softwareSystem "A" = {
+      description ->z
+      Tags --x->y -/> =
+      properties {
+        k =
+        l ->z
+        -> m
+      }
+      perspectives {
+        Cost -> =
+      }
+    }
+    b = person "B" ->
+    a -> b -> =
+    a ->b "tight"
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(model.elements.a).toMatchObject({
+      description: "->z",
+      tags: ["--x->y", "-/>", "="],
+      properties: {
+        k: "=",
+        l: "->z",
+        "->": "m",
+        "perspective.Cost": "->",
+        "perspective.Cost.value": "=",
+      },
+      relations: [
+        { to: "b", description: "->", technology: "=" },
+        { to: "b", description: "tight" },
+      ],
+    });
+    expect(model.elements.b?.description).toBe("->");
+  });
+
+  it.each(["k = v", "k -> v"])("reports three words in properties: %s", (l) => {
+    const { parseErrors } = parse(
+      `workspace {\n model {\n a = person "A" {\n properties {\n ${l}\n }\n }\n }\n}`,
+    );
+    expect(parseErrors).not.toEqual([]);
+  });
+
   it("reads assignments and braces written without spaces", () => {
     const { model, parseErrors } = parse(`workspace{
   model{

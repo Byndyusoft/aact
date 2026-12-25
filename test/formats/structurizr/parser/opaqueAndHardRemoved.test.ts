@@ -213,7 +213,91 @@ describe("Structurizr parser — auxiliary directives (!docs / !script / etc)", 
   });
 });
 
-describe("Structurizr parser — comments in a script", () => {
+describe("Structurizr parser — keywords as values", () => {
+  it.each([
+    "views",
+    "styles",
+    "configuration",
+    "branding",
+    "terminology",
+    "theme",
+    "themes",
+    "archetypes",
+    "enterprise",
+    "deploymentEnvironment",
+    "deploymentNode",
+    "deploymentGroup",
+    "infrastructureNode",
+    "softwareSystemInstance",
+    "containerInstance",
+    "instanceOf",
+    "healthCheck",
+    "properties",
+    "perspectives",
+    "model",
+    "!docs",
+    "!adrs",
+    "!decisions",
+    "!script",
+    "!plugin",
+    "!components",
+    "!ref",
+    "!extend",
+    "!constant",
+    "!element",
+    "!relationships",
+    "!include",
+    "!const",
+    "!identifiers",
+  ])("reads `%s` as a word behind the first of a statement", (word) => {
+    const { model, parseErrors, opaqueBlocks, infoBlocks } = parse(`workspace {
+  model {
+    p = person "P" "Buys" ${word}
+    s = softwareSystem ${word} ${word} {
+      description ${word}
+      tags a ${word}
+      c = container "C" "d" ${word} "core" {
+        url https://example.com
+      }
+    }
+    p -> s ${word} ${word} {
+      tags x ${word}
+    }
+  }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect([...opaqueBlocks, ...infoBlocks]).toEqual([]);
+    expect(model.elements.p).toMatchObject({
+      tags: [word],
+      relations: [
+        { to: "s", description: word, technology: word, tags: ["x", word] },
+      ],
+    });
+    expect(model.boundaries.s).toMatchObject({
+      label: word,
+      description: word,
+      tags: ["a", word],
+    });
+    expect(model.elements.c).toMatchObject({
+      technology: word,
+      tags: ["core"],
+      link: "https://example.com",
+    });
+  });
+
+  it("still cuts out a block behind `id =` and on one line", () => {
+    const { model, parseErrors, opaqueBlocks, infoBlocks } = parse(`workspace {
+  model { a = person "A"
+    live = deploymentEnvironment "Live" { n = deploymentNode "N" { } }
+  }
+  views { styles { theme default } } configuration { scope none }
+}`);
+    expect(parseErrors).toEqual([]);
+    expect(Object.keys(model.elements)).toEqual(["a"]);
+    expect(opaqueBlocks.map((b) => b.name)).toEqual(["views", "configuration"]);
+    expect(infoBlocks).toHaveLength(1);
+  });
+
   it("does not count braces in the comments of a script", () => {
     const { model, parseErrors } = parse(`workspace {
   !script groovy {

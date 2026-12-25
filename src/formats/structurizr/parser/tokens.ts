@@ -245,6 +245,29 @@ export const BangRelationshipsSelector = directive(
   "!relationships",
 );
 
+/** Every `!directive`. */
+export const DIRECTIVES = [
+  BangInclude,
+  BangIncludeUrl,
+  BangConst,
+  BangVar,
+  BangConstantHardError,
+  BangIdentifiers,
+  BangImpliedRelationships,
+  BangDocs,
+  BangDecisions,
+  BangPlugin,
+  BangScript,
+  BangAdrs,
+  BangComponents,
+  BangRefHardError,
+  BangExtendHardError,
+  BangElementSelector,
+  BangElementsSelector,
+  BangRelationshipSelector,
+  BangRelationshipsSelector,
+];
+
 // ── Keywords ───────────────────────────────────────────────────────────
 
 /**
