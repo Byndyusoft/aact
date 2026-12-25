@@ -238,6 +238,34 @@ describe("PlantUML preprocessor — JSON", () => {
     ).toEqual(["a 1.50 1e3 -0.5 -7", "x", "y"]);
   });
 
+  // Only there is `\\"` a quote; a plain string ends at the first one.
+  it("reads the escapes of a JSON text", () => {
+    expect(
+      expand(
+        String.raw`!$o = {"n": "say \"hi, there\" now", "u": "\u041f\/q", "b": "C:\\"}`,
+        "$o.n $o.u $o.b",
+        `!if ($o.n == 'say "hi, there" now')`,
+        "same",
+        "!endif",
+        String.raw`!foreach $s in [{"d": "5\", {wide"}, {"d": "\""}]`,
+        "$s.d",
+        "!endfor",
+        "!$o = {",
+        String.raw`"d": "5\", }wide"}`,
+        "$o.d",
+        String.raw`!$s = "a\"`,
+        "$s",
+      ),
+    ).toEqual([
+      String.raw`say "hi, there" now П/q C:\\`,
+      "same",
+      '5", {wide',
+      '"',
+      '5", }wide',
+      "a\\",
+    ]);
+  });
+
   it("reads an absent key as empty", () => {
     expect(
       expand(
@@ -656,6 +684,18 @@ Rel(cdn_$env, orders, "x")
       label: "La",
       tags: ["x", "y"],
     });
+  });
+
+  it.each([
+    [String.raw`{"d": "Handles \"new\" orders"}`, 'Handles "new" orders'],
+    [String.raw`{"d": "\"q\""}`, '"q"'],
+    [String.raw`{"d": "C:\\temp"}`, String.raw`C:\temp`],
+  ])("puts a text out of the JSON %s in an argument", async (json, label) => {
+    const { model } = await loadText(
+      `@startuml\n!$o = ${json}\nContainer(a, $o.d)\nContainer(b, "$o.d")\n@enduml\n`,
+    );
+    expect(model.elements.a.label).toBe(label);
+    expect(model.elements.b.label).toBe(label);
   });
 
   it("skips a call it cannot expand, with a note", async () => {

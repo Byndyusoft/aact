@@ -87,7 +87,7 @@ const asC4Arg = (value: string, wasBare: boolean): string => {
     return value;
   }
   const escaped = value
-    .replaceAll(/(?<!\\)"/gu, String.raw`\"`)
+    .replaceAll(/\\.|"/gu, (part) => (part === '"' ? String.raw`\"` : part))
     .replaceAll(/\r?\n/gu, String.raw`\n`);
   return `"${escaped}"`;
 };
@@ -719,10 +719,17 @@ export class Preprocessor implements ExpressionHost {
     if (raw === "") return undefined;
     const quoted = unquote(raw);
     const joined = quoted === undefined ? this.concatenation(raw) : undefined;
-    const value = joined ?? this.expandText(quoted ?? raw);
-    if (value === (quoted ?? raw)) return undefined;
+    const inner = quoted ?? raw;
+    const value = joined ?? this.expandText(inner);
+    if (value === inner) return undefined;
+    // `!define NAME "text"` brings its own quotes, a variable has none.
+    const isVariable =
+      inner.startsWith("$") && !this.constants.has(nameAt(inner, 0) ?? "");
     return {
-      text: asC4Arg(unquote(value) ?? value, quoted === undefined),
+      text: asC4Arg(
+        isVariable ? value : (unquote(value) ?? value),
+        quoted === undefined,
+      ),
       offset,
     };
   }

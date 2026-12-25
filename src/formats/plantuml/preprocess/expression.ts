@@ -1,4 +1,10 @@
-import { closingIndex, nameAt, skipSpace, splitArgs } from "./scan";
+import {
+  closingIndex,
+  jsonStringEnd,
+  nameAt,
+  skipSpace,
+  splitArgs,
+} from "./scan";
 import type { Value } from "./values";
 import {
   ExpressionSyntaxError,
@@ -95,6 +101,13 @@ const INTEGER_RE = /\d+(?![\w.])/uy;
 const JSON_NUMBER_RE = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])/uy;
 const JSON_WORDS: ReadonlySet<string> = new Set(["true", "false", "null"]);
 
+/** `\\`, `\n` and `\t` stay: they are read with the text they end up in. */
+const decodeJsonText = (source: string): string =>
+  source.replaceAll(/\\(?:u([\dA-Fa-f]{4})|.)/gu, (pair, code?: string) => {
+    if (code) return String.fromCodePoint(Number.parseInt(code, 16));
+    return pair === String.raw`\"` || pair === String.raw`\/` ? pair[1] : pair;
+  });
+
 class Parser {
   private at = 0;
   /** Open `[` / `{` literals around the current position. */
@@ -174,10 +187,14 @@ class Parser {
     const start = skipSpace(this.text, this.at);
     const ch = this.text[start];
     if (ch === '"' || ch === "'") {
-      const end = this.text.indexOf(ch, start + 1);
-      if (end === -1) this.fail();
-      this.at = end + 1;
-      const literal = this.text.slice(start + 1, end);
+      const inJson = ch === '"' && this.jsonDepth > 0;
+      const end = inJson
+        ? jsonStringEnd(this.text, start)
+        : this.text.indexOf(ch, start + 1) + 1;
+      if (end <= 0) this.fail();
+      this.at = end;
+      const source = this.text.slice(start + 1, end - 1);
+      const literal = inJson ? decodeJsonText(source) : source;
       return () => literal;
     }
     return this.reference(start);

@@ -60,6 +60,16 @@ export const stringEnd = (text: string, index: number): number => {
   return -1;
 };
 
+/** Index just past the `"…"` opened at `index` in a JSON literal, or `-1`:
+ *  only there `\"` is a quote inside the text. */
+export const jsonStringEnd = (text: string, index: number): number => {
+  for (let i = index + 1; i < text.length; i++) {
+    if (text[i] === "\\") i++;
+    else if (text[i] === '"') return i + 1;
+  }
+  return -1;
+};
+
 /** A `'` opens a string only where an operand starts, so that an
  *  apostrophe inside a bare word stays text. */
 const opensString = (text: string, index: number): boolean => {
@@ -82,11 +92,13 @@ const PAIRS: Readonly<Partial<Record<string, string>>> = {
  */
 export const closingIndex = (text: string, open: number): number => {
   const close = PAIRS[text[open]];
+  const inJson = text[open] !== "(";
   let depth = 0;
   let i = open;
   while (i < text.length) {
     if (opensString(text, i)) {
-      const end = stringEnd(text, i);
+      const end =
+        inJson && text[i] === '"' ? jsonStringEnd(text, i) : stringEnd(text, i);
       if (end !== -1) {
         i = end;
         continue;

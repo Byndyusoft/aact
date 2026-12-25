@@ -1,0 +1,64 @@
+{
+  "nodes": [
+    {
+      "name": "orders",
+      "label": "Service",
+      "technology": "Go",
+      "description": "Handles \"new\" orders",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "size",
+      "label": "Service",
+      "technology": "Go",
+      "description": "5\", wide",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "quoted",
+      "label": "Service",
+      "technology": "Go",
+      "description": "\"all\"",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "folder",
+      "label": "Service",
+      "technology": "Go",
+      "description": "C:\\data",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "coded",
+      "label": "Service",
+      "technology": "Go",
+      "description": "été on/off",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "mail",
+      "label": "says \"hi, there\" now",
+      "tags": [
+        "container"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "from": "orders",
+      "to": "mail",
+      "label": "says \"hi, there\" now",
+      "tags": []
+    }
+  ]
+}
