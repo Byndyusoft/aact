@@ -807,6 +807,54 @@ const pumlFixAll = async (body: readonly string[]) => {
   return { fixes, content, remaining: crudRule.check(after.model) };
 };
 
+describe("crudRule.fix — a relation written inside the database", () => {
+  it("declares the repo before it, as Structurizr reads names in order", async () => {
+    const dsl = [
+      "workspace {",
+      "  model {",
+      '    shop = softwareSystem "Shop" {',
+      '      api = container "API"',
+      '      jobs = container "Jobs"',
+      '      db = container "DB" "" "PostgreSQL" {',
+      '        api -> this "Reads" "SQL"',
+      "      }",
+      '      jobs -> db "Cleans up"',
+      "    }",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    const model = await loadDslString(dsl);
+    const fixes = crudRule.fix!({
+      model,
+      violations: crudRule.check(model),
+      syntax: structurizrDslSyntax,
+      options: undefined,
+      readSource: () => dsl,
+    });
+    const edits = new Map(
+      fixes.flatMap((f) => f.edits).map((e) => [JSON.stringify(e), e]),
+    );
+    const { content, conflicts } = applyEdits(dsl, [...edits.values()]);
+    expect(conflicts).toEqual([]);
+    expect(content.split("\n").slice(4, 16)).toEqual([
+      '      jobs = container "Jobs"',
+      '      db_repo = container "Db Repo" {',
+      '          tags "repo"',
+      "      }",
+      '      db = container "DB" "" "PostgreSQL" {',
+      '        api -> db_repo "Reads"',
+      "      }",
+      '      db_repo -> db "Reads" "SQL"',
+      '      jobs -> db_repo "Cleans up"',
+      "    }",
+      "  }",
+      "}",
+    ]);
+    expect(crudRule.check(await loadDslString(content))).toEqual([]);
+  });
+});
+
 describe("crudRule.fix — one pass converges", () => {
   it("a repo's non-db dependency stays, so a redirect that would cycle with it is withheld", async () => {
     vi.spyOn(consola, "warn").mockImplementation(() => {});

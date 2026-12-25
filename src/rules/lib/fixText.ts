@@ -58,6 +58,22 @@ export const insertLinesAfter = (
   };
 };
 
+/** The same right before `anchor`. */
+export const insertLinesBefore = (
+  anchor: SourceLocation,
+  decls: readonly string[],
+  readSource: ReadSource,
+): SourceEdit => {
+  const indent = indentAt(readSource, anchor);
+  return {
+    kind: "insert-before",
+    anchor,
+    content: decls
+      .map((decl) => `${indentContinuation(decl, indent)}\n${indent}`)
+      .join(""),
+  };
+};
+
 /**
  * Whether a relation written elsewhere can name `element`: it has an
  * identifier, and so does every parent its name is made of (`shop.db`).

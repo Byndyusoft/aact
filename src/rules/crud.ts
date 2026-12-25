@@ -39,6 +39,7 @@ import {
   canRedirect,
   freeName,
   insertLinesAfter,
+  insertLinesBefore,
   isNameable,
   isNameTaken,
   isSameName,
@@ -57,6 +58,7 @@ import {
   joinName,
   splitScopedName,
 } from "./lib/namingUtils";
+import { isWithin } from "./lib/sourceOrder";
 import type {
   FixContext,
   FixResult,
@@ -290,7 +292,7 @@ interface CrudFixRun {
    */
   readonly createdRepos: Map<
     string,
-    { readonly name: string; readonly declaration: SourceEdit }
+    { readonly name: string; readonly declaration: readonly SourceEdit[] }
   >;
   /** DBs that get a new repo somewhere in this run. */
   readonly pendingRepos: ReadonlySet<string>;
@@ -430,6 +432,21 @@ const dbsGettingNewRepo = (
   return out;
 };
 
+/** Whether a relation to `db` is written inside its own declaration. */
+const isReachedFromInside = (
+  { model, ctx }: Pick<CrudFixRun, "model" | "ctx">,
+  db: Element,
+  at: SourceLocation,
+): boolean =>
+  allElements(model).some((e) =>
+    e.relations.some(
+      (r) =>
+        r.to === db.name &&
+        r.sourceLocation !== undefined &&
+        isWithin(r.sourceLocation, at, ctx.readingOrder),
+    ),
+  );
+
 const fixNonRepoAccessesDb = (
   accessor: Element,
   run: CrudFixRun,
@@ -559,7 +576,7 @@ const fixNonRepoAccessesDb = (
       const isDeclared = declared.has(db.name);
       declared.add(db.name);
       return [
-        ...(isDeclared ? [] : [created.declaration]),
+        ...(isDeclared ? [] : created.declaration),
         ...reroute(located, created.name),
       ];
     }
@@ -579,37 +596,37 @@ const fixNonRepoAccessesDb = (
       return [];
     }
 
-    // New repo + its hop edge insert as one block right after the DB
-    // container; the offending direct edge is replaced in place.
-    const newDecls = [
-      syntax.containerDecl({
-        name: repoName,
-        label: deriveRepoLabel(db.name),
-        // Same C4 level as the DB it fronts: a repo next to a ComponentDb
-        // is a Component.
-        kind: db.kind.startsWith("Component") ? "Component" : "Container",
-        external: false,
-        description: "",
-        tags: [repoTag ?? "repo"],
-        relations: [],
-      }),
-      // The DB protocol moves to repo → db; the label keeps saying what
-      // the access was for.
-      syntax.relationDecl(repoName, db.name, {
-        description: rel.description,
-        technology: rel.technology,
-      }),
-    ];
-    const declaration = insertLinesAfter(
-      db.sourceLocation,
-      newDecls,
-      readSource,
-    );
+    const repoDecl = syntax.containerDecl({
+      name: repoName,
+      label: deriveRepoLabel(db.name),
+      // Same C4 level as the DB it fronts: a repo next to a ComponentDb
+      // is a Component.
+      kind: db.kind.startsWith("Component") ? "Component" : "Container",
+      external: false,
+      description: "",
+      tags: [repoTag ?? "repo"],
+      relations: [],
+    });
+    // The DB protocol moves to repo → db; the label keeps saying what
+    // the access was for.
+    const hopDecl = syntax.relationDecl(repoName, db.name, {
+      description: rel.description,
+      technology: rel.technology,
+    });
+    // One block right after the DB; the offending direct edge is replaced
+    // in place. Where such an edge stands inside the DB (`api -> this`), the
+    // repo it will name has to be declared before.
+    const declaration = isReachedFromInside(run, db, db.sourceLocation)
+      ? [
+          insertLinesBefore(db.sourceLocation, [repoDecl], readSource),
+          insertLinesAfter(db.sourceLocation, [hopDecl], readSource),
+        ]
+      : [insertLinesAfter(db.sourceLocation, [repoDecl, hopDecl], readSource)];
     run.createdRepos.set(db.name, { name: repoName, declaration });
     declared.add(db.name);
     routes.push(`${db.name} via new repo ${repoName}`);
     return [
-      declaration,
+      ...declaration,
       // accessor → repo is a service call whose protocol the model
       // doesn't know yet.
       ...reroute(located, repoName),
