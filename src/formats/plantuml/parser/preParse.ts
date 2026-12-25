@@ -360,9 +360,9 @@ class StatementTracker {
  * before every line-oriented pass: a closer `'/` on its own line
  * would otherwise read as a `'` line comment, and directives inside
  * the comment (`!include`, `AddProperty(…)`) would still be acted on.
- * Strings and whole-line `'` comments are skipped, so `"/'"` and
- * `' see /' below` open nothing. An unterminated comment runs to the
- * end of the text.
+ * Strings, single-quoted arguments and `'` comments are skipped, so
+ * `"/'"` and `' see /' below` open nothing; none of them goes past its
+ * line. An unterminated comment runs to the end of the text.
  */
 export const stripBlockComments = (text: string): string =>
   scanBlockComments(text).text;
@@ -370,6 +370,23 @@ export const stripBlockComments = (text: string): string =>
 /** Offset of a `/'` that never closes, when there is one. */
 export const unterminatedBlockComment = (text: string): number | undefined =>
   scanBlockComments(text).unterminatedAt;
+
+/** Index of the `'/` closing the comment opened at `open`, or -1. One that
+ *  starts a line and does not close on it goes on to a line that ends in
+ *  `'/`, whatever is quoted before. */
+const blockCommentEnd = (
+  text: string,
+  open: number,
+  lineStart: boolean,
+): number => {
+  const first = text.indexOf("'/", open + 2);
+  if (!lineStart || first === -1) return first;
+  const eol = text.indexOf("\n", open);
+  if (eol === -1 || first < eol) return first;
+  const lineEnd = /'\/[ \t\r]*$/gmu;
+  lineEnd.lastIndex = eol;
+  return lineEnd.exec(text)?.index ?? first;
+};
 
 const scanBlockComments = (
   text: string,
@@ -392,7 +409,7 @@ const scanBlockComments = (
       continue;
     }
     if (ch === "/" && text[i + 1] === "'") {
-      const close = text.indexOf("'/", i + 2);
+      const close = blockCommentEnd(text, i, lineStart);
       if (close === -1) unterminatedAt = i;
       const end = close === -1 ? text.length : close + 2;
       chunks.push(text.slice(copied, i), blank(text.slice(i, end)));
@@ -410,8 +427,9 @@ const scanBlockComments = (
       lineStart = false;
       continue;
     }
-    if (ch === '"') {
-      i = skipQuoted(text, i);
+    if (ch === '"' || ch === "'") {
+      const end = skipQuoted(text, i);
+      i = text.slice(i, end).includes("\n") ? i + 1 : end;
       lineStart = false;
       continue;
     }
@@ -1550,7 +1568,8 @@ export const keepFirstDiagram = (
   text: string,
   file: string,
 ): { text: string; issues: PreParseIssue[] } => {
-  const firstEndUml = text.search(/@enduml\b/);
+  // Of its own line: `"@enduml"` may also be somebody's label.
+  const firstEndUml = text.search(/(?<=^[ \t]*)@enduml\b/m);
   if (firstEndUml < 0) return { text, issues: [] };
   const rest = firstEndUml + "@enduml".length;
   const kept = text.slice(0, rest) + blank(text.slice(rest));

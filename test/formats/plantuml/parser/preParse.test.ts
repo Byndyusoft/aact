@@ -3,10 +3,12 @@ import {
   extractSimpleConstants,
   keepFirstDiagram,
   preParse,
+  stripBlockComments,
   stripDeploymentBlocks,
   stripOpaqueMacros,
   stripPlantumlNative,
   stripPreprocessor,
+  unterminatedBlockComment,
 } from "../../../../src/formats/plantuml/parser/preParse";
 import { timeBudget } from "../../../helpers/timeBudget";
 
@@ -474,5 +476,35 @@ describe("PUML preParse — positionAt range computation", () => {
     expect(issues[0].range.end.offset).toBe(src.length);
     // The end position resolves to the final line of the source.
     expect(issues[0].range.end.line).toBeGreaterThan(1);
+  });
+});
+
+describe("PUML block comments and quotes", () => {
+  it.each([
+    [`P('"Orders')\nP("~//'Orders")`],
+    [`P("a", '"/')\nP("b")`],
+    [`P('/')\nP('a/')`],
+    [`P("a /' b '/ c")`],
+    [`P("a") ' see /' below\nP("b")`],
+  ])("keeps %j", (text) => {
+    expect(stripBlockComments(text)).toBe(text);
+    expect(unterminatedBlockComment(text)).toBeUndefined();
+  });
+
+  it.each([
+    [`P('"') `, `/' tail '/`, `\nP("b")`],
+    [`5" `, `/' x '/`, `\nP("b")`],
+    // Goes on to a line that ends in `'/`.
+    ["", `/' a "\nx '/ y\n '/`, ` \nP("b")`],
+    ["", `/' a\nP("b") '/`, " c"],
+  ])("after %j blanks %j", (before, comment, after) => {
+    expect(stripBlockComments(before + comment + after)).toBe(
+      before + comment.replaceAll(/[^\n]/g, " ") + after,
+    );
+  });
+
+  it("does not end the diagram at a label with @enduml", () => {
+    const text = 'Container(a, "A", "@enduml")\nRel(a, a, "x")\n@enduml\n';
+    expect(keepFirstDiagram(text, "x.puml").text).toBe(text);
   });
 });

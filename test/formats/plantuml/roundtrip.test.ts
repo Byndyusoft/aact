@@ -390,7 +390,9 @@ describe("PlantUML round-trip integrity (F3)", () => {
   it.each([
     ['say "hi"', `'say "hi"'`],
     [`it's "x"`, `"it's <U+0022>x<U+0022>"`],
-    ['"docs"/', '"<U+0022>docs<U+0022>/"'],
+    ['"docs"/', `'"docs"/'`],
+    ['"/ x', `'"/ x'`],
+    ["the code <U+0022>", '"the code <U+003C>U+0022>"'],
     [String.raw`C:\srv`, String.raw`"C:\\srv"`],
     [String.raw`C:\new\tmp`, String.raw`"C:\\<U+200B>new\\<U+200B>tmp"`],
     [String.raw`\\n`, String.raw`"\\\\<U+200B>n"`],

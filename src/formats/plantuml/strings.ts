@@ -13,13 +13,15 @@ const escapeCreoleText = (value: string): string =>
   value.replaceAll("//", "~//");
 
 /** `\\` is a backslash, but PlantUML still sees `\n` and `\t` in `\\n` and
- *  `\\t`: a zero-width space keeps the two characters apart. */
+ *  `\\t`: a zero-width space keeps the two characters apart. The code of a
+ *  quote, when it is the text itself, is written with the code of its `<`. */
 const BACKSLASH = String.raw`\\`;
 const SPLIT_BACKSLASH = `${BACKSLASH}<U+200B>`;
 
 const escapeControls = (value: string): string =>
   value
-    .replaceAll(/\\([nt]?)/g, (_match, next: string) =>
+    .replaceAll("<U+0022>", "<U+003C>U+0022>")
+    .replaceAll(/\\(n|t|<U\+200B>)?/g, (_match, next?: string) =>
       next ? SPLIT_BACKSLASH + next : BACKSLASH,
     )
     .replaceAll(/\r\n?|\n/g, String.raw`\n`)
@@ -32,8 +34,7 @@ export const escapeQuoted = (value: string): string =>
 
 /** Quote a string argument used as metadata, e.g. `$link` target. */
 export const quotePlantumlArg = (value: string): string =>
-  // `/'` would read as the start of a block comment.
-  value.includes('"') && !value.includes("'") && !value.endsWith("/")
+  value.includes('"') && !value.includes("'")
     ? `'${escapeControls(value)}'`
     : `"${escapeQuoted(value)}"`;
 
@@ -53,11 +54,15 @@ const ESCAPES: Readonly<Record<string, string>> = {
 };
 
 /** The text a string argument stands for, given what is between its quotes. */
-export const decodePlantumlText = (inner: string): string =>
-  inner
+export const decodePlantumlText = (inner: string): string => {
+  // Most texts have nothing to decode.
+  if (!/\\|~\/|<U/.test(inner)) return inner;
+  return inner
     .replaceAll(
       /\\(?:\\<U\+200B>|.)/g,
       (sequence) => ESCAPES[sequence[1]] ?? sequence,
     )
     .replaceAll("~//", "//")
-    .replaceAll("<U+0022>", '"');
+    .replaceAll("<U+0022>", '"')
+    .replaceAll("<U+003C>U+0022>", "<U+0022>");
+};
