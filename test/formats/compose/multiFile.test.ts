@@ -1,8 +1,8 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
 import { fc, test } from "@fast-check/vitest";
-import { join } from "pathe";
+import { dirname, join } from "pathe";
 
 import { load } from "../../../src/formats/compose/load";
 import type { ComposeLoadOptions } from "../../../src/formats/compose/types";
@@ -13,6 +13,7 @@ const loadFiles = async (
 ) => {
   const dir = await mkdtemp(join(tmpdir(), "aact-compose-multi-"));
   for (const [name, source] of Object.entries(files)) {
+    await mkdir(dirname(join(dir, name)), { recursive: true });
     await writeFile(join(dir, name), source, "utf8");
   }
   const { model, issues } = await load(join(dir, "compose.yaml"), options);
@@ -25,6 +26,78 @@ const loadFiles = async (
     codes: issues.map((i) => ("code" in i ? i.code : i.kind)),
   };
 };
+
+describe("compose paths are relative to the project directory", () => {
+  it("in an include with `project_directory`", async () => {
+    const { model, targets, names, codes } = await loadFiles({
+      "compose.yaml": `include:
+  - { path: infra/compose.yaml, project_directory: . }
+services: { web: { image: web } }`,
+      "infra/compose.yaml": `include: [infra/db.yaml]
+services:
+  api: { extends: { file: infra/base.yaml, service: base } }`,
+      "infra/db.yaml": "services: { db: { image: postgres } }",
+      // An extended file has its own directory.
+      "infra/base.yaml": `services:
+  base:
+    extends: { file: more/root.yaml, service: root }
+    env_file: base.env`,
+      "infra/base.env": "DB_URL=postgres://db/x",
+      "infra/more/root.yaml": `services: { root: { image: "base:1" } }`,
+    });
+    expect(codes).toEqual([]);
+    expect(names).toEqual(["api", "db", "web"]);
+    expect(model.elements.api.technology).toBe("base:1");
+    expect(targets("api")).toEqual(["db"]);
+  });
+
+  it("in an override file", async () => {
+    const { model, names, codes } = await loadFiles(
+      {
+        "compose.yaml": "services: { web: { image: web } }",
+        "deploy/prod.yaml": `include: [deploy/extra.yaml]
+services:
+  api: { extends: { file: deploy/base.yaml, service: base } }`,
+        "deploy/extra.yaml": "services: { extra: { image: redis } }",
+        "deploy/base.yaml": `services: { base: { image: "base:1" } }`,
+      },
+      { overrides: ["deploy/prod.yaml"] },
+    );
+    expect(codes).toEqual([]);
+    expect(names).toEqual(["api", "extra", "web"]);
+    expect(model.elements.api.technology).toBe("base:1");
+  });
+
+  it("in the later files of one include entry", async () => {
+    const { model, codes } = await loadFiles({
+      "compose.yaml": "include: [{ path: [a/x.yaml, b/y.yaml] }]",
+      "a/x.yaml": "services: { x: { image: x } }",
+      "a/base.yaml": "services: { base: { image: from-a } }",
+      "b/y.yaml": `services:
+  y: { extends: { file: base.yaml, service: base } }`,
+      "b/base.yaml": "services: { base: { image: from-b } }",
+    });
+    expect(codes).toEqual([]);
+    expect(model.elements.y.technology).toBe("from-a");
+  });
+
+  it("but not when an included file is also extended", async () => {
+    const { targets, codes } = await loadFiles({
+      "compose.yaml": `include:
+  - { path: sub/x.yaml, project_directory: sub/deep }
+services:
+  api: { extends: { file: sub/x.yaml, service: x } }
+  a: { image: a }
+  b: { image: b }`,
+      "sub/x.yaml": "services: { x: { image: x, env_file: x.env } }",
+      "sub/x.env": "A_URL=http://a",
+      "sub/deep/x.env": "B_URL=http://b",
+    });
+    expect(codes).toEqual([]);
+    expect(targets("api")).toEqual(["a"]);
+    expect(targets("x")).toEqual(["b"]);
+  });
+});
 
 const BASE = `services:
   api:

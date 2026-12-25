@@ -46,7 +46,7 @@ export interface IncludedFile {
   readonly includes: readonly (readonly IncludedFile[])[];
   /** What `${NAME}` stands for; `parsed` is interpolated already. */
   readonly variables: Variables;
-  /** What `env_file` paths are relative to. */
+  /** What the paths written in the file are relative to. */
   readonly projectDir: string;
   /** Возврат `Document` ленивый — caller сам решает нужен ли CST. */
   readonly documentFactory: () => ReturnType<typeof parseDocument>;
@@ -188,7 +188,7 @@ const visit = async (
     return undefined;
   }
 
-  const baseDir = path.dirname(absPath);
+  const baseDir = loaded.projectDir;
   const childStack = Object.freeze([...state.stack, absPath]);
   const includes: IncludedFile[][] = [];
   for (const rawEntry of loaded.parsed.include ?? []) {

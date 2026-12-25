@@ -17,7 +17,7 @@ import type { ParsedAiModel, ParsedService, ResolvedLabelKeys } from "./types";
  * reference implementation (compose-go `ApplyExtends` / `ExtendService`):
  *
  *  - the base is looked up in the file that declares `extends`, or in
- *    `extends.file`, resolved against the declaring file's directory. A
+ *    `extends.file`, resolved against the declaring file's project directory. A
  *    service that came in through `include:` is not reachable by name;
  *  - `labels`, `environment`, `depends_on`, `models` and `provider` merge key by key
  *    whichever form (list / mapping) either side uses; `links`,
@@ -174,7 +174,13 @@ class ExtendsResolver {
 
   constructor(files: readonly IncludedFile[], keys: ResolvedLabelKeys) {
     this.#ownOnlyLabels = new Set([keys.element, keys.label, keys.skip]);
-    for (const file of files) this.#files.set(pathKey(file.file), file);
+    for (const file of files) {
+      // An extended file is read from its own directory, wherever the
+      // project that includes it is.
+      if (file.projectDir === path.dirname(file.file)) {
+        this.#files.set(pathKey(file.file), file);
+      }
+    }
   }
 
   async resolve(
@@ -270,7 +276,7 @@ class ExtendsResolver {
     relative: string,
     layer: ServiceLayer,
   ): Promise<IncludedFile | undefined> {
-    const absolute = path.resolve(path.dirname(layer.file.file), relative);
+    const absolute = path.resolve(layer.file.projectDir, relative);
     const key = pathKey(absolute);
     if (!this.#files.has(key)) {
       try {
