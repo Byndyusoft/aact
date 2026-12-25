@@ -5,6 +5,7 @@ import { ruleRegistry } from "../../rules/registry";
 import type { RuleDefinition } from "../../rules/types";
 import type {
   SarifAdapter,
+  SarifLocation,
   SarifLog,
   SarifReportingDescriptor,
   SarifResult,
@@ -89,14 +90,24 @@ const buildSarifLocation = (
   };
 };
 
+/** The schema wants related locations to be unique, and one macro call can
+ *  be the place of several relations. */
+const uniqueLocations = (
+  locations: readonly SarifLocation[],
+): readonly SarifLocation[] => [
+  ...new Map(locations.map((l) => [JSON.stringify(l), l])).values(),
+];
+
 const violationToResult = (
   v: CheckViolation,
   ruleIndex: ReadonlyMap<string, number>,
   repoRoot: string,
 ): SarifResult => {
   const fp = fingerprint(v);
-  const relatedLocations = v.relatedLocations?.map((r) =>
-    buildSarifLocation(r.sourceLocation, repoRoot, r.message),
+  const relatedLocations = uniqueLocations(
+    (v.relatedLocations ?? []).map((r) =>
+      buildSarifLocation(r.sourceLocation, repoRoot, r.message),
+    ),
   );
   return {
     ruleId: v.ruleId,
@@ -106,9 +117,7 @@ const violationToResult = (
     level: v.severity === "info" ? "note" : v.severity,
     message: { text: `${v.target}: ${v.message}` },
     locations: [buildSarifLocation(v.sourceLocation, repoRoot)],
-    ...(relatedLocations && relatedLocations.length > 0
-      ? { relatedLocations }
-      : {}),
+    ...(relatedLocations.length > 0 ? { relatedLocations } : {}),
     partialFingerprints: {
       primaryLocationLineHash: fp,
       aactViolationHash: fp,
@@ -147,6 +156,8 @@ export const checkSarifAdapter: SarifAdapter<CheckData> = (envelope) => {
             rules,
           },
         },
+        // `SourcePosition.col` counts UTF-16 code units.
+        columnKind: "utf16CodeUnits",
         // Declare SRCROOT so consumers can resolve any relative
         // `artifactLocation.uri` back to an absolute path.
         originalUriBaseIds: {

@@ -22,6 +22,9 @@ export interface SarifLog {
 
 export interface SarifRun {
   readonly tool: SarifTool;
+  /** Unit of `startColumn` / `endColumn`. SARIF v2.1.0 §3.14.27 requires it
+   *  when there are results. */
+  readonly columnKind?: "utf16CodeUnits" | "unicodeCodePoints";
   readonly results: readonly SarifResult[];
   /** Original source URI base — lets consumers resolve relative paths
    *  against a known root (CI workspace, repo root). Optional. */

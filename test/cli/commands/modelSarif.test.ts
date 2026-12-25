@@ -33,6 +33,11 @@ const envelopeWith = (
 });
 
 describe("modelSarifAdapter — top-level shape", () => {
+  it("names the unit of its columns", () => {
+    const log = modelSarifAdapter(envelopeWith([]));
+    expect(log.runs[0].columnKind).toBe("utf16CodeUnits");
+  });
+
   it("emits SARIF v2.1.0 with informationUri and aactVersion from envelope meta", () => {
     const log = modelSarifAdapter(envelopeWith([]));
     expect(log.version).toBe("2.1.0");

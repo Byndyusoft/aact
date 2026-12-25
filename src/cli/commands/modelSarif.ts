@@ -140,6 +140,8 @@ export const modelSarifAdapter: SarifAdapter<ModelData> = (envelope) => {
             rules,
           },
         },
+        // `SourcePosition.col` counts UTF-16 code units.
+        columnKind: "utf16CodeUnits",
         originalUriBaseIds: {
           SRCROOT: { uri: srcRootUri(repoRoot) },
         },

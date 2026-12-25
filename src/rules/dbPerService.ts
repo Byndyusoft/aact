@@ -268,15 +268,15 @@ Rel(orders_repo, orders_db, "SQL")`,
 
       const dbElement = getElement(model, dbName);
       const db = dbElement ?? model.boundaries[dbName];
-      const related: RelatedLocation[] = [];
-      for (const a of accessorEdges) {
-        if (a.edgeLocation) {
-          related.push({
-            sourceLocation: a.edgeLocation,
-            message: `accessor: ${a.name}`,
-          });
-        }
+      // Everything a macro makes is at its call: one line per accessor there.
+      const places = new Map<string, RelatedLocation>();
+      for (const { name, edgeLocation: at } of accessorEdges) {
+        if (!at) continue;
+        const key = JSON.stringify([name, at.file, at.start.offset]);
+        if (places.has(key)) continue;
+        places.set(key, { sourceLocation: at, message: `accessor: ${name}` });
       }
+      const related = [...places.values()];
 
       violations.push({
         target: dbName,

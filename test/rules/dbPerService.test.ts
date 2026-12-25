@@ -809,3 +809,32 @@ describe("dbPerServiceRule.fix — a redirect that is held back", () => {
     ]);
   });
 });
+
+describe("dbPerService — relations made by a macro", () => {
+  it("lists an accessor once per place", async () => {
+    const { model } = await loadPumlString(`@startuml
+!procedure $readWrite($from, $to)
+  Rel($from, $to, "reads")
+  Rel($from, $to, "writes")
+!endprocedure
+Container(orders, "Orders")
+Container(billing, "Billing")
+ContainerDb(orders_db, "Orders DB")
+$readWrite(orders, orders_db)
+$readWrite(billing, orders_db)
+Rel(billing, orders_db, "deletes")
+@enduml
+`);
+    const [violation] = dbPerServiceRule.check(model);
+    expect(
+      violation.relatedLocations?.map((r) => [
+        r.message,
+        r.sourceLocation.start.line,
+      ]),
+    ).toEqual([
+      ["accessor: billing", 10],
+      ["accessor: billing", 11],
+      ["accessor: orders", 9],
+    ]);
+  });
+});
