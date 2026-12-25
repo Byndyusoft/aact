@@ -50,13 +50,13 @@ import { parseBoundaryMacro, parseC4MacroKind } from "../../_shared/c4Mapping";
 import { boundaryRoleByName } from "../../_shared/kindHeuristics";
 import { parsePlantumlTags } from "../../_shared/tags";
 import type { LoadResult } from "../../types";
+import { bindArguments, macroParams } from "../macros";
 import type {
   ArgumentValue,
   BoundaryMacro,
   DiagramStatement,
   ElementMacro,
   FileNode,
-  NamedArg,
   RelationMacro,
 } from "./ast";
 import type { SimpleConstants } from "./preParse";
@@ -86,22 +86,25 @@ const argString = (
   return undefined;
 };
 
-/** Find a named arg by name; returns its value or undefined. */
-const namedValue = (
-  args: readonly NamedArg[],
-  name: string,
-): ArgumentValue | undefined => args.find((a) => a.name === name)?.value;
-
-/** First defined string among the candidates. */
-const coalesceString = (
-  constants: SimpleConstants,
-  ...candidates: (ArgumentValue | undefined)[]
-): string | undefined => {
-  for (const c of candidates) {
-    const s = argString(c, constants);
-    if (s !== undefined) return s;
+const boundArgs = (
+  macro: ElementMacro | BoundaryMacro | RelationMacro,
+): Map<string, ArgumentValue> => {
+  const named = macro.namedArgs.map((a) => [a.name, a.value] as const);
+  if (macro.kind === "relationMacro" && macro.indexPositional) {
+    named.push(["e_index", macro.indexPositional]);
   }
-  return undefined;
+  // The visitor has taken the arrow off the generic `Rel_`.
+  const name = macro.macroName === "Rel_" ? "Rel" : macro.macroName;
+  return bindArguments(macroParams(name), macro.positionals, named);
+};
+
+/** Reads an argument of `macro` by parameter name. */
+const argReader = (
+  macro: ElementMacro | BoundaryMacro | RelationMacro,
+  constants: SimpleConstants,
+): ((param: string) => string | undefined) => {
+  const args = boundArgs(macro);
+  return (param) => argString(args.get(param), constants);
 };
 
 /**
@@ -140,48 +143,6 @@ const CONTEXT_FAMILY: ReadonlySet<string> = new Set([
   "SystemQueue_Ext",
 ]);
 
-interface ElementSlots {
-  /** technology lives here on this family. */
-  readonly techIndex: number;
-  readonly descrIndex: number;
-  readonly spriteIndex: number;
-  readonly tagsIndex: number;
-  readonly linkIndex: number;
-  /** Which named-arg key carries technology — `techn` (Container/
-   *  Component family) or `type` (Context family). */
-  readonly techNamedKey: "techn" | "type";
-}
-
-/**
- * Positional layout per element family. Indices match the stdlib
- * macro signatures verbatim:
- *
- *   Context     : (alias, label, descr, sprite, tags, link, type, baseShape)
- *                                  2       3      4     5     6
- *   Container   : (alias, label, techn, descr, sprite, tags, link, baseShape)
- *                                  2     3       4      5     6
- */
-const slotsFor = (macroName: string): ElementSlots => {
-  if (CONTEXT_FAMILY.has(macroName)) {
-    return {
-      techIndex: 6,
-      descrIndex: 2,
-      spriteIndex: 3,
-      tagsIndex: 4,
-      linkIndex: 5,
-      techNamedKey: "type",
-    };
-  }
-  return {
-    techIndex: 2,
-    descrIndex: 3,
-    spriteIndex: 4,
-    tagsIndex: 5,
-    linkIndex: 6,
-    techNamedKey: "techn",
-  };
-};
-
 // ── Builders ────────────────────────────────────────────────────────
 
 const buildElement = (
@@ -190,60 +151,22 @@ const buildElement = (
 ): Element | undefined => {
   const kindInfo = parseC4MacroKind(macro.macroName);
   if (!kindInfo) return undefined;
-  const slots = slotsFor(macro.macroName);
+  const read = argReader(macro, constants);
 
-  // `$alias=` / `$label=` may name the mandatory slots too.
-  const alias = coalesceString(
-    constants,
-    macro.positionals[0],
-    namedValue(macro.namedArgs, "alias"),
-  );
-  const label =
-    coalesceString(
-      constants,
-      macro.positionals[1],
-      namedValue(macro.namedArgs, "label"),
-    ) ?? "";
+  const alias = read("alias");
   if (!alias) return undefined; // malformed
-
-  const technology = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, slots.techNamedKey),
-    macro.positionals[slots.techIndex],
-  );
-  const description =
-    coalesceString(
-      constants,
-      namedValue(macro.namedArgs, "descr"),
-      macro.positionals[slots.descrIndex],
-    ) ?? "";
-  const sprite = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "sprite"),
-    macro.positionals[slots.spriteIndex],
-  );
-  const tagsRaw = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "tags"),
-    macro.positionals[slots.tagsIndex],
-  );
-  const link = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "link"),
-    macro.positionals[slots.linkIndex],
-  );
 
   return {
     name: alias,
-    label,
+    label: read("label") ?? "",
     kind: kindInfo.kind,
     external: kindInfo.external,
-    description,
-    technology,
-    tags: parsePlantumlTags(tagsRaw),
-    sprite,
+    description: read("descr") ?? "",
+    technology: read(CONTEXT_FAMILY.has(macro.macroName) ? "type" : "techn"),
+    tags: parsePlantumlTags(read("tags")),
+    sprite: read("sprite"),
     relations: [],
-    link,
+    link: read("link"),
     properties: systemShapeProperties(macro.macroName),
     sourceLocation: macro.range,
   };
@@ -270,37 +193,16 @@ const buildBoundary = (
   isGrouping: boolean,
   constants: SimpleConstants,
 ): Boundary | undefined => {
-  const alias = coalesceString(
-    constants,
-    macro.positionals[0],
-    namedValue(macro.namedArgs, "alias"),
-  );
-  const label =
-    coalesceString(
-      constants,
-      macro.positionals[1],
-      namedValue(macro.namedArgs, "label"),
-    ) ?? "";
+  const read = argReader(macro, constants);
+  const alias = read("alias");
   if (!alias) return undefined;
-
-  // Generic `Boundary` has an extra `$type` slot at index 2 before
-  // tags/link/descr; named boundaries push everything one slot left.
-  const isGeneric = macro.macroName === "Boundary";
-  const tagsIdx = isGeneric ? 3 : 2;
-  const linkIdx = isGeneric ? 4 : 3;
-  const descrIdx = isGeneric ? 5 : 4;
+  const label = read("label") ?? "";
 
   // Decode boundary kind. For generic `Boundary` the `$type` arg
   // controls it: "Enterprise"/"System"/"Container"/anything-else.
   let kind: BoundaryKind = parseBoundaryMacro(macro.macroName);
-  if (isGeneric) {
-    const typeStr =
-      coalesceString(
-        constants,
-        namedValue(macro.namedArgs, "type"),
-        macro.positionals[2],
-      ) ?? "";
-    switch (typeStr) {
+  if (macro.macroName === "Boundary") {
+    switch (read("type")) {
       case "Enterprise": {
         kind = "Enterprise";
         break;
@@ -319,23 +221,7 @@ const buildBoundary = (
     }
   }
 
-  const tagsRaw = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "tags"),
-    macro.positionals[tagsIdx],
-  );
-  const link = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "link"),
-    macro.positionals[linkIdx],
-  );
-  const description = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "descr"),
-    macro.positionals[descrIdx],
-  );
-
-  const tags = parsePlantumlTags(tagsRaw);
+  const tags = parsePlantumlTags(read("tags"));
   // C4-PlantUML has no `ContainerDb` with contents: go by the name. Around
   // whole containers a `Container_Boundary` is a grouping, not one of them.
   const role =
@@ -347,11 +233,11 @@ const buildBoundary = (
     label,
     kind,
     ...(role ? { role } : {}),
-    description,
+    description: read("descr"),
     tags,
     elementNames: childContainerNames,
     boundaryNames: childBoundaryNames,
-    link,
+    link: read("link"),
     sourceLocation: macro.range,
   };
 };
@@ -371,72 +257,28 @@ const buildRelations = (
   macro: RelationMacro,
   constants: SimpleConstants,
 ): RelationEmit[] => {
-  // `$from=` / `$to=` / `$label=` may name the mandatory slots too.
-  const from0 = coalesceString(
-    constants,
-    macro.positionals[0],
-    namedValue(macro.namedArgs, "from"),
-  );
-  const to0 = coalesceString(
-    constants,
-    macro.positionals[1],
-    namedValue(macro.namedArgs, "to"),
-  );
+  const args = boundArgs(macro);
+  const read = (param: string): string | undefined =>
+    argString(args.get(param), constants);
+  const from0 = read("from");
+  const to0 = read("to");
   if (!from0 || !to0) return [];
 
   // Rel_Back* swaps semantically: `Rel_Back(a, b, "x")` means "b → a".
   const from = macro.back ? to0 : from0;
   const to = macro.back ? from0 : to0;
 
-  const label =
-    coalesceString(
-      constants,
-      macro.positionals[2],
-      namedValue(macro.namedArgs, "label"),
-    ) ?? "";
-  // After alias/alias/label, the Rel signature shape is identical to
-  // Container's `(techn, descr, sprite, tags, link)`.
-  const technology = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "techn"),
-    macro.positionals[3],
-  );
-  const c4Descr = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "descr"),
-    macro.positionals[4],
-  );
-  const tagsRaw = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "tags"),
-    macro.positionals[6],
-  );
-  const sprite = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "sprite"),
-    macro.positionals[5],
-  );
-  const link = coalesceString(
-    constants,
-    namedValue(macro.namedArgs, "link"),
-    macro.positionals[7],
-  );
-
-  // RelIndex* — `$e_index` (mandatory first positional, lifted into
-  // `indexPositional` by visitor). `Rel*` accepts named `$index=N`.
-  const order = macro.indexPositional
-    ? coerceOrder(macro.indexPositional, constants)
-    : coerceOrder(namedValue(macro.namedArgs, "index"), constants);
+  const c4Descr = read("descr");
 
   const base: Relation = {
     to,
-    description: label || undefined,
-    technology,
-    tags: parsePlantumlTags(tagsRaw),
-    sprite,
-    link,
+    description: read("label") || undefined,
+    technology: read("techn"),
+    tags: parsePlantumlTags(read("tags")),
+    sprite: read("sprite"),
+    link: read("link"),
     properties: c4Descr ? { "plantuml.descr": c4Descr } : undefined,
-    order,
+    order: coerceOrder(args.get("e_index") ?? args.get("index"), constants),
     sourceLocation: macro.range,
   };
 

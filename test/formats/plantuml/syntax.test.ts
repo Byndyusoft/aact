@@ -132,6 +132,15 @@ describe("plantumlSyntax.addTags", () => {
     ]);
   });
 
+  it("knows which positional is the tags one beside named arguments", async () => {
+    expect(
+      await retag('Container(r, $label="R", "", "", "", "legacy")'),
+    ).toEqual({
+      decl: 'Container(r, $label="R", "", "", "", "legacy+repo")',
+      tags: ["legacy", "repo"],
+    });
+  });
+
   it("uses slot 4 for the Person / System family", async () => {
     expect(await retag('System(r, "R", "d", "", "legacy")')).toEqual({
       decl: 'System(r, "R", "d", "", "legacy+repo")',
@@ -271,6 +280,49 @@ describe("plantumlSyntax.rewriteRelation", () => {
     );
     return { text, edges };
   };
+
+  it.each([
+    [
+      'Rel($from=a, b, "calls", "HTTPS")',
+      { to: "c" },
+      'Rel($from=a, c, "calls", "HTTPS")',
+    ],
+    [
+      'Rel(a, b, "calls", $techn="HTTPS", "nightly")',
+      { technology: undefined },
+      'Rel(a, b, "calls", $techn="", "nightly")',
+    ],
+    [
+      'Rel(a, b, $techn="HTTPS", "calls")',
+      { technology: undefined },
+      'Rel(a, b, "calls")',
+    ],
+    [
+      'Rel(a, b, $descr="nightly", "calls")',
+      { technology: "gRPC" },
+      'Rel(a, b, $descr="nightly", "calls", "gRPC")',
+    ],
+    [
+      'Rel(a, b, $label="calls")',
+      { technology: "gRPC" },
+      'Rel(a, b, $label="calls", $techn="gRPC")',
+    ],
+    [
+      'RelIndex_U($e_index="4", a, b, "calls")',
+      { to: "c" },
+      'RelIndex_U($e_index="4", a, c, "calls")',
+    ],
+  ])("binds the arguments of %s", async (decl, change, text) => {
+    const out = await roundTrip(decl, change);
+    expect(out?.text).toBe(text);
+    const { description, technology, to } = {
+      ...rel,
+      technology: decl.includes("HTTPS") ? "HTTPS" : undefined,
+      ...change,
+    };
+    expect(out?.edges[0]).toMatchObject({ from: "a", to, description });
+    expect(out?.edges[0].technology || undefined).toBe(technology);
+  });
 
   it("re-sources a Rel_Back without reversing it", async () => {
     const out = await roundTrip('Rel_Back(b, a, "calls", "HTTPS")', {

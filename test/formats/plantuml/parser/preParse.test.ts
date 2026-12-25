@@ -374,6 +374,20 @@ describe("PUML preParse — extractAttachedProperties", () => {
     });
   });
 
+  it.each([
+    ['$col2="gold", $col1="Tier"', { Tier: "gold" }],
+    ['$col2="gold", "Tier"', { Tier: "gold" }],
+    ["'Zone','eu'", { Zone: "eu" }],
+    ["'a, b', 'c'", { "a, b": "c" }],
+    [`'v "q"', "it's"`, { 'v "q"': "it's" }],
+    [String.raw`"say \"hi\"", "C:\srv"`, { 'say "hi"': String.raw`C:\srv` }],
+  ])("reads AddProperty(%s)", (args, expected) => {
+    const map = extractAttachedProperties(
+      `AddProperty(${args})\nContainer(a, "A")`,
+    );
+    expect(map.get(2)).toEqual(expected);
+  });
+
   it("keeps a bare (unquoted) AddProperty value verbatim", () => {
     // `enabled` is not quoted — unwrapArg's JSON-parse branch is
     // skipped and the bare token survives as the value verbatim.

@@ -69,11 +69,14 @@
 
 import type { SourceLocation } from "../../../model";
 import {
+  bindArguments,
   C4_BOUNDARY_NAME,
   C4_ELEMENT_NAME,
   C4_LAYOUT_NAME,
   C4_RELATION_NAME,
+  PROPERTY_PARAMS,
 } from "../macros";
+import { keywordArg, splitArgs } from "../preprocess/scan";
 import { decodePlantumlText } from "../strings";
 
 /**
@@ -1584,75 +1587,39 @@ const IN_SCOPE_MACRO_RE = new RegExp(
 const ADD_PROPERTY_RE = /^[ \t]*AddProperty\s*\((.*?)\)\s*$/;
 const SET_PROPERTY_HEADER_RE = /^[ \t]*SetPropertyHeader\s*\((.*?)\)\s*$/;
 const WITHOUT_PROPERTY_HEADER_RE = /^[ \t]*WithoutPropertyHeader\s*\(\s*\)/;
-const splitTopLevelArgs = (raw: string): string[] => {
-  const out: string[] = [];
-  let depth = 0;
-  let buf = "";
-  let inString = false;
-  let escape = false;
-  for (const ch of raw) {
-    if (escape) {
-      buf += ch;
-      escape = false;
-      continue;
-    }
-    if (ch === "\\") {
-      buf += ch;
-      escape = true;
-      continue;
-    }
-    if (ch === '"') {
-      inString = !inString;
-      buf += ch;
-      continue;
-    }
-    if (!inString) {
-      if (ch === "(" || ch === "{" || ch === "[") depth++;
-      else if (ch === ")" || ch === "}" || ch === "]") depth--;
-      else if (ch === "," && depth === 0) {
-        out.push(buf.trim());
-        buf = "";
-        continue;
-      }
-    }
-    buf += ch;
+const unquoteProperty = (raw: string): string =>
+  decodePlantumlText(/^(["']).*\1$/s.test(raw) ? raw.slice(1, -1) : raw);
+
+/** The row of an `AddProperty(…)` call, given what is in its parens. */
+const propertyRow = (raw: string): readonly [string, string] => {
+  const call = `(${raw})`;
+  const positionals: string[] = [];
+  const named: [string, string][] = [];
+  for (const { text } of splitArgs(call, 0, call.length - 1)) {
+    const keyword = keywordArg(text);
+    if (keyword?.name.startsWith("$")) {
+      named.push([keyword.name.slice(1), text.slice(keyword.length)]);
+    } else positionals.push(text);
   }
-  if (buf.trim().length > 0) out.push(buf.trim());
-  return out;
-};
-
-// C4-PlantUML stdlib `AddProperty` accepts either positional values or
-// named-arg form `$colN="value"`. The named-arg form is heavily used
-// by the upstream `TestPropertyMissingColumns.puml` fixture — without
-// stripping the `$colN=` prefix the named-arg literal would land on
-// `Model.properties` as a synthetic key like `$col1="col1"`.
-//
-// Input is one `AddProperty(...)` arg string (already top-level split)
-// — bounded by a single source line, so the trailing `(.*)$` cannot
-// trigger pathological backtracking.
-// eslint-disable-next-line sonarjs/slow-regex
-const NAMED_ARG_RE = /^\$[A-Za-z_]\w*\s*=\s*(.*)$/;
-
-const unwrapArg = (raw: string): string => {
-  const named = NAMED_ARG_RE.exec(raw);
-  const target = (named ? named[1] : raw).trim();
-  const quoted = /^(["']).*\1$/s.test(target);
-  return decodePlantumlText(quoted ? target.slice(1, -1) : target);
+  const row = bindArguments(PROPERTY_PARAMS, positionals, named);
+  return [
+    unquoteProperty(row.get("col1") ?? ""),
+    unquoteProperty(row.get("col2") ?? ""),
+  ];
 };
 
 const buildPropertiesObject = (
-  rows: readonly (readonly string[])[],
+  rows: readonly (readonly [string, string])[],
 ): Readonly<Record<string, string>> => {
   const out: Record<string, string> = {};
-  for (const row of rows) {
-    const key = row[0];
+  for (const [key, value] of rows) {
     // Skip rows whose key is empty or whitespace-only. Upstream
     // fixtures (`TestPropertyMissingColumns.puml`) use ` ` strings
     // as column placeholders — keeping them on Model.properties
     // would let " " (and "  ", and "\t") survive as semantically
     // meaningless keys.
-    if (!key || key.trim() === "") continue;
-    out[key] = row[1] ?? "";
+    if (key.trim() === "") continue;
+    out[key] = value;
   }
   return out;
 };
@@ -1662,7 +1629,7 @@ export const extractAttachedProperties = (
 ): AttachedPropertiesByLine => {
   const lines = text.split("\n");
   const map = new Map<number, Readonly<Record<string, string>>>();
-  let pending: string[][] = [];
+  let pending: (readonly [string, string])[] = [];
 
   for (const [i, line] of lines.entries()) {
     // SetPropertyHeader / WithoutPropertyHeader are render-time
@@ -1679,8 +1646,7 @@ export const extractAttachedProperties = (
 
     const addMatch = ADD_PROPERTY_RE.exec(line);
     if (addMatch) {
-      const args = splitTopLevelArgs(addMatch[1]).map((a) => unwrapArg(a));
-      pending.push(args);
+      pending.push(propertyRow(addMatch[1]));
       continue;
     }
 

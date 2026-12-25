@@ -401,3 +401,65 @@ describe("PUML toModel — duplicate aliases", () => {
     });
   });
 });
+
+describe("PUML toModel — named beside positional arguments", () => {
+  const AB = 'Container(a, "A")\nContainer(b, "B")\n';
+  const load = (body: string) =>
+    parseSource(`@startuml\n${body}\n@enduml\n`, FILE).model;
+
+  it.each([
+    [
+      'Container(x, "X", $techn="Go", "Handles")',
+      { label: "X", technology: "Go", description: "Handles" },
+    ],
+    ['Container(x, $label="X", "Go")', { label: "X", technology: "Go" }],
+    [
+      'Container($label="X", x, $descr="d", "Java")',
+      { label: "X", technology: "Java", description: "d" },
+    ],
+    [
+      'System(x, "X", $tags="t", "d", "", "https://l", "SaaS")',
+      {
+        description: "d",
+        link: "https://l",
+        technology: "SaaS",
+        tags: ["t"],
+      },
+    ],
+    ['Container(x, $label="first", $label="last")', { label: "last" }],
+  ])("%s", (call, expected) => {
+    expect(load(call).elements.x).toMatchObject(expected);
+  });
+
+  it("binds boundary arguments the same way", () => {
+    const { boundaries } = load(
+      'Boundary(x, "X", $tags="t", "Container") {\n}\nSystem_Boundary(y, "Y", $tags="t", "https://l")',
+    );
+    expect(boundaries.x).toMatchObject({ kind: "Container", tags: ["t"] });
+    expect(boundaries.y).toMatchObject({ link: "https://l", tags: ["t"] });
+  });
+
+  it.each([
+    [
+      'Rel(a, b, "l", $techn="SQL", "nightly")',
+      { technology: "SQL", properties: { "plantuml.descr": "nightly" } },
+    ],
+    ['Rel($from=a, b, "l")', { description: "l" }],
+    ['Rel_Back($from=b, a, "l")', { description: "l" }],
+    [
+      'BiRel(a, b, $descr="d", "l", "t")',
+      { technology: "t", properties: { "plantuml.descr": "d" } },
+    ],
+    ['Rel(a, b, "l", "t", "d", "", "", "", "7")', { order: 7 }],
+    ['Rel_D(a, b, "l", "", "", "", "", "", 8)', { order: 8 }],
+    ['RelIndex($e_index="4", $from=a, $to=b, $label="l")', { order: 4 }],
+    ['RelIndex_U($e_index="4", a, b, "l")', { order: 4, description: "l" }],
+    ['Rel_(2, a, b, "l", $techn="t", "-->>")', { order: 2, technology: "t" }],
+    ['BiRel(a, b, "l", "", "", "", "", "", "7")', { order: undefined }],
+  ])("%s", (call, expected) => {
+    expect(load(AB + call).elements.a.relations[0]).toMatchObject({
+      to: "b",
+      ...expected,
+    });
+  });
+});

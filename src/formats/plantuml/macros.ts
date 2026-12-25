@@ -83,3 +83,24 @@ export const C4_BOUNDARY_NAME = alternatives(BOUNDARIES);
 /** The generic `Rel_` has its arrow last and no list of its own. */
 export const C4_RELATION_NAME = `(?:Rel_|${alternatives(RELATIONS)})`;
 export const C4_LAYOUT_NAME = `Lay_(?:Distance|${DIRECTIONS.join("|")})`;
+
+/** The columns of `AddProperty`. */
+export const PROPERTY_PARAMS = ["col1", "col2", "col3", "col4"];
+
+/**
+ * Which argument each parameter gets. As in PlantUML, named arguments take
+ * theirs first, wherever they stand, and the positional ones fill what is
+ * left in order. A name the macro does not have is kept.
+ */
+export const bindArguments = <T>(
+  params: readonly string[],
+  positionals: readonly T[],
+  namedArgs: Iterable<readonly [name: string, value: T]>,
+): Map<string, T> => {
+  const bound = new Map(namedArgs);
+  const free = params.filter((name) => !bound.has(name));
+  for (const [i, value] of positionals.slice(0, free.length).entries()) {
+    bound.set(free[i], value);
+  }
+  return bound;
+};

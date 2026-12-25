@@ -2,6 +2,7 @@ import type { Element } from "../../model";
 import { c4MacroName } from "../_shared/c4Mapping";
 import { textEdit } from "../_shared/textEdit";
 import type { FormatSyntax, RelationState, TextEdit } from "../types";
+import { bindArguments, macroParams } from "./macros";
 import { skipQuoted } from "./parser/preParse";
 import { escapeQuoted, quotePlantumlArg, quotePlantumlText } from "./strings";
 
@@ -54,6 +55,27 @@ const macroArgs = (text: string): MacroArg[] | undefined => {
  */
 const isNamedArg = (arg: MacroArg): boolean => /^\$\w+\s*=(?!=)/.test(arg.text);
 
+/** The arguments of a call by parameter name; for one given by name, the
+ *  range is that of its value. */
+const bindMacroArgs = (
+  params: readonly string[],
+  args: readonly MacroArg[],
+): Map<string, MacroArg> =>
+  bindArguments(
+    params,
+    args.filter((a) => !isNamedArg(a)),
+    args
+      .filter((a) => isNamedArg(a))
+      .map((a) => {
+        const equals = a.text.indexOf("=");
+        const text = a.text.slice(equals + 1).trimStart();
+        return [
+          a.text.slice(1, equals).trimEnd(),
+          { start: a.end - text.length, end: a.end, text },
+        ] as const;
+      }),
+  );
+
 /** The text between the quotes, as written: PlantUML has no fixed set of
  *  escapes to decode. `undefined` for an unquoted value (a constant etc.). */
 const insideQuotes = (value: string): string | undefined => {
@@ -83,25 +105,17 @@ const addTags = (
     ),
   ];
 
-  const extend = (
-    arg: MacroArg,
-    valueStart: number,
-  ): TextEdit[] | undefined => {
-    const existing = insideQuotes(text.slice(valueStart, arg.end).trim());
+  const slot = bindMacroArgs(
+    macroParams(/^\w+/.exec(text)?.[0] ?? ""),
+    args,
+  ).get("tags");
+  if (slot) {
+    const existing = insideQuotes(slot.text);
     if (existing === undefined) return undefined;
     const added = escapeQuoted(tags.join("+"));
     const separator = existing === "" ? "" : "+";
-    return at(valueStart, arg.end, `"${existing}${separator}${added}"`);
-  };
-
-  const named = args.find((a) => isNamedArg(a) && /^\$tags\s*=/i.test(a.text));
-  if (named) return extend(named, named.start + named.text.indexOf("=") + 1);
-
-  const tagsIndex =
-    text.startsWith("Person") || text.startsWith("System") ? 4 : 5;
-  const positional = args.filter((a) => !isNamedArg(a));
-  const slot = positional[tagsIndex];
-  if (slot) return extend(slot, slot.start);
+    return at(slot.start, slot.end, `"${existing}${separator}${added}"`);
+  }
 
   const close = text.length - 1;
   return at(close, close, `, $tags=${quotePlantumlArg(tags.join("+"))}`);
@@ -152,49 +166,33 @@ const splice = (text: string, edits: readonly Splice[]): string => {
   return out;
 };
 
-/** Finds an argument given by name or by position; for a named one, the
- *  range is that of its value. */
-const argFinder = (
-  args: readonly MacroArg[],
-): ((name: string, index: number) => MacroArg | undefined) => {
-  const positional = args.filter((a) => !isNamedArg(a));
-  return (name, index) => {
-    const named = args.find(
-      (a) =>
-        isNamedArg(a) &&
-        a.text.slice(0, a.text.indexOf("=")).trim().toLowerCase() === name,
-    );
-    if (!named) return positional[index];
-    const raw = named.text.slice(named.text.indexOf("=") + 1);
-    const text = raw.trimStart();
-    return { start: named.end - text.length, end: named.end, text };
-  };
-};
-
-/** The splice that sets a relation's technology, `slotIndex` being its
- *  positional slot. */
+/** The splice that sets a relation's technology. */
 const technologySplice = (
+  params: readonly string[],
   args: readonly MacroArg[],
-  slotIndex: number,
   technology: string | undefined,
 ): Splice => {
-  const slot = argFinder(args)("$techn", slotIndex);
+  const bound = bindMacroArgs(params, args);
+  const positional = args.filter((a) => !isNamedArg(a));
+  const slot = bound.get("techn");
   if (slot) {
     const { start, end } = slot;
     if (technology !== undefined)
       return { start, end, content: quotePlantumlText(technology) };
     const at = args.findIndex((a) => a.end === end);
-    const isLast = args.slice(at + 1).every((a) => isNamedArg(a));
     // Later positional arguments keep their places.
-    return at > 0 && (isNamedArg(args[at]) || isLast)
+    const holdsPlace = params
+      .slice(params.indexOf("techn") + 1)
+      .some((name) => positional.includes(bound.get(name)!));
+    return at > 0 && !holdsPlace
       ? { start: args[at - 1].end, end, content: "" }
       : { start, end, content: '""' };
   }
   // No slot yet: technology goes right after the label.
-  const positional = args.filter((a) => !isNamedArg(a));
-  const isNext = positional.length === slotIndex;
-  const at = isNext ? positional[slotIndex - 1].end : args.at(-1)!.end;
+  const label = bound.get("label");
   const value = quotePlantumlText(technology ?? "");
+  const isNext = label !== undefined && label === positional.at(-1);
+  const at = (isNext ? label : args.at(-1)!).end;
   return {
     start: at,
     end: at,
@@ -220,9 +218,8 @@ const turnedMacro = (macro: string): string =>
   );
 
 /**
- * Edit only the arguments that change. The argument layout is the one the
- * loader reads: `[index,] from, to, label, techn, …` with `_Back` swapping
- * the two endpoints, a named argument (`$techn=`) overriding its slot.
+ * Edit only the arguments that change. They are bound to the macro's
+ * parameters the way the loader does it; `_Back` swaps the two endpoints.
  */
 const rewriteRelation = (
   original: string,
@@ -235,10 +232,10 @@ const rewriteRelation = (
   const macro = head[2];
   const args = macroArgs(original);
   if (!args) return undefined;
-  const find = argFinder(args);
-  const base = macro.startsWith("RelIndex") ? 1 : 0;
-  const first = find("$from", base);
-  const second = find("$to", base + 1);
+  const params = macroParams(macro);
+  const bound = bindMacroArgs(params, args);
+  const first = bound.get("from");
+  const second = bound.get("to");
   if (!first || !second) return undefined;
 
   // A `BiRel` is two relations, and `before` may be the one read backwards.
@@ -277,14 +274,14 @@ const rewriteRelation = (
   }
 
   if ((after.description ?? "") !== (before.description ?? "")) {
-    const label = find("$label", base + 2);
+    const label = bound.get("label");
     if (!label) return undefined;
     put(label, quotePlantumlText(after.description ?? ""));
   }
 
   const technology = after.technology || undefined;
   if (technology !== (before.technology || undefined)) {
-    edits.push(technologySplice(args, base + 3, technology));
+    edits.push(technologySplice(params, args, technology));
   }
   return splice(original, edits);
 };

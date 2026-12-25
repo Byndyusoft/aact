@@ -542,8 +542,11 @@ class C4PumlAstBuilder extends BaseVisitor {
     }
     const args = this.argList(children.argList[0]);
     // `RelIndex*` first positional is `$e_index` — split it out so
-    // toModel doesn't have to re-derive variant flavour.
-    const indexed = macroName.startsWith("RelIndex");
+    // toModel doesn't have to re-derive variant flavour. Unless it is
+    // given by name.
+    const indexed =
+      macroName.startsWith("RelIndex") &&
+      !args.knownNamed.some((a) => a.name === "e_index");
     const generic =
       macroName === "Rel_" ? splitGenericRel(args.positionals) : undefined;
     const indexPositional =
@@ -595,11 +598,7 @@ class C4PumlAstBuilder extends BaseVisitor {
    *
    * The argList rule keeps positionals and named args interleaved in
    * the order written by the user. We preserve order WITHIN each
-   * bucket but not across buckets — toModel needs positional indices
-   * (positional 0 = alias, etc.) to be correct, and the stdlib
-   * conventions never interleave named with positional in a way that
-   * matters semantically (named args slot into the positional
-   * defaults). This matches the reference Java parser's behaviour.
+   * bucket but not across buckets: `bindArguments` does not need it.
    */
   argList(cst: CstNode): {
     positionals: ArgumentValue[];

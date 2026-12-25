@@ -564,6 +564,22 @@ Rel(cdn_$env, orders, "x")
   });
 });
 
+describe("PlantUML preprocessor — named beside positional arguments", () => {
+  it.each([
+    ['C($b="Orders", "orders", "Go")', "EL|orders|Orders|Go|"],
+    ['C("x", "y", $b="z")', "EL|x|z|y|"],
+    ['C("x", $c="1", $c="2")', "EL|x||2|"],
+  ])("%s", (call, expected) => {
+    expect(expand(call)).toEqual([expected]);
+  });
+
+  it("leaves a call with too many arguments alone", () => {
+    expect(expand('C("x", "y", "z", $b="w")')).toEqual([
+      'C("x", "y", "z", $b="w")',
+    ]);
+  });
+});
+
 describe("PlantUML preprocessor — macros named like C4 relations", () => {
   it.each([
     [

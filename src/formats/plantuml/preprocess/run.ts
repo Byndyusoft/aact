@@ -1,3 +1,4 @@
+import { bindArguments } from "../macros";
 import type { Macro, Node, Statement } from "./blocks";
 import { PURE_BUILTINS, TEXT_BUILTINS } from "./builtins";
 import type { ExpressionCache, ExpressionHost } from "./expression";
@@ -346,15 +347,21 @@ export class Preprocessor implements ExpressionHost {
   }
 
   private bind(macro: Macro, args: readonly string[]): Map<string, Value> {
-    const vars = new Map<string, Value>();
-    let position = 0;
+    const positionals: string[] = [];
+    const named: [string, string][] = [];
     for (const raw of args) {
       const keyword = keywordArg(raw);
-      const named =
-        keyword && macro.params.some((p) => p.name === keyword.name);
-      const name = named ? keyword.name : macro.params[position++]?.name;
-      if (!name) throw new NotComputable("too many arguments");
-      const text = named ? raw.slice(keyword.length) : raw;
+      if (keyword && macro.params.some((p) => p.name === keyword.name)) {
+        named.push([keyword.name, raw.slice(keyword.length)]);
+      } else positionals.push(raw);
+    }
+    const names = macro.params.map((p) => p.name);
+    const bound = bindArguments(names, positionals, named);
+    if (bound.size < positionals.length + new Set(named.map(([n]) => n)).size) {
+      throw new NotComputable("too many arguments");
+    }
+    const vars = new Map<string, Value>();
+    for (const [name, text] of bound) {
       vars.set(name, this.argument(text, macro.unquoted));
     }
     for (const { name, fallback } of macro.params) {
