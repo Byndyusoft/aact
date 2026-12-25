@@ -879,23 +879,31 @@ const PLANTUML_ELEMENT_RE = new RegExp(
  *  at the start of a line. */
 const PLANTUML_SHORTHAND_RE =
   /^[ \t]*(?:\[[^\]\r\n]+\]|\(\)[ \t]*["\p{L}\p{N}_]|:[^:\r\n]+:)/u;
+/** `(use case)`, only with what may follow it and without what tells the
+ *  arguments of a call. */
+const USE_CASE_RE = /^[ \t]*\([^()",\r\n]+\)\/?[ \t]*(?:$|as\b|<<|#)/u;
 
 /** A native arrow between two PlantUML elements: `a --> b : x`,
  *  `a -[hidden]-> b`, `a .. b`. The text before the arrow must be one
- *  operand — a word or a quoted name, no parens, quotes or commas — so
- *  a C4 macro call (`Rel(a, b, "x-->y")`) never matches. Scanned by
- *  hand: a regex with optional arrow heads around the operand
- *  backtracks badly on a long line. */
+ *  operand — a word, a quoted name or a `(use case)`, with a label for that
+ *  end at most: `a "1" --> b` — so a C4 macro call (`Rel(a, b, "x-->y")`)
+ *  never matches. Scanned by hand: a regex with optional arrow heads around
+ *  the operand backtracks badly on a long line. */
 const ARROW_DIRECTION = "(?:left|right|up|down|le|ri|do|[lrud])";
 const ARROW_MARK_RE = new RegExp(
   [
-    String.raw`([-.=~])(?:\1|[>[]|${ARROW_DIRECTION}[-.=~])`,
+    String.raw`([-.=~])(?:\(?0?\)?\1|[>[]|${ARROW_DIRECTION}[-.=~])`,
     "<[-.=~]",
     String.raw`\]-`,
     String.raw`(?<=\s)-(?=\s)`,
   ].join("|"),
 );
-const OPERAND_RE = /^(?:"[^"\r\n]*"|[^\s("',]+)$/;
+const ARROW_FROM_RE =
+  /^("[^"\r\n]*"|\([^()",\r\n]+\)|[^\s("',]+)(?:[ \t]*"[^"\r\n]*")?$/;
+/** `a = b`, `a . b`, `a ~ b`: between plain names only, `$x = 5` is an
+ *  assignment without its `!`. */
+const ONE_CHAR_ARROW_RE =
+  /^[ \t]*([\p{L}\p{N}_]+)[ \t]+[.=~](?=[ \t]+[\p{L}\p{N}_]+[ \t]*(?::|$))/u;
 
 interface NativeArrow {
   /** The operand on the left. */
@@ -904,14 +912,22 @@ interface NativeArrow {
   readonly at: number;
 }
 const nativeArrow = (line: string): NativeArrow | undefined => {
-  const mark = ARROW_MARK_RE.exec(line);
+  const short = ONE_CHAR_ARROW_RE.exec(line);
+  if (short) return { from: short[1], at: short[0].length - 1 };
+  if (!ARROW_MARK_RE.test(line)) return undefined;
+  const mark = ARROW_MARK_RE.exec(
+    line.replaceAll(/"[^"]*"/g, (text) => `"${" ".repeat(text.length - 2)}"`),
+  );
   if (!mark) return undefined;
   let start = mark.index;
   while (start > 0 && "<*#+^}|-.=~".includes(line[start - 1])) start--;
-  // `a o--> b`: a letter is a head only when it stands apart.
-  if (/\s[ox]$/.test(line.slice(Math.max(0, start - 2), start))) start--;
-  const from = line.slice(0, start).trim();
-  return OPERAND_RE.test(from) ? { from, at: mark.index } : undefined;
+  // `a o--> b`, `a )-- b`: these are heads only when they stand apart.
+  const head = /\s([ox@)]|0\)?)$/.exec(
+    line.slice(Math.max(0, start - 3), start),
+  );
+  if (head) start -= head[1].length;
+  const from = ARROW_FROM_RE.exec(line.slice(0, start).trim());
+  return from ? { from: from[1], at: mark.index } : undefined;
 };
 
 /** `<style>` … `</style>` CSS-like block (may sit on one line). */
@@ -1055,9 +1071,11 @@ const ARROW_DIRECTION_RE = new RegExp(
   `([-.=~])${ARROW_DIRECTION}(?=[-.=~])`,
   "u",
 );
+/** The circle in the middle of `a -(0)- b`. */
+const ARROW_CIRCLE_RE = /^([-.=~])\(?0?\)?(?=[-.=~])/u;
 /** Arrow body, optional `x` / `o` head and `"1..*"` label, then a name. */
 const ARROW_TARGET_RE =
-  /^[^\s\w"]*(?:[ox](?=\s))?\s*(?:"[^"]*"\s*)?([\p{L}\p{N}_]+)/u;
+  /^[^\s\w"]*(?:[ox0](?=\s))?\s*(?:"[^"]*"\s*)?([\p{L}\p{N}_]+)/u;
 
 /** Both ends of a plain `a --> b` arrow; hidden (layout) arrows have none. */
 const arrowEnds = (line: string): readonly [string, string] | undefined => {
@@ -1068,7 +1086,8 @@ const arrowEnds = (line: string): readonly [string, string] | undefined => {
     line
       .slice(arrow.at)
       .replaceAll(/\[[^\]]*\]/g, "")
-      .replace(ARROW_DIRECTION_RE, "$1"),
+      .replace(ARROW_DIRECTION_RE, "$1")
+      .replace(ARROW_CIRCLE_RE, "$1"),
   );
   return from && to ? [from[1], to[1]] : undefined;
 };
@@ -1185,6 +1204,7 @@ export const stripPlantumlNative = (text: string): string => {
       PLANTUML_NATIVE_RE.test(line) ||
       PLANTUML_ELEMENT_RE.test(line) ||
       PLANTUML_SHORTHAND_RE.test(line) ||
+      USE_CASE_RE.test(line) ||
       nativeArrow(line)
     ) {
       // `skinparam rectangle {`, `sprite $x [8x4/16] {`: the body up to

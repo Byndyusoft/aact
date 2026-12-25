@@ -10,6 +10,10 @@ note right of a : one line
 legend
   a --> b is only text here
 end legend
+(Place order) --> a
+(Pay) as pay
+a "1" --> "n" b
+a )--( b
 a -[hidden]-> b
 Rel(a, b, "real")
 @enduml

@@ -46,6 +46,18 @@ describe("PlantUML — plain arrows between C4 elements", () => {
     "a x--> b",
     "a =up=> b",
     "a =[#red]=> b",
+    "a = b",
+    "a . b : x",
+    "a ~ b",
+    "a )-- b",
+    "a )--( b",
+    "a 0)--(0 b",
+    "a -0)- b",
+    "a -(0)- b",
+    "a @--> b",
+    "a --0 b",
+    'a "1" ==> "n" b : x',
+    'a "1--2" --> b',
   ])("reports `%s`, not a syntax error", async (arrow) => {
     const { messages } = await loadLines(...ABC, arrow);
     expect(messages).toEqual([expect.stringContaining(`1 plain arrow(s)`)]);
