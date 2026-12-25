@@ -92,6 +92,12 @@ Model, что видят правила**, — так что reasoning аген�
 }
 ```
 
+С `--dry-run` в `data` есть `fixPlan` — к чему приведёт `--fix`:
+`violations[i].outcome` (`resolved` / `changed` / `unchanged`, индексы те же, что у
+`data.violations`), `introduced` (новые нарушения от самих правок) и `result`
+(`rolledBack` — `--fix` откажется от плана и ничего не запишет). Поля нет, когда
+применять нечего.
+
 `summary.passed`/`failed` считают **правила**, `violations` — **находки**.
 `ruleId` совпадает с `result.ruleId` в SARIF и с `rules[].ruleId` — джойнить по
 одному ключу, не по тексту. `sourceLocation` точно указывает на проблемное место

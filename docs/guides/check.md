@@ -62,6 +62,12 @@ iTerm2 / Ghostty / WezTerm / Kitty): прыжок прямо к строке.
 `orders_repo`) заодно решает `dbPerService` (`→ resolved together with crud
 fix`). aact дедуплицирует правки, а не плодит их.
 
+`fixable` — это нарушения, которых после `--fix` не будет: aact применяет план в
+памяти, загружает результат и проверяет его заново. Остальные отмечены как
+`no autofix — manual review` или `stays after --fix, changed: …` (правка меняет
+нарушение, но не убирает: у общей базы стало на одного владельца меньше). Если
+фиксы сами вызовут новое нарушение, оно будет в списке `New after --fix`.
+
 `--fix` применяет план и пишет в источник:
 
 ```text
@@ -90,7 +96,8 @@ npx aact check --sarif    # SARIF v2.1.0 → GitHub Code Scanning
 `--json` отдаёт `CliEnvelope` (`schemaVersion: 1`): на верхнем уровне
 `command` / `ok` / `exitCode` / `data` / `diagnostics` / `meta`, а в `data` —
 `violations`, `suggestedFixes`, `summary`, `rules` (метаданные правил),
-`mergedFixes` (что схлопнулось при дедупе). Каждое нарушение несёт `ruleId`,
+`mergedFixes` (что схлопнулось при дедупе), а с `--dry-run` ещё `fixPlan` (чем
+кончится `--fix` для каждого нарушения). Каждое нарушение несёт `ruleId`,
 `target`, `severity`, `sourceLocation`. Парсить текст не нужно. Про
 `--sarif` и Code Scanning — [CI-гайд](./ci-github-code-scanning.md). Режим
 один; `--sarif` выигрывает у `--json`, если заданы оба.

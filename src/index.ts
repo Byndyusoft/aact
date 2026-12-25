@@ -148,7 +148,9 @@ export type {
 export type {
   CheckData,
   CheckFixesApplied,
+  CheckFixPlan,
   CheckMode,
+  CheckPlannedOutcome,
   CheckSummary,
   CheckViolation,
 } from "./cli/commands/check";

@@ -3,7 +3,7 @@ import path from "pathe";
 import type { AactConfig } from "../config";
 import { IncludeNotFoundError } from "../formats/_shared/includeError";
 import { loadFormat } from "../formats/registry";
-import type { LoadResult } from "../formats/types";
+import type { LoadResult, PlannedTexts } from "../formats/types";
 import { canLoad } from "../formats/types";
 import type { ModelIssue } from "../model";
 import type { Diagnostic, DiagnosticKind } from "./output";
@@ -181,10 +181,15 @@ const errorPosition = (error: unknown): Record<string, string> => {
  * Adding new source format = добавить formats/<name>/ + строчку в
  * formats/registry.ts. Никаких case'ов здесь.
  *
+ * `texts` stand in for files, for a plan nobody has written yet.
+ *
  * On failure throws `ToolError` which the runner converts into an exit-2
  * envelope with the matching diagnostic kind. No `process.exit` calls here.
  */
-export const loadModel = async (config: AactConfig): Promise<LoadResult> => {
+export const loadModel = async (
+  config: AactConfig,
+  texts?: PlannedTexts,
+): Promise<LoadResult> => {
   const resolvedPath = path.resolve(config.source.path);
 
   try {
@@ -196,7 +201,7 @@ export const loadModel = async (config: AactConfig): Promise<LoadResult> => {
         { format: format.name },
       );
     }
-    return await format.load(resolvedPath, config.source.options);
+    return await format.load(resolvedPath, config.source.options, texts);
   } catch (error) {
     if (error instanceof ToolError) throw error;
     // A missing `!include` is a different repair than a missing entry
