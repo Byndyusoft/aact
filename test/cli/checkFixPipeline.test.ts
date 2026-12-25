@@ -344,6 +344,36 @@ describe("check --fix — CRLF sources", () => {
   });
 });
 
+describe("check --fix — a UTF-8 BOM", () => {
+  it.each([
+    [
+      "a.puml",
+      '@startuml\nContainer(orders, "Orders")\nContainerDb(orders_db, "DB")\nRel(orders, orders_db, "reads")\n@enduml\n',
+    ],
+    [
+      "a.dsl",
+      'workspace {\n  model {\n    s = softwareSystem "Shop" {\n      orders = container "Orders"\n      orders_db = container "DB" "" "" "Database"\n      orders -> orders_db "reads"\n    }\n  }\n}\n',
+    ],
+  ])("keeps it in %s and still lands every edit", async (name, text) => {
+    const file = path.join(dir, name);
+    await writeFile(file, `\uFEFF${text}`);
+    const result = await executeCheck(
+      {
+        source: {
+          type: name.endsWith(".dsl") ? "structurizr" : "plantuml",
+          path: file,
+        },
+        rules: { crud: true },
+      },
+      { fix: true },
+    );
+    expect(result.exitCode).toBe(0);
+    const after = await readFile(file, "utf8");
+    expect(after.startsWith("\uFEFF")).toBe(true);
+    expect(after).toContain("orders_repo");
+  });
+});
+
 describe("check --fix — fix.skipped is only for withheld fixes", () => {
   it("an owner inferred from the boundary is not reported as skipped", async () => {
     const file = await source(

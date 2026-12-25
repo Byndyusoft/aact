@@ -19,7 +19,8 @@ import { ToolError } from "./output/toolError";
  * write through a symlink to its target.
  */
 
-const utf8 = new TextDecoder("utf-8", { fatal: true });
+/** A BOM stays in the text, as in the loaders: fix offsets count it. */
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /**
  * Text of `file`, refusing bytes that aren't UTF-8 — decoding them
