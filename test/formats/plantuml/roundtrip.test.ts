@@ -373,4 +373,36 @@ describe("PlantUML round-trip integrity (F3)", () => {
       expect(after.relations.length).toBe(before.relations.length);
     }
   });
+
+  it.each([
+    ['say "hi"', `'say "hi"'`],
+    [`it's "x"`, `"it's <U+0022>x<U+0022>"`],
+    ['"docs"/', '"<U+0022>docs<U+0022>/"'],
+    [String.raw`C:\srv`, String.raw`"C:\\srv"`],
+    [String.raw`C:\new\tmp`, String.raw`"C:\\<U+200B>new\\<U+200B>tmp"`],
+    [String.raw`\\n`, String.raw`"\\\\<U+200B>n"`],
+    [String.raw`end\ `.trim(), String.raw`"end\\"`],
+    ["two\nlines\tx", String.raw`"two\nlines\tx"`],
+  ])("writes %j as %s and reads it back", async (text, written) => {
+    const original = makeModel({
+      elements: [
+        {
+          name: "a",
+          label: text,
+          description: text,
+          technology: text,
+          properties: { [text]: text },
+          relations: [{ to: "b", description: text, technology: text }],
+        },
+        { name: "b", kind: "Person", description: text },
+      ],
+    });
+    const content = generate(original).files[0].content;
+    expect(content).toContain(`Container(a, ${written}, ${written}`);
+    expect(content).toContain(`Rel(a, b, ${written}, ${written})`);
+    expect(content).toContain(`AddProperty(${written}, ${written})`);
+    const rebuilt = await roundTrip(original);
+    expect(normalize(rebuilt)).toEqual(normalize(original));
+    expect(rebuilt.elements.a.properties).toEqual({ [text]: text });
+  });
 });

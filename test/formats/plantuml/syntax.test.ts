@@ -48,6 +48,20 @@ describe("plantumlSyntax.containerDecl — macro from kind + external", () => {
   });
 });
 
+describe("plantumlSyntax — text with double quotes", () => {
+  it(String.raw`goes into single quotes: PlantUML has no \" escape`, () => {
+    expect(
+      plantumlSyntax.relationDecl("a", "b", {
+        description: 'Uses "pay" now',
+        technology: `it's "x"`,
+      }),
+    ).toBe(`Rel(a, b, 'Uses "pay" now', "it's <U+0022>x<U+0022>")`);
+    expect(
+      plantumlSyntax.containerDecl(element({ description: 'Handles "x"' })),
+    ).toBe(`Container(x, "X", "", 'Handles "x"')`);
+  });
+});
+
 describe("plantumlSyntax.addTags", () => {
   const retag = async (decl: string, tags: readonly string[] = ["repo"]) => {
     const source = `@startuml\n${decl}\n@enduml`;
@@ -72,6 +86,19 @@ describe("plantumlSyntax.addTags", () => {
     ['Container(r, "R", $tags="")', '"repo"'],
   ])("keeps the tags of %s as written", async (decl, tags) => {
     expect((await retag(decl))?.decl).toBe(`Container(r, "R", $tags=${tags})`);
+  });
+
+  it("splits single-quoted arguments like the loader", async () => {
+    expect((await retag(`Container(r, 'say "a, b', $link='x)')`))?.decl).toBe(
+      `Container(r, 'say "a, b', $link='x)', $tags="repo")`,
+    );
+  });
+
+  it("writes a tag with a quote in a form PlantUML reads", async () => {
+    expect(await retag('Container(r, "R", $tags="a")', ['b"c'])).toEqual({
+      decl: 'Container(r, "R", $tags="a+b<U+0022>c")',
+      tags: ["a", 'b"c'],
+    });
   });
 
   it("appends a $tags argument when there is none", async () => {

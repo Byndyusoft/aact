@@ -68,7 +68,7 @@
  */
 
 import type { SourceLocation } from "../../../model";
-import { unescapePlantumlText } from "../strings";
+import { decodePlantumlText } from "../strings";
 
 /**
  * Info-level diagnostic raised by a pre-lex pass. The PUML parser's
@@ -235,7 +235,7 @@ export const singleQuotedArgEnd = (text: string, index: number): number => {
  * (`"…"`, a single-quoted argument, or a `'` comment running to the
  * end of the line). A `"` that never closes is a plain character.
  */
-const skipQuoted = (text: string, index: number): number => {
+export const skipQuoted = (text: string, index: number): number => {
   if (text[index] === '"') {
     for (let j = index + 1; j < text.length; j++) {
       if (text[j] === "\\") j++;
@@ -956,17 +956,21 @@ const findBalancedBrace = (lines: readonly string[], from: number): number => {
   return -1;
 };
 
-/** `{` / `}` outside double-quoted strings, with their line index. */
+/** `{` / `}` outside strings, with their line index. */
 const unquotedBraces = (line: string): { char: "{" | "}"; index: number }[] => {
   const found: { char: "{" | "}"; index: number }[] = [];
   let quoted = false;
-  for (let k = 0; k < line.length; k++) {
+  let k = 0;
+  while (k < line.length) {
     const ch = line[k];
     if (quoted && ch === "\\") k++;
     else if (ch === '"') quoted = !quoted;
-    else if (!quoted && (ch === "{" || ch === "}")) {
+    else if (!quoted && ch === "'") {
+      k = Math.max(k, singleQuotedArgEnd(line, k));
+    } else if (!quoted && (ch === "{" || ch === "}")) {
       found.push({ char: ch, index: k });
     }
+    k++;
   }
   return found;
 };
@@ -1629,28 +1633,8 @@ const NAMED_ARG_RE = /^\$[A-Za-z_]\w*\s*=\s*(.*)$/;
 const unwrapArg = (raw: string): string => {
   const named = NAMED_ARG_RE.exec(raw);
   const target = (named ? named[1] : raw).trim();
-  // `JSON.parse` handles the full set of stdlib escape sequences
-  // (`\"`, `\\`, `\n`, …) symmetrically with `JSON.stringify` in the
-  // generator, so the round-trip through `aact generate` preserves
-  // backslashes and quotes verbatim. Malformed literals (a bare
-  // identifier, an unterminated string) fall through as verbatim
-  // text — the parser shouldn't crash on a property whose value
-  // shape we don't recognise.
-  if (target.startsWith('"') && target.endsWith('"') && target.length >= 2) {
-    try {
-      const parsed = JSON.parse(target) as unknown;
-      if (typeof parsed === "string") return unescapePlantumlText(parsed);
-    } catch {
-      // JSON.parse rejects literal control characters inside a
-      // string literal (raw tabs, newlines), even though the PUML
-      // input might carry them. Fall back to a lenient quote-strip
-      // so those values still land on Model.properties — the
-      // whitespace-only-key drop below catches the genuinely
-      // empty cases either way.
-      return unescapePlantumlText(target.slice(1, -1));
-    }
-  }
-  return unescapePlantumlText(target);
+  const quoted = /^(["']).*\1$/s.test(target);
+  return decodePlantumlText(quoted ? target.slice(1, -1) : target);
 };
 
 const buildPropertiesObject = (

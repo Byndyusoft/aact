@@ -17,7 +17,7 @@
 import type { CstNode, IToken } from "chevrotain";
 
 import type { SourceLocation, SourcePosition } from "../../../model";
-import { unescapePlantumlText } from "../strings";
+import { decodePlantumlText } from "../strings";
 import type {
   ArgumentValue,
   BoundaryMacro,
@@ -125,34 +125,9 @@ const cstRange = (cst: CstNode, file: string): SourceLocation => {
 
 // ── String literal unescape ────────────────────────────────────────
 
-/**
- * `"..."` → inner string with backslash-escapes resolved. PUML stdlib
- * uses simple escapes (`\"`, `\\`, `\n`) plus PlantUML Creole `~`
- * escapes for rendered text (`https:~//...` displays as `https://...`).
- */
-const unwrapStringLiteral = (image: string): string => {
-  const inner = image.slice(1, -1);
-  const backslashUnescaped = inner.replaceAll(
-    /\\(.)/g,
-    (_match, char: string) => {
-      switch (char) {
-        case "n": {
-          return "\n";
-        }
-        case "t": {
-          return "\t";
-        }
-        case "r": {
-          return "\r";
-        }
-        default: {
-          return char;
-        }
-      }
-    },
-  );
-  return unescapePlantumlText(backslashUnescaped);
-};
+/** `"..."` / `'...'` → the text it stands for. */
+const unwrapStringLiteral = (image: string): string =>
+  decodePlantumlText(image.slice(1, -1));
 
 const diagramNameFromStartUml = (
   token: IToken,

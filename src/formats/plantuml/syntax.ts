@@ -1,8 +1,9 @@
 import type { Element } from "../../model";
 import { c4MacroName } from "../_shared/c4Mapping";
-import { offsetsOutsideQuotes, textEdit } from "../_shared/textEdit";
+import { textEdit } from "../_shared/textEdit";
 import type { FormatSyntax, RelationState, TextEdit } from "../types";
-import { quotePlantumlArg, quotePlantumlText } from "./strings";
+import { skipQuoted } from "./parser/preParse";
+import { escapeQuoted, quotePlantumlArg, quotePlantumlText } from "./strings";
 
 /** Person / System macros have no technology slot: `(alias, label, descr, …)`. */
 export const isContextKind = (kind: Element["kind"]): boolean =>
@@ -22,9 +23,13 @@ const macroArgs = (text: string): MacroArg[] | undefined => {
   const args: MacroArg[] = [];
   let depth = 0;
   let argStart = open + 1;
-  for (const i of offsetsOutsideQuotes(text, true)) {
-    if (i <= open) continue;
+  let i = open + 1;
+  while (i < text.length) {
     const ch = text[i];
+    if (ch === '"' || ch === "'") {
+      i = skipQuoted(text, i);
+      continue;
+    }
     if (ch === "(") depth++;
     else if (ch === ")" && depth > 0) depth--;
     else if ((ch === "," && depth === 0) || i === text.length - 1) {
@@ -38,6 +43,7 @@ const macroArgs = (text: string): MacroArg[] | undefined => {
       });
       argStart = i + 1;
     }
+    i++;
   }
   return args;
 };
@@ -83,9 +89,9 @@ const addTags = (
   ): TextEdit[] | undefined => {
     const existing = insideQuotes(text.slice(valueStart, arg.end).trim());
     if (existing === undefined) return undefined;
-    const added = quotePlantumlArg(tags.join("+")).slice(1);
+    const added = escapeQuoted(tags.join("+"));
     const separator = existing === "" ? "" : "+";
-    return at(valueStart, arg.end, `"${existing}${separator}${added}`);
+    return at(valueStart, arg.end, `"${existing}${separator}${added}"`);
   };
 
   const named = args.find((a) => isNamedArg(a) && /^\$tags\s*=/i.test(a.text));
@@ -238,7 +244,7 @@ const rewriteRelation = (
   // A `BiRel` is two relations, and `before` may be the one read backwards.
   const isBoth = macro.startsWith("BiRel");
   const names = (arg: MacroArg, name: string): boolean =>
-    arg.text.replaceAll('"', "") === name;
+    arg.text.replaceAll(/["']/g, "") === name;
   const isTurned =
     isBoth &&
     !names(first, before.from) &&

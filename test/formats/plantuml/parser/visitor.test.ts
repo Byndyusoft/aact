@@ -223,7 +223,7 @@ describe("PUML visitor — CST → AST", () => {
 
   it("resolves all backslash escapes inside a string literal", () => {
     // One label exercises every branch of `unwrapStringLiteral`:
-    // \t → tab, \r → CR, \" → quote, \\ → backslash, \z → default (z).
+    // \t → tab, \r → line break, \" → quote, \\ → backslash, \z stays.
     const src = String.raw`@startuml
 Container(api, "a\tb\rc\"d\\e\zf")
 @enduml
@@ -235,8 +235,20 @@ Container(api, "a\tb\rc\"d\\e\zf")
     if (stmt.kind !== "elementMacro") throw new Error("expected elementMacro");
     const label = stmt.positionals[1];
     if (label.kind !== "string") throw new Error("expected string literal");
-    // \t→tab, \r→CR, \"→quote, \\→backslash, \z→z (default branch).
-    expect(label.value).toBe('a\tb\rc"d\\ezf');
+    expect(label.value).toBe('a\tb\nc"d\\e\\zf');
+  });
+
+  it.each([
+    [String.raw`"CORP\user"`, String.raw`CORP\user`],
+    [String.raw`"\\srv\share"`, String.raw`\srv\share`],
+    [String.raw`'C:\Temp'`, String.raw`C:\Temp`],
+    [String.raw`"left\lright"`, "left\nright"],
+    [String.raw`"<U+0022>a\\<U+200B>n<U+0022>"`, String.raw`"a\n"`],
+  ])("reads %s the way PlantUML draws it", (literal, value) => {
+    const { ast } = parse(`@startuml\nContainer(api, ${literal})\n@enduml\n`);
+    const stmt = ast.diagrams[0].statements[0];
+    if (stmt.kind !== "elementMacro") throw new Error("expected elementMacro");
+    expect(stmt.positionals[1]).toMatchObject({ kind: "string", value });
   });
 
   it("diagramName on its own line — quoted string form (separate token)", () => {
