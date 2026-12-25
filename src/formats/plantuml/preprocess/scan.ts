@@ -70,6 +70,11 @@ export const jsonStringEnd = (text: string, index: number): number => {
   return -1;
 };
 
+/** Whether the `'` at `index` stands inside a word: `it's`. */
+export const isApostrophe = (text: string, index: number): boolean =>
+  /[\p{L}\p{N}_]/u.test(text[index - 1] ?? "") &&
+  /\p{L}/u.test(text[index + 1] ?? "");
+
 /** A `'` opens a string only where an operand starts, so that an
  *  apostrophe inside a bare word stays text. */
 const opensString = (text: string, index: number): boolean => {

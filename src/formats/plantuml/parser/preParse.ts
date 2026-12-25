@@ -77,7 +77,12 @@ import {
   C4_RELATION_NAME,
   PROPERTY_PARAMS,
 } from "../macros";
-import { doubleQuotedEnd, keywordArg, splitArgs } from "../preprocess/scan";
+import {
+  doubleQuotedEnd,
+  isApostrophe,
+  keywordArg,
+  splitArgs,
+} from "../preprocess/scan";
 import { decodePlantumlText } from "../strings";
 
 /**
@@ -151,7 +156,7 @@ const tooDeepBrace = (text: string): number | undefined => {
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
-    if (ch === '"' || ch === "'") {
+    if (opensQuoted(text, i)) {
       i = skipQuoted(text, i);
       continue;
     }
@@ -256,6 +261,10 @@ export const skipQuoted = (text: string, index: number): number => {
   return eol === -1 ? text.length : eol;
 };
 
+/** Whether a string or a comment starts at `index`. */
+export const opensQuoted = (text: string, index: number): boolean =>
+  text[index] === '"' || (text[index] === "'" && !isApostrophe(text, index));
+
 /** Index of the `close` char balancing the `open` char at `from`,
  *  skipping strings and comments; -1 when it never balances. */
 const findBalanced = (
@@ -268,7 +277,7 @@ const findBalanced = (
   let i = from;
   while (i < text.length) {
     const ch = text[i];
-    if (ch === '"' || ch === "'") {
+    if (opensQuoted(text, i)) {
       i = skipQuoted(text, i);
       continue;
     }
@@ -340,7 +349,7 @@ class StatementTracker {
         this.previous = ch;
         continue;
       }
-      if (ch === "'") {
+      if (ch === "'" && !isApostrophe(line, k)) {
         const end = singleQuotedArgEnd(
           this.previous + line,
           this.previous.length + k,
@@ -1360,7 +1369,7 @@ export const stripArithmeticAfterFunctionCalls = (text: string): string => {
 
   while (i < text.length) {
     const ch = text[i];
-    if (ch === '"' || ch === "'") {
+    if (opensQuoted(text, i)) {
       // A string, a single-quoted argument or a line comment, copied
       // through untouched so an apostrophe in its prose (`' it's`)
       // does not open a phantom string spanning the following lines.

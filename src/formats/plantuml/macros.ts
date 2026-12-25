@@ -79,7 +79,7 @@ export const macroParams = (name: string): readonly string[] =>
 export const C4_VALUE_FUNCTIONS: ReadonlySet<string> = new Set(
   (
     "Index LastIndex SetIndex RoundedBoxShape EightSidedShape SharpCornerShape " +
-    "DashedLine DottedLine BoldLine SolidLine None Small Normal"
+    "DashedLine DottedLine BoldLine SolidLine None Small Normal LEGEND"
   ).split(" "),
 );
 

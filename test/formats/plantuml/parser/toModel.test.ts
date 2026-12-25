@@ -282,12 +282,11 @@ describe("PUML toModel — argString edge cases", () => {
     expect(model.elements["api"].sprite).toBeUndefined();
   });
 
-  it("function-call positional tags value does not survive to Element.tags", () => {
-    // Positional sprite slot carrying a function call (e.g. a sprite
-    // factory) — argString returns undefined, so tags stay empty.
+  it("a call of a function nobody defines is the text of the argument", () => {
+    // PlantUML draws `<$Robot()>`.
     const src = `@startuml\nPerson(alice, "Alice", "user", Robot())\n@enduml\n`;
     const { model } = lower(src);
-    expect(model.elements["alice"].sprite).toBeUndefined();
+    expect(model.elements["alice"].sprite).toBe("Robot()");
   });
 });
 
@@ -582,6 +581,17 @@ describe("PUML toModel — unquoted text with parentheses", () => {
       "handles (all, old) things",
     ],
     ["Container(a, f (g (h)))", "f (g (h))", undefined, ""],
+    ["Container(a, login(), Go, uses JWT())", "login()", "Go", "uses JWT()"],
+    ["Container(a, A, sign(), x())", "A", "sign()", "x()"],
+    ["Container(a, A, Index(), x)", "A", undefined, "x"],
+    ['Container(a, A, Go, does "x" (y))', "A", "Go", 'does "x" (y)'],
+    [
+      "Container(a, the user's (new) app, Go)",
+      "the user's (new) app",
+      "Go",
+      "",
+    ],
+    ["Container(a, f (b's d)) ' it's (a comment", "f (b's d)", undefined, ""],
     [
       "Container(a,\n  Main Container (v2),\n  Go)",
       "Main Container (v2)",
@@ -601,6 +611,7 @@ describe("PUML toModel — unquoted text with parentheses", () => {
     ['Container(a, "A"', 'Container(b, "B")'],
     ["Container(a, Api", "Container(b, B)"],
     ["Container(a, Api", "Unknown(b, B)"],
+    ['Container(a, Api "x"', "Container(b, B)"],
   ])("a call missing its `)` is still reported at the next one", (...lines) => {
     const { parseErrors } = parseSource(
       ["@startuml", ...lines, "@enduml", ""].join("\n"),
@@ -632,6 +643,7 @@ describe("PUML syntax errors", () => {
     ["Container(a, $techn==)", 21, "RParen", "="],
     ["Container(a, f({))", 16, "RParen", "{"],
     ["Container(a, f(b", 1, "RParen", "@enduml"],
+    ['Container(a, "A" (b))', 18, "RParen", "("],
     ["Container", 1, "LParen", "@enduml"],
     ["Rel a, b", 5, "LParen", "a"],
     ["Boundary", 1, "LParen", "@enduml"],

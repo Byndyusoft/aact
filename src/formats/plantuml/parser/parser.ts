@@ -27,6 +27,7 @@ import type {
 import { CstParser, defaultParserErrorProvider, EOF } from "chevrotain";
 
 import { skipGrammarValidations } from "../../_shared/grammarValidation";
+import { C4_VALUE_FUNCTIONS } from "../macros";
 import {
   allTokens,
   BareText,
@@ -447,8 +448,8 @@ class C4PumlParser extends CstParser {
     this.CONSUME(RParen);
   });
 
-  /** `Index()` / `SetIndex(5)` are calls; `API (v2)`, and `Foo(2)` of a
-   *  function nobody defines, are texts. */
+  /** `Index()` / `SetIndex(5)` are calls; `API (v2)`, and `Foo()` / `Foo(2)`
+   *  of a function nobody defines, are texts. */
   private isWholeCall(): boolean {
     const name = this.LA(1);
     if (name.tokenType === PercentIdentifier) return true;
@@ -460,7 +461,7 @@ class C4PumlParser extends CstParser {
         const after = this.LA(k + 1).tokenType;
         return (
           (after === Comma || after === RParen) &&
-          (k === 3 || C4_FUNCTIONS.has(name.image))
+          (k === 3 ? C4_VALUE_FUNCTIONS : C4_FUNCTIONS).has(name.image)
         );
       }
     }
@@ -469,12 +470,16 @@ class C4PumlParser extends CstParser {
 
   /**
    * Whether an unquoted text goes on. A `(` is part of it, but not after a
-   * string or a `$name`. A word with a `(` on a new line, no comma before
+   * `$name` or a string that the argument starts with. A word with a `(` on a new line, no comma before
    * it, is the next call: the `)` of this one is missing.
    */
   private isSameText(): boolean {
-    if (this.LA(1).tokenType === LParen)
-      return !NOT_TEXT.has(this.LA(0).tokenType);
+    if (this.LA(1).tokenType === LParen) {
+      const isInText =
+        this.LA(0).tokenType === StringLiteral &&
+        !ARG_START.has(this.LA(-1).tokenType);
+      return isInText || !NOT_TEXT.has(this.LA(0).tokenType);
+    }
     if (this.LA(2).tokenType !== LParen) return true;
     const previous = this.LA(0);
     return (

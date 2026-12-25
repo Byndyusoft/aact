@@ -3,7 +3,7 @@ import { c4MacroName } from "../_shared/c4Mapping";
 import { textEdit } from "../_shared/textEdit";
 import type { FormatSyntax, RelationState, TextEdit } from "../types";
 import { bindArguments, macroParams } from "./macros";
-import { skipQuoted } from "./parser/preParse";
+import { opensQuoted, skipQuoted } from "./parser/preParse";
 import { escapeQuoted, quotePlantumlArg, quotePlantumlText } from "./strings";
 
 /** Person / System macros have no technology slot: `(alias, label, descr, …)`. */
@@ -27,7 +27,7 @@ const macroArgs = (text: string): MacroArg[] | undefined => {
   let i = open + 1;
   while (i < text.length) {
     const ch = text[i];
-    if (ch === '"' || ch === "'") {
+    if (opensQuoted(text, i)) {
       i = skipQuoted(text, i);
       continue;
     }
