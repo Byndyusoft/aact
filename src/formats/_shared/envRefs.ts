@@ -32,7 +32,15 @@ const HOST_VAR_RE =
 const HOST = String.raw`[\w-]+(?:\.[\w-]+)*`;
 /** `scheme://user:pass@host:port/path`, `jdbc:` prefix allowed. */
 const URL_RE = /^(?:jdbc:)?[a-z][\w+.-]*:\/\/([^/?#;]*)/iu;
-const HOST_PORT_RE = new RegExp(String.raw`^(${HOST}):\d{2,5}(?:/.*)?$`, "u");
+/** A variable nobody gave a value: `$P`, `${P}`, or `$(P)` in Kubernetes. */
+const VARIABLE = String.raw`\$(?:\w+|\{\w+\}|\([^()]*\))`;
+const PORT_RE = new RegExp(String.raw`:(?:\d|${VARIABLE})*$`, "u");
+const HOST_PORT_RE = new RegExp(
+  String.raw`^(${HOST}):(?:\d{2,5}|(${VARIABLE}))(?:/.*)?$`,
+  "u",
+);
+/** `db:${DB_PORT}` holds an address, `postgres:${PG_VERSION}` an image. */
+const PORT_NAME_RE = /(?:[^a-z]port(?![a-z]))|(?:port\W*$)/iu;
 const BARE_RE = new RegExp(String.raw`^${HOST}$`, "u");
 /** ADO.NET / libpq (`Host=db;Port=5432`) and Go MySQL (`@tcp(db:3306)`). */
 const KEY_VALUE_RE = new RegExp(
@@ -41,14 +49,23 @@ const KEY_VALUE_RE = new RegExp(
 );
 const GO_DSN_RE = new RegExp(String.raw`@tcp\((${HOST})`, "u");
 
-const hostOf = (item: string, bareAllowed: boolean): string | undefined => {
+const hostOf = (
+  item: string,
+  bareAllowed: boolean,
+  isUrlList: boolean,
+): string | undefined => {
   const authority = URL_RE.exec(item)?.[1];
   if (authority !== undefined) {
     const host = authority.slice(authority.lastIndexOf("@") + 1);
-    return host.replace(/:\d*$/u, "") || undefined;
+    return host.replace(PORT_RE, "") || undefined;
   }
-  const direct = HOST_PORT_RE.exec(item)?.[1];
-  if (direct !== undefined) return direct;
+  const direct = HOST_PORT_RE.exec(item);
+  if (direct) {
+    const [, host, variable] = direct;
+    return !variable || isUrlList || PORT_NAME_RE.test(variable)
+      ? host
+      : undefined;
+  }
   return bareAllowed && BARE_RE.test(item) ? item : undefined;
 };
 
@@ -78,12 +95,14 @@ export const hostsInEnvVar = (
   const connection = KEY_VALUE_RE.exec(value) ?? GO_DSN_RE.exec(value);
   const bareAllowed = HOST_VAR_RE.test(name);
   const isImage = IMAGE_VAR_RE.test(name);
+  // `mongodb://m1:$P,m2:$P/db`: the scheme is that of every entry.
+  const isUrlList = URL_RE.test(value.trim());
   const hosts = connection
     ? [connection[1]]
     : value
         .split(",")
         .map((item) => item.trim())
-        .map((item) => ({ item, host: hostOf(item, bareAllowed) }))
+        .map((item) => ({ item, host: hostOf(item, bareAllowed, isUrlList) }))
         .filter(
           ({ item, host }) =>
             host !== undefined &&

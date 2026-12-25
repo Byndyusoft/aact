@@ -21,6 +21,14 @@ describe("hostsInEnvVar", () => {
     ["ConnectionStrings__Sql", "Server=tcp:sql,1433;Database=x", ["sql"]],
     ["MYSQL_DSN", "root:secret@tcp(mysql:3306)/app", ["mysql"]],
     ["REDIS_HOST", "redis", ["redis"]],
+    // The port is a variable without a value.
+    ["DATABASE_URL", "postgres://u:p@db:${DB_PORT}/app", ["db"]],
+    ["Q_URL", "http://q:$P", ["q"]],
+    ["Q_URL", "http://q:$(P)/x", ["q"]],
+    ["REDIS_ADDR", "cache:${REDIS_PORT}", ["cache"]],
+    ["REDIS_ADDR", "cache:$(REDIS_SERVICE_PORT_TCP)/0", ["cache"]],
+    ["REDIS_ADDR", "cache:$REDISPORT", ["cache"]],
+    ["MONGO", "mongodb://m1:$P,m2:$P/db", ["m1", "m2"]],
     [
       "ORDERS_SVC",
       "orders.shop.svc.cluster.local",
@@ -39,6 +47,9 @@ describe("hostsInEnvVar", () => {
     ["NO_PROXY", "orders"],
     // Not a host.
     ["POSTGRES_IMAGE", "postgres:16"],
+    ["DB", "postgres:${PG_VERSION}"],
+    ["DB", "postgres:$(TAG)"],
+    ["EXPORTER", "node-exporter:${NODE_EXPORTER_VERSION}"],
     ["POSTGRES_DB", "orders"],
     ["LOG_LEVEL", "info"],
     ["DATABASE_URL", ""],
