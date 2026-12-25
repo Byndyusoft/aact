@@ -374,6 +374,19 @@ describe("PlantUML round-trip integrity (F3)", () => {
     }
   });
 
+  it("preserves the technology of people and systems", async () => {
+    const original = makeModel({
+      elements: [
+        { name: "u", kind: "Person", technology: "Admin", description: "d" },
+        { name: "s", kind: "System", technology: "SaaS", external: true },
+      ],
+    });
+    expect(generate(original).files[0].content).toContain(
+      'Person(u, "u", "d", $type="Admin")',
+    );
+    expect(normalize(await roundTrip(original))).toEqual(normalize(original));
+  });
+
   it.each([
     ['say "hi"', `'say "hi"'`],
     [`it's "x"`, `"it's <U+0022>x<U+0022>"`],

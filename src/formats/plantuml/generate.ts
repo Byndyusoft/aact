@@ -130,7 +130,8 @@ const macroFor = (element: Element): string => {
  *   Container(alias, label, ?techn, ?descr, ?sprite, ?tags, ?link)
  *
  * Context (Person/System) variants:
- *   System(alias, label, ?descr, ?sprite, ?tags, ?link)   // no techn slot
+ *   System(alias, label, ?descr, ?sprite, ?tags, ?link, ?type)
+ *   — technology goes into `$type`
  *
  * Generator выдает positional args для core (alias/label/techn/descr) и
  * named args ($tags=, $sprite=, $link=) для optional metadata — meta
@@ -144,7 +145,7 @@ const renderElement = (element: Element, aliasOf: AliasOf): string => {
   ];
 
   if (isContextKind(element.kind)) {
-    // Person/System: alias, label, descr (no techn)
+    // Person/System: alias, label, descr
     if (element.description) parts.push(quotePlantumlText(element.description));
   } else {
     // Container/Component family: alias, label, techn, descr
@@ -158,6 +159,8 @@ const renderElement = (element: Element, aliasOf: AliasOf): string => {
   if (element.tags.length > 0)
     named.push(`$tags=${quotePlantumlText(element.tags.join("+"))}`);
   if (element.link) named.push(`$link=${quotePlantumlArg(element.link)}`);
+  if (isContextKind(element.kind) && element.technology)
+    named.push(`$type=${quotePlantumlText(element.technology)}`);
 
   return `${macro}(${[...parts, ...named].join(", ")})`;
 };
