@@ -33,7 +33,12 @@ import {
 } from "./preParse";
 import type { Replacement, RewrittenSource } from "./rewriteMap";
 import { remapLexError, remapRange, remapTokens, rewrite } from "./rewriteMap";
-import { blockIndent, escapeForQuotes, unwrapTextBlock } from "./strings";
+import {
+  blockIndent,
+  escapeForQuotes,
+  QUOTED,
+  unwrapTextBlock,
+} from "./strings";
 import {
   Identifier,
   LBrace,
@@ -403,8 +408,15 @@ const unterminatedMessage = (token: IToken): string =>
 
 const SUBSTITUTION = /\$\{([a-zA-Z0-9_.-]+)\}/g;
 const CONTINUATION = /\\\r?\n[ \t]*/g;
-const CONST_OR_VAR =
-  /!(?:const|var)\s+"?([\w.-]+)"?\s+(?:"""([\s\S]*?)"""|"((?:[^"\\]|\\.)*)")/gi;
+const CONST_OR_VAR = new RegExp(
+  [
+    /!(?:const|var)\s+"?([\w.-]+)"?\s+/,
+    /(?:"""([\s\S]*?)"""|"((?:[^"\\]|\\"|\\(?!"))*)")/,
+  ]
+    .map(({ source }) => source)
+    .join(""),
+  "gi",
+);
 /** `!const NAME value` with an unquoted value. */
 const CONST_OR_VAR_BARE = new RegExp(
   String.raw`!(?:const|var)[ \t]+"?([\w.-]+)"?[ \t]+((?:${WORD_PART})+)`,
@@ -429,7 +441,7 @@ const QUOTED_OR_COMMENT = new RegExp(
     /(?<![^\s"{}])(?:\/\/|#)[^\n]*/,
     /(?<![^\s"{}])\/\*[\s\S]*?(?:\*\/|(?![\s\S]))/,
     /"""[\s\S]*?(?:"""|(?![\s\S]))/,
-    /"(?:\\.|[^"\\\n])*"?/,
+    new RegExp(`${QUOTED.source}?`),
   ]
     .map(({ source }) => `(?:${source})`)
     .join("|"),

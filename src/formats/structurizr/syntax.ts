@@ -11,7 +11,7 @@ import type {
   TextEdit,
 } from "../types";
 import { expandedText } from "./parser";
-import { escapeForQuotes } from "./parser/strings";
+import { escapeForQuotes, QUOTED } from "./parser/strings";
 
 const quote = (value: string): string => `"${escapeForQuotes(value)}"`;
 
@@ -88,7 +88,7 @@ const addTags = (
   const text = source.slice(loc.start.offset, loc.end.offset);
   const indent = lineIndent(source, loc.start.offset);
   const statement = `tags ${quote(tags.join(","))}`;
-  const open = offsetsOutsideQuotes(text, true).find((i) =>
+  const open = offsetsOutsideQuotes(text, "quote").find((i) =>
     opensBlock(text, i),
   );
   if (open !== undefined) {
@@ -136,7 +136,7 @@ interface Token {
 
 const TOKENS: readonly (readonly [Token["kind"] | "space", RegExp])[] = [
   ["space", /(?:\s|\\\r?\n)+/y],
-  ["string", /"(?:\\.|[^"\\\n])*"/y],
+  ["string", new RegExp(QUOTED, "y")],
   // An arrow may name an archetype, `--https->`.
   ["arrow", /(?:--[\w.-]+)?->/y],
   ["equals", /=/y],
@@ -263,11 +263,7 @@ const canReference = (
 };
 
 const STRING_OR_COMMENT = new RegExp(
-  [
-    /"(?:\\.|[^"\\\n])*"/,
-    /(?<![^\s"{}])\/\*[\s\S]*?\*\//,
-    /(?<![^\s"{}])(?:\/\/|#)[^\n]*/,
-  ]
+  [QUOTED, /(?<![^\s"{}])\/\*[\s\S]*?\*\//, /(?<![^\s"{}])(?:\/\/|#)[^\n]*/]
     .map(({ source }) => source)
     .join("|"),
   "g",
@@ -283,7 +279,7 @@ const withoutComments = (source: string): string =>
  *  read from the text. */
 const relationsInViews: FormatSyntax["relationsInViews"] = (source) => {
   const text = withoutComments(expandedText(source));
-  const outside = new Set(offsetsOutsideQuotes(text, true));
+  const outside = new Set(offsetsOutsideQuotes(text, "quote"));
   const found: RelationEnds[] = [];
   for (const header of text.matchAll(/^[ \t]*"?dynamic"?[ \t]+(?!=|->)/gim)) {
     let depth = 0;
@@ -310,7 +306,7 @@ const relationsInViews: FormatSyntax["relationsInViews"] = (source) => {
 const DEPLOYMENT_TOKEN = new RegExp(
   [
     /(?<![\w.-])([\w.-]+)[ \t]*=[ \t]*([\w-]+)(?:[ \t]+"?([\w.-]+))?/,
-    /"(?:\\.|[^"\\\n])*"/,
+    QUOTED,
     /[{}\n]/,
   ]
     .map(({ source }) => source)
@@ -385,7 +381,7 @@ const TAKES_EXPRESSION_RE = /^\s*"?(?:include|exclude|!\w+)\b/i;
 const withoutProse = (line: string): string =>
   TAKES_EXPRESSION_RE.test(line)
     ? line
-    : line.replaceAll(/"(?:\\.|[^"\\])*"/g, (text) =>
+    : line.replaceAll(new RegExp(QUOTED, "g"), (text) =>
         /^"[\w.-]+"$/.test(text) ? text : '""',
       );
 

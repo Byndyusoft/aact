@@ -36,19 +36,20 @@ export const lineIndent = (source: string, offset: number): string => {
 /**
  * Offsets (relative to `text`) of the characters `predicate` accepts,
  * skipping everything inside `"…"` strings. `escapes` says whether a
- * backslash escapes the next character inside a string.
+ * backslash escapes the next character inside a string, or only a quote.
  */
 export const offsetsOutsideQuotes = (
   text: string,
-  escapes: boolean,
+  escapes: boolean | "quote",
 ): number[] => {
   const out: number[] = [];
   let inString = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inString) {
-      if (escapes && ch === "\\") i++;
-      else if (ch === '"') inString = false;
+      if (ch === "\\" && escapes) {
+        if (escapes === true || text[i + 1] === '"') i++;
+      } else if (ch === '"') inString = false;
       continue;
     }
     if (ch === '"') inString = true;

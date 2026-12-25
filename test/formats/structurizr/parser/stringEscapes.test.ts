@@ -21,7 +21,13 @@ describe("Structurizr DSL — string escapes", () => {
     expect(labelOf(String.raw`"say \"hi\"\nbye"`)).toBe('say "hi"\nbye');
   });
 
-  it("unescapes a doubled backslash and CR, which aact's writer emits", () => {
-    expect(labelOf(String.raw`"a\\b\rc"`)).toBe("a\\b\rc");
+  it('keeps `\\\\` and `\\r`: only `\\"` and `\\n` are escapes', () => {
+    expect(labelOf(String.raw`"\\host\repo"`)).toBe(String.raw`\\host\repo`);
+    expect(labelOf(String.raw`"a\\nb"`)).toBe("a\\\nb");
+  });
+
+  it("goes on after a quote with any backslash in front", () => {
+    expect(labelOf(String.raw`"a\\"b"`)).toBe(String.raw`a\"b`);
+    expect(labelOf(String.raw`"end\\"`)).toBe(String.raw`end\"`);
   });
 });

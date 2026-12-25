@@ -60,13 +60,6 @@ const AUTO_ELEMENT_TAGS = new Set([
 
 const AUTO_RELATION_TAGS = new Set(["Relationship"]);
 
-/**
- * Quote a string value. Backslash goes first so the escapes added for
- * `"` and line breaks are not doubled; aact's loader unescapes `\x`.
- * (The reference parser only unescapes `\"` and `\n`, so a literal
- * backslash reads back doubled there — there is no spelling of a lone
- * `\` before `n` or `"` that both parsers agree on.)
- */
 const quote = (s: string): string => `"${escapeForQuotes(s)}"`;
 
 /** `IdentifiersRegister.IDENTIFIER_PATTERN`, plus its no-leading-`-`

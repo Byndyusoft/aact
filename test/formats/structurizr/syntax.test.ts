@@ -15,21 +15,21 @@ const element = (over: Partial<Element>): Element => ({
 });
 
 describe("structurizrDslSyntax — escaping and tags", () => {
-  it("escapes backslash before quote in relation description / technology", () => {
+  it("escapes a quote and keeps a backslash in relation description / technology", () => {
     expect(
       structurizrDslSyntax.relationDecl("a", "b", {
         description: String.raw`say "hi" C:\path`,
         technology: String.raw`a\"b`,
       }),
-    ).toBe(String.raw`a -> b "say \"hi\" C:\\path" "a\\\"b"`);
+    ).toBe(String.raw`a -> b "say \"hi\" C:\path" "a\\"b"`);
   });
 
   it("escapes line breaks: a string can't span lines", () => {
     expect(
       structurizrDslSyntax.relationDecl("a", "b", {
-        description: "one\ntwo\r",
+        description: "one\r\ntwo\r",
       }),
-    ).toBe(String.raw`a -> b "one\ntwo\r"`);
+    ).toBe(String.raw`a -> b "one\ntwo\n"`);
   });
 
   it("joins relation tags with a comma", () => {

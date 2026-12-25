@@ -28,43 +28,30 @@ export const unwrapTextBlock = (image: string): string => {
   return lines.map((l) => l.slice(indent)).join("\n");
 };
 
-/** `text` as it has to be written between quotes to read back the same. */
-export const escapeForQuotes = (text: string): string =>
-  text
-    .replaceAll("\\", String.raw`\\`)
-    .replaceAll('"', String.raw`\"`)
-    .replaceAll("\r", String.raw`\r`)
-    .replaceAll("\n", String.raw`\n`);
+/** A `"…"` as the reference tokenizer ends it: at the first quote without
+ *  a backslash in front, so `"\\"` goes on. */
+export const QUOTED = /"(?:[^"\\\n]|\\"|\\(?!"))*"/;
 
 /**
- * Unescape a `"..."` token. The reference (`Tokens.get`) only turns
- * `\"` into `"` and `\n` into a newline and keeps every other
- * backslash verbatim — `"a \ b"` and `"C:\temp"` read back unchanged.
- * aact additionally honours `\\` and `\r`, which its own writer
- * (`generate.ts`) emits for a literal backslash and a carriage return.
+ * `text` as it has to be written between quotes to read back the same.
+ * A backslash stays as it is: only `\"` and `\n` mean something. What has no
+ * spelling is a `\` followed by `n` (reads as a line break) and one at the
+ * end (would escape the quote, so a space follows it).
  */
-export const unwrapStringLiteral = (image: string): string => {
-  // A string that is not closed ends with its line.
-  const closed = /[^\\](?:\\\\)*"$/u.test(image);
-  const inner = closed ? image.slice(1, -1) : image.slice(1);
-  return inner.replaceAll(/\\([\s\S])/g, (match, char: string) => {
-    switch (char) {
-      case "n": {
-        return "\n";
-      }
-      case "r": {
-        return "\r";
-      }
-      case '"':
-      case "\\": {
-        return char;
-      }
-      default: {
-        return match;
-      }
-    }
-  });
-};
+export const escapeForQuotes = (text: string): string =>
+  text
+    .replaceAll('"', String.raw`\"`)
+    .replaceAll(/\r\n?|\n/g, String.raw`\n`)
+    .replace(/\\$/, String.raw`\ `);
+
+/** The reference (`Tokens.get`) turns `\"` into `"` and `\n` into a line
+ *  break and keeps every other backslash: `C:\temp`, `\\host`. */
+const unescape = (text: string): string =>
+  text.replaceAll(String.raw`\"`, '"').replaceAll(String.raw`\n`, "\n");
+
+/** The text of a `"…"` token. One that is not closed ends with its line. */
+export const unwrapStringLiteral = (image: string): string =>
+  unescape(image.replace(/^"/, "").replace(/(?<!\\)"$/u, ""));
 
 /** What a value token says: quoted string, text block or bare word. */
 export const tokenText = ({ tokenType, image }: IToken): string => {
@@ -73,9 +60,7 @@ export const tokenText = ({ tokenType, image }: IToken): string => {
       return unwrapStringLiteral(image);
     }
     case "TextBlock": {
-      return unwrapTextBlock(image)
-        .replaceAll(String.raw`\"`, '"')
-        .replaceAll(String.raw`\n`, "\n");
+      return unescape(unwrapTextBlock(image));
     }
     default: {
       return image;

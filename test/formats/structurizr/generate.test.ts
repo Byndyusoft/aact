@@ -537,7 +537,7 @@ describe("Structurizr generator — DSL → model → DSL → model", () => {
     const dsl = String.raw`workspace {
       !identifiers hierarchical
       model {
-        u = person "User" "path C:\\temp \"quoted\" line\nbreak"
+        u = person "User" "path C:\temp \"quoted\" line\nbreak"
         ss = softwareSystem "SS" {
           api = container "API" "d" {
             ctl = component "Ctl"
@@ -598,7 +598,7 @@ describe("Structurizr generator — DSL → model → DSL → model", () => {
     );
   });
 
-  it("escapes a trailing backslash so the string still terminates", () => {
+  it("puts a space after a trailing backslash so the string still terminates", () => {
     const { model } = buildModel({
       elements: [
         {
@@ -615,10 +615,10 @@ describe("Structurizr generator — DSL → model → DSL → model", () => {
       rootBoundaryNames: [],
     });
     const out = emit(model);
-    expect(out).toContain(String.raw`a = softwareSystem "dir\\"`);
+    expect(out).toContain(String.raw`a = softwareSystem "dir\ "`);
     const back = parseSource(out, "out.dsl");
     expect(back.parseErrors).toEqual([]);
-    expect(back.model.elements["a"].label).toBe("dir\\");
+    expect(back.model.elements["a"].label).toBe(String.raw`dir\ `);
   });
 
   it("rewrites names that are not identifiers and keeps relations pointing at them", () => {

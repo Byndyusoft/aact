@@ -93,7 +93,7 @@ export const Value = createToken({ name: "Value", pattern: Lexer.NA });
  * is not closed ends with its line, as in the reference tokenizer. */
 export const StringLiteral = createToken({
   name: "StringLiteral",
-  pattern: /"(?:[^"\\\r\n]|\\.)*"?/,
+  pattern: /"(?:[^"\\\r\n]|\\"|\\(?!"))*"?/,
   categories: [Value],
 });
 
