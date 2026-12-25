@@ -14,7 +14,7 @@ import type { JsonMap } from "./json";
 import { asList, asMap, asString, isMap, stringMap } from "./json";
 import { applyJsonPatch, PatchError } from "./jsonPatch";
 import type { Resource } from "./resource";
-import { findResource, nameOf, toResource } from "./resource";
+import { findResource, idOf, nameOf, toResource } from "./resource";
 import { matchesTarget } from "./selector";
 import { applyStrategicMerge } from "./strategicMerge";
 import {
@@ -316,7 +316,8 @@ class KustomizeBuild {
     });
   }
 
-  /** `patches:` and `patchesJson6902:` — `{ target, path | patch }`. */
+  /** `patches:` and `patchesJson6902:` —
+   *  `{ target, path | patch, options }`. */
   private async patchList(
     list: unknown,
     from: string,
@@ -324,7 +325,7 @@ class KustomizeBuild {
     resources: Resource[],
   ): Promise<void> {
     for (const item of asList(list)) {
-      const { path: file, patch, target } = asMap(item);
+      const { path: file, patch, target, options } = asMap(item);
       const text =
         asString(patch) ??
         (typeof file === "string"
@@ -334,7 +335,8 @@ class KustomizeBuild {
         typeof patch !== "string" && typeof file === "string"
           ? path.resolve(directory, file)
           : undefined;
-      if (text !== undefined) this.patch(text, target, from, resources, source);
+      if (text !== undefined)
+        this.patch(text, target, from, resources, source, asMap(options));
     }
   }
 
@@ -346,6 +348,7 @@ class KustomizeBuild {
     from: string,
     resources: Resource[],
     source?: string,
+    options: JsonMap = {},
   ): void {
     const documents = parseAllDocuments(text, YAML_PARSE_OPTIONS);
     assertYamlParsed(
@@ -360,7 +363,7 @@ class KustomizeBuild {
       if (Array.isArray(patch)) {
         this.patchJson(patch, target, from, resources);
       } else if (isMap(patch)) {
-        this.patchMerge(patch, target, from, resources);
+        this.patchMerge(patch, target, from, resources, options);
       }
     }
   }
@@ -390,6 +393,7 @@ class KustomizeBuild {
     target: unknown,
     from: string,
     resources: Resource[],
+    { allowNameChange, allowKindChange }: JsonMap,
   ): void {
     const matched =
       target == null
@@ -408,14 +412,17 @@ class KustomizeBuild {
         resources.splice(resources.indexOf(resource), 1);
         continue;
       }
-      // What the patch is called is how it finds its target, not a change.
+      // What the patch is called is how it finds its target, not a
+      // change, unless the options say so. The namespace always stays.
       const { name, namespace } = asMap(raw.metadata);
-      merged.metadata = {
-        ...asMap(merged.metadata),
-        name,
-        ...(namespace === undefined ? {} : { namespace }),
-      };
-      resource.raw = { ...merged, apiVersion: raw.apiVersion, kind: raw.kind };
+      const metadata: JsonMap = { ...asMap(merged.metadata), namespace };
+      if (namespace === undefined) delete metadata.namespace;
+      if (allowNameChange !== true) metadata.name = name;
+      const kind = allowKindChange === true ? merged.kind : raw.kind;
+      resource.raw = { ...merged, apiVersion: raw.apiVersion, kind, metadata };
+      if (allowNameChange === true) {
+        resource.formerIds = [idOf(raw), ...resource.formerIds];
+      }
     }
   }
 

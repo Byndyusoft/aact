@@ -527,6 +527,70 @@ patchesJson6902:
     expect(deploy?.metadata.name).toBe("api");
   });
 
+  it("changes name and kind only when the options allow it", async () => {
+    const patched = async (options: string) => {
+      const { find, names } = await build(
+        {
+          "base/kustomization.yaml": `resources: [d.yaml]
+patches:
+  - target: { kind: Deployment }
+    options: { ${options} }
+    patch: |
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata: { name: api-v2, namespace: other }
+  - target: { kind: ConfigMap }
+    options: { ${options} }
+    patch: |
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: { name: cfg-v2 }`,
+          "base/d.yaml": `${DEPLOY}---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: cfg }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: web }
+spec: { containers: [{ name: web, envFrom: [{ configMapRef: { name: cfg } }] }] }`,
+          // An outer kustomization may still use the old name.
+          "top/kustomization.yaml": `resources: [../base]
+patches:
+  - target: { name: api }
+    patch: '[{ "op": "add", "path": "/metadata/labels/old", "value": "y" }]'`,
+        },
+        "top",
+      );
+      const workload = find("Deployment") ?? find("StatefulSet");
+      expect(workload?.metadata).toMatchObject({ labels: { old: "y" } });
+      expect(workload?.metadata.namespace).toBeUndefined();
+      const [web] = find("Pod")?.spec?.containers as Record<string, unknown>[];
+      return [...names, JSON.stringify(web.envFrom)];
+    };
+    const reference = (name: string) =>
+      JSON.stringify([{ configMapRef: { name } }]);
+
+    expect(await patched("")).toEqual([
+      "Deployment/api",
+      "ConfigMap/cfg",
+      "Pod/web",
+      reference("cfg"),
+    ]);
+    expect(await patched("allowNameChange: true")).toEqual([
+      "Deployment/api-v2",
+      "ConfigMap/cfg-v2",
+      "Pod/web",
+      reference("cfg-v2"),
+    ]);
+    expect(await patched("allowKindChange: true")).toEqual([
+      "StatefulSet/api",
+      "ConfigMap/cfg",
+      "Pod/web",
+      reference("cfg"),
+    ]);
+  });
+
   it("warns about a patch for a resource that is not there", async () => {
     const { issues } = await patched(
       merge("{}").replace("name: api", "name: nobody"),
