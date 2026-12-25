@@ -25,7 +25,7 @@ exit-коды. aact в этой связке — **детерминирован�
   "data": {/* пер-командная форма (см. ниже) */},
   "diagnostics": [/* проблемы загрузчика / инструмента */],
   "meta": {
-    "aactVersion": "3.2.0", // версия установленного aact
+    "aactVersion": "3.3.0", // версия установленного aact
     "durationMs": 33,
     "configPath": null, // абсолютный путь к aact.config.ts или null
     "source": "/abs/path/architecture.dsl",

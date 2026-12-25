@@ -4,7 +4,14 @@ All notable changes to `aact` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## v3.3.0 — 2026-12-25
+
+> aact now reads diagrams the way their own tools do. Its answers were
+> compared with Structurizr, PlantUML, Docker Compose and Kustomize on
+> diagrams from over 300 public repositories. The PlantUML preprocessor
+> runs, Kustomize overlays are built, and relations written on a parent
+> system or container are checked. More relations are found, so `check`
+> may report violations it used to miss: see "Changed" before upgrading.
 
 ### Added
 
