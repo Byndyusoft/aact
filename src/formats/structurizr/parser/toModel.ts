@@ -66,6 +66,16 @@ interface IdentifierContext {
   readonly custom: Set<string>;
   /** Relations `!relationships` picked by their ends. */
   readonly selected: RelationEnds[];
+  /** Lower-cased model names of the elements declared with an
+   *  identifier anywhere in the workspace. */
+  readonly declared: ReadonlySet<string>;
+  /** Model names given or declared, as written. */
+  readonly taken: Set<string>;
+  /** Parent and display name of elements without an identifier → their
+   *  model name. */
+  readonly anonymous: Map<string, string>;
+  /** Model name of every element collected so far. */
+  readonly names: Map<ElementNode, string>;
 }
 
 /** A relation keeps its source location object through every edit. */
@@ -95,7 +105,9 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
   // to resolve relationship endpoints against assigned identifiers
   // (`API = container "..."` → `api` resolves to the element's name
   // `API`). When no `assignedIdentifier` exists, the element's
-  // user-visible `name` doubles as the lookup key.
+  // user-visible `name` doubles as the lookup key while no other
+  // element has it (see `anonymousName`).
+  const declared = declaredIdentifiers(workspace);
   const identifiers: IdentifierContext = {
     scope: "flat",
     map: new Map(
@@ -106,6 +118,13 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
     relations: new Map(),
     custom: new Set(),
     selected: [],
+    declared: new Set(declared.map((name) => name.toLowerCase())),
+    taken: new Set([
+      ...declared,
+      ...[...boundaries, ...containers].map((e) => e.name),
+    ]),
+    anonymous: new Map(),
+    names: new Map(),
   };
 
   // Parser-emitted issues. Collisions on identifier registration land
@@ -152,6 +171,55 @@ export const toModel = (workspace: WorkspaceNode, base?: Model): LoadResult => {
       ? { selectedRelations: identifiers.selected }
       : {}),
   };
+};
+
+/** Model names of everything declared with an identifier. */
+const declaredIdentifiers = (workspace: WorkspaceNode): string[] => {
+  const names: string[] = [];
+  let scope: IdentifierScope = "flat";
+  const visit = (
+    node: ModelChildNode | ElementBodyNode,
+    parent?: string,
+  ): void => {
+    switch (node.kind) {
+      case "group": {
+        for (const member of node.members) visit(member, parent);
+        break;
+      }
+      case "reopen": {
+        for (const child of node.body) visit(child, node.target.name);
+        break;
+      }
+      case "selector": {
+        const alias = node.assignedIdentifier?.name;
+        if (alias !== undefined) names.push(alias);
+        for (const child of node.body) visit(child, node.expression);
+        break;
+      }
+      case "person":
+      case "softwareSystem":
+      case "container":
+      case "component":
+      case "element": {
+        const id = node.assignedIdentifier?.name;
+        const local = id ?? node.name.value;
+        const path = parent === undefined ? local : `${parent}.${local}`;
+        if (id !== undefined) names.push(scope === "hierarchical" ? path : id);
+        for (const child of node.body) visit(child, path);
+        break;
+      }
+      // No default
+    }
+  };
+  for (const node of workspace.body) {
+    if (node.kind === "identifiers") scope = node.scope;
+    if (node.kind !== "model") continue;
+    for (const child of node.children) {
+      if (child.kind === "identifiers") scope = child.scope;
+      visit(child);
+    }
+  }
+  return names;
 };
 
 /**
@@ -402,7 +470,7 @@ const handleGroup = (
   if (group.assignedIdentifier) {
     state.identifiers.groups.set(
       group.assignedIdentifier.name.toLowerCase(),
-      declaredNames(group, parentIdentifierPath, state.identifiers),
+      declaredNames(group, state.identifiers),
     );
   }
   // Members pick the group up from `nestedCtx` (see `withGroup`):
@@ -450,18 +518,11 @@ const flattenGroupTargets = (
  *  flattened. Only valid once `node` has been collected. */
 const declaredNames = (
   node: ElementNode | RelationshipNode,
-  parentPath: string | undefined,
   identifiers: IdentifierContext,
 ): string[] =>
-  flattenGroupTargets(node).map((real) => {
-    const lookup = real.assignedIdentifier?.name ?? real.name.value;
-    const path = parentPath ? `${parentPath}.${lookup}` : lookup;
-    return (
-      identifiers.map.get(path.toLowerCase()) ??
-      identifiers.map.get(lookup.toLowerCase()) ??
-      lookup
-    );
-  });
+  flattenGroupTargets(node).flatMap(
+    (real) => identifiers.names.get(real) ?? [],
+  );
 
 const handleBoundary = (
   element: Extract<ElementNode, { kind: "softwareSystem" | "container" }>,
@@ -514,7 +575,7 @@ const handleBoundary = (
     // Flatten group members recursively instead so the boundary's
     // `elementNames` / `boundaryNames` describe what's actually in
     // the Model.
-    childNames.push(...declaredNames(child, selfIdentifierPath, identifiers));
+    childNames.push(...declaredNames(child, identifiers));
   }
   for (const child of children) {
     if (child.kind === "relationship") {
@@ -603,6 +664,44 @@ const handleLeaf = (
 };
 
 /**
+ * Model name of an element without an identifier: its display name, or
+ * one qualified by the parent when another element has that name. Only a
+ * second one in the same parent, which Structurizr rejects, is a
+ * duplicate.
+ */
+const anonymousName = (
+  element: Exclude<ElementNode, { kind: "group" }>,
+  path: string,
+  { identifiers, issues }: ModelState,
+  parent: string | undefined,
+): string => {
+  const label = element.name.value;
+  const key = JSON.stringify([parent, label]);
+  const known = identifiers.anonymous.get(key);
+  if (known !== undefined) {
+    issues.push({ kind: "duplicate-identifier", identifier: known });
+    return known;
+  }
+  const isHierarchical = identifiers.scope === "hierarchical";
+  // A path is looked up ignoring case, and so are the ones below it.
+  const isTaken = (name: string): boolean =>
+    isHierarchical
+      ? isIdentifierTaken(name, identifiers)
+      : identifiers.taken.has(name);
+  let name = isHierarchical ? path : label;
+  if (isTaken(name) && parent !== undefined) name = `${parent}.${label}`;
+  while (isTaken(name)) name = `${name} (${element.kind})`;
+  identifiers.anonymous.set(key, name);
+  identifiers.taken.add(name);
+  return name;
+};
+
+const isIdentifierTaken = (
+  name: string,
+  { declared, map }: IdentifierContext,
+): boolean => declared.has(name.toLowerCase()) || map.has(name.toLowerCase());
+
+/**
  * Convert an element AST node into either a Container or a Boundary
  * (softwareSystem → System_Boundary; container with nested components →
  * Container_Boundary; otherwise → Container).
@@ -623,20 +722,24 @@ const handleElement = (
     return;
   }
 
-  const displayName = element.name.value;
   // Container.name is the DSL identifier (the short id authors write
   // in source — `orders_crud = container "Orders CRUD"` gives name
   // `orders_crud` and label `Orders CRUD`). Matches the Model JSDoc
   // contract: "PlantUML alias / Structurizr structurizr.dsl.identifier".
-  // When the user omits the `id =` prefix, the display name doubles
-  // as the identifier.
   reportStructurizrIncompatible(element, ctx, issues);
-  const lookupKey = element.assignedIdentifier?.name ?? displayName;
-  const selfIdentifierPath = parentIdentifierPath
+  const id = element.assignedIdentifier?.name;
+  const lookupKey = id ?? element.name.value;
+  const path = parentIdentifierPath
     ? `${parentIdentifierPath}.${lookupKey}`
     : lookupKey;
+  const isHierarchical = identifiers.scope === "hierarchical";
+  const declaredName = isHierarchical ? path : id;
   const modelName =
-    identifiers.scope === "hierarchical" ? selfIdentifierPath : lookupKey;
+    id === undefined || declaredName === undefined
+      ? anonymousName(element, path, state, ctx.parent?.name)
+      : declaredName;
+  const selfIdentifierPath = isHierarchical ? modelName : path;
+  identifiers.names.set(element, modelName);
   // Reference parser's `IdentifiersRegister.register` throws when the
   // same identifier is bound to two distinct elements. We detect this
   // separately from the resolution map (which holds id→id) by
@@ -649,8 +752,7 @@ const handleElement = (
   // duplicate too. Checking identifierMap.has on the lowercased key
   // catches that — identifierMap is populated only by handleElement,
   // not by reopen, so reopens don't trigger false positives.
-  const alreadyRegistered = identifiers.map.has(modelName.toLowerCase());
-  if (alreadyRegistered) {
+  if (id !== undefined && identifiers.map.has(modelName.toLowerCase())) {
     issues.push({
       kind: "duplicate-identifier",
       identifier: modelName,
@@ -660,7 +762,10 @@ const handleElement = (
   // reference parser's equalsIgnoreCase identifier resolution. The
   // mapped value is the canonical identifier itself (the
   // Model.elements key) — relations / reopens resolve to that.
-  identifiers.map.set(modelName.toLowerCase(), modelName);
+  // An element without an identifier only gets a key nobody else wants.
+  if (id !== undefined || !isIdentifierTaken(modelName, identifiers)) {
+    identifiers.map.set(modelName.toLowerCase(), modelName);
+  }
 
   const children = elementChildren(element);
   const nestedElements = children.filter(
@@ -1074,7 +1179,7 @@ const applyBody = (
     const boundaryNames: string[] = [];
     for (const child of newElements) {
       handleElement(child, state, name, childCtx);
-      for (const nested of declaredNames(child, name, identifiers)) {
+      for (const nested of declaredNames(child, identifiers)) {
         const nestedBoundary = indexByName(boundaries, nested) !== -1;
         (nestedBoundary ? boundaryNames : elementNames).push(nested);
       }
