@@ -1006,3 +1006,30 @@ describe("Structurizr generator — tags with a comma", () => {
     ]);
   });
 });
+
+describe("Structurizr generator — groups of one name", () => {
+  it("keeps a group inside a system in a group of the same name", () => {
+    const { model } = parseSource(
+      `workspace {
+  model {
+    group "Payments" {
+      s = softwareSystem "S" {
+        group "Payments" {
+          a = container "A"
+        }
+        b = container "B"
+      }
+    }
+  }
+}`,
+      "in.dsl",
+    );
+    const { model: again } = parseSource(
+      generate(model).files[0].content,
+      "out.dsl",
+    );
+    expect(again.elements.a.properties).toEqual({ group: "Payments" });
+    expect(again.elements.b.properties).toBeUndefined();
+    expect(again.boundaries.s.properties).toEqual({ group: "Payments" });
+  });
+});

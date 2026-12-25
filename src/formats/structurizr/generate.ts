@@ -489,33 +489,15 @@ const place = (model: Model): Placement => {
     return s;
   };
 
-  const enclosingGroups = (scope: Scope): ReadonlySet<string> => {
-    const groups = new Set<string>();
-    for (let s: Scope | undefined = scope; s; s = s.parent) {
-      if (s.group !== undefined) groups.add(s.group);
-    }
-    return groups;
-  };
-
   /** Group for a member: the flattened boundaries around it, then its
-   *  own `group` property unless that only repeats the group of an
-   *  enclosing scope (the loader stamps a group on everything nested
-   *  inside it). */
+   *  own `group` property unless that only repeats them. */
   const effectiveGroup = (
-    scope: Scope,
     path: readonly string[],
     own: string | undefined,
-  ): string | undefined => {
-    const parts = [...path];
-    if (
-      own !== undefined &&
-      !enclosingGroups(scope).has(own) &&
-      own !== joinGroup(path)
-    ) {
-      parts.push(own);
-    }
-    return joinGroup(parts);
-  };
+  ): string | undefined =>
+    joinGroup(
+      own === undefined || own === joinGroup(path) ? path : [...path, own],
+    );
 
   const placeElement = (
     element: Element,
@@ -528,11 +510,7 @@ const place = (model: Model): Placement => {
     if (moved) out.moved.push(element.name);
     target.members.push({
       node: { type: "element", element },
-      group: effectiveGroup(
-        target,
-        moved ? [] : path,
-        groupOf(element.properties),
-      ),
+      group: effectiveGroup(moved ? [] : path, groupOf(element.properties)),
       label: uniqueLabel(target, element.label, element.name),
     });
     declare(element.name, target);
@@ -549,7 +527,7 @@ const place = (model: Model): Placement => {
       (boundary.kind === "Container" && scope.level <= 1);
     if (!real) {
       out.flattened.push(boundary.name);
-      const inner = effectiveGroup(scope, path, own);
+      const inner = effectiveGroup(path, own);
       const childPath = [...(inner ? [inner] : []), boundary.label];
       placeChildren(boundary, scope, childPath);
       return;
@@ -557,7 +535,7 @@ const place = (model: Model): Placement => {
     const level = boundary.kind === "System" ? 0 : 1;
     const target = scopeFor(scope, level);
     if (target !== scope) out.moved.push(boundary.name);
-    const group = effectiveGroup(target, target === scope ? path : [], own);
+    const group = effectiveGroup(target === scope ? path : [], own);
     const child: Scope = {
       level: (level + 1) as 1 | 2,
       parent: target,
