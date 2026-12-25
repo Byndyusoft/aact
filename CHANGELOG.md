@@ -362,6 +362,15 @@ Hierarchical` was read as flat.
   and the `allowNameChange` / `allowKindChange` options were ignored. A
   pattern aact cannot read is reported (`kustomize-image-not-applied`).
 - Kubernetes: the replica pooler of a Zalando PostgreSQL was unknown.
+- `crud --fix` on Structurizr named the new repo before declaring it when
+  the relation stood inside the database (`api -> this`), and Structurizr
+  rejected the file.
+- Structurizr: a quote inside an unquoted word (`token"`, `it"s`) belongs
+  to the word. It stopped the file from loading or was lost.
+- Kustomize: a key written twice in `kustomization.yaml` stopped it from
+  loading; the last one counts, as in Kustomize.
+- PlantUML: two layout macros without parentheses in a row
+  (`LAYOUT_TOP_DOWN`, `LAYOUT_WITH_LEGEND`) stopped the file from loading.
 
 ## v3.2.0 — 2026-12-12
 
