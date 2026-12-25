@@ -35,7 +35,6 @@ import type {
   RelationshipNode,
   SelectorNode,
   StringLiteral as AstStringLiteral,
-  TagsStatement,
   WorkspaceBodyNode,
   WorkspaceNode,
 } from "./ast";
@@ -401,13 +400,14 @@ class StructurizrCstToAst extends BaseVisitor {
     // alias *name* itself is NOT added as a tag (verified against
     // `DslTests.test_archetypes` — Customer API only carries
     // "Application" / "Spring Boot", not "application" /
-    // "springBootApplication"). We inject synthetic TagsStatement /
-    // PropertiesBlock / PerspectivesBlock at the start of the body so
+    // "springBootApplication"). We inject synthetic PropertiesBlock /
+    // PerspectivesBlock at the start of the body so
     // the normal toModel aggregation merges them with any explicit
     // body statements (later body lines override earlier ones for
-    // singular keys; tags accumulate).
+    // singular keys).
     let headerDescription = header.description;
     let headerTechnology = header.technology;
+    let headerTags = header.tags;
     const defaults = header.archetypeDefaults;
     if (defaults) {
       if (!headerDescription && defaults.description) {
@@ -422,6 +422,11 @@ class StructurizrCstToAst extends BaseVisitor {
           header.kindToken,
         );
       }
+      headerTags = this.withArchetypeTags(
+        headerTags,
+        defaults,
+        header.kindToken,
+      );
       body = [
         ...this.syntheticArchetypeBody(defaults, header.kindToken),
         ...body,
@@ -436,7 +441,7 @@ class StructurizrCstToAst extends BaseVisitor {
           kind: header.kind,
           assignedIdentifier: assignedAst,
           name: header.name,
-          headerTags: header.tags,
+          headerTags,
           headerDescription,
           body,
           range: baseRange,
@@ -448,7 +453,7 @@ class StructurizrCstToAst extends BaseVisitor {
           kind: header.kind,
           assignedIdentifier: assignedAst,
           name: header.name,
-          headerTags: header.tags,
+          headerTags,
           headerDescription,
           headerTechnology,
           body,
@@ -908,6 +913,7 @@ class StructurizrCstToAst extends BaseVisitor {
       this.assigned(ctx);
     const startToken = assignedToken ?? sourceToken ?? arrowToken!;
     const archetype = arrowToken?.archetypeDefaults;
+    const headerTags = ctx.tags ? this.stringFromToken(ctx.tags[0]) : undefined;
     return {
       kind: "relationship",
       assignedIdentifier: assignedAst,
@@ -924,7 +930,9 @@ class StructurizrCstToAst extends BaseVisitor {
         archetype?.technology,
         arrowToken,
       ),
-      headerTags: ctx.tags ? this.stringFromToken(ctx.tags[0]) : undefined,
+      headerTags: archetype
+        ? this.withArchetypeTags(headerTags, archetype, arrowToken)
+        : headerTags,
       body: archetype
         ? [...this.syntheticArchetypeBody(archetype, arrowToken), ...body]
         : body,
@@ -1007,25 +1015,29 @@ class StructurizrCstToAst extends BaseVisitor {
     };
   }
 
-  /** Materialise archetype-body defaults (tags + properties +
-   *  perspectives) as synthetic AST body statements anchored on the
+  /** Tags of the archetype come before the ones in the header. */
+  private withArchetypeTags(
+    own: AstStringLiteral | undefined,
+    { tags }: ArchetypeDefaults,
+    anchor: IToken,
+  ): AstStringLiteral | undefined {
+    if (tags.length === 0) return own;
+    return this.syntheticString(
+      [...tags, ...(own ? [own.value] : [])].join(","),
+      anchor,
+    );
+  }
+
+  /** Materialise archetype-body defaults (properties + perspectives) as synthetic AST body statements anchored on the
    *  element's kind keyword. The toModel aggregation walks body items
    *  in order, so these go first and explicit body lines override
    *  them for singular keys. */
   private syntheticArchetypeBody(
     defaults: ArchetypeDefaults,
     anchor: IToken,
-  ): (TagsStatement | PropertiesBlock | PerspectivesBlock)[] {
+  ): (PropertiesBlock | PerspectivesBlock)[] {
     const range = rangeFromToken(anchor, this.file);
-    const out: (TagsStatement | PropertiesBlock | PerspectivesBlock)[] = [];
-    if (defaults.tags.length > 0) {
-      const tagsStmt: TagsStatement = {
-        kind: "tags",
-        value: this.syntheticString(defaults.tags.join(","), anchor),
-        range,
-      };
-      out.push(tagsStmt);
-    }
+    const out: (PropertiesBlock | PerspectivesBlock)[] = [];
     const propEntries: PropertyEntry[] = [];
     for (const [k, v] of Object.entries(defaults.properties)) {
       propEntries.push({
