@@ -168,20 +168,38 @@ const splitImage = (image: string): readonly [string, string] => {
 
 const CONTAINER_LISTS = new Set(["containers", "initContainers"]);
 
+/** Kustomize puts the name into a regular expression as it is; one that
+ *  does not compile matches nothing. */
+const imagePattern = (name: string): RegExp | undefined => {
+  try {
+    return new RegExp(
+      `^${name}(:[a-zA-Z0-9_.{}-]*)?(@[a-zA-Z0-9]+([.+_-][a-zA-Z0-9]+)*:[a-zA-Z0-9_.{}-]*)?$`,
+    );
+  } catch {
+    return undefined;
+  }
+};
+
 /** One entry of `images:`. */
 export const setImage = (
   resources: readonly Resource[],
   entry: unknown,
 ): void => {
   // `newTag: 1.27` without quotes is a number.
-  const { name, newName, digest, newTag } = stringMap(entry);
+  const { name, newName, digest, newTag, tagSuffix } = stringMap(entry);
+  const pattern = name ? imagePattern(name) : undefined;
+  if (!pattern) return;
   for (const { raw } of resources) {
     visitKeys(raw.spec, CONTAINER_LISTS, (container) => {
-      const [current, version] = splitImage(asString(container.image) ?? "");
-      if (current === "" || current !== name) return;
+      const image = asString(container.image) ?? "";
+      if (!pattern.test(image)) return;
+      const [current, version] = splitImage(image);
       let next = version;
-      if (newTag) next = `:${newTag}`;
-      if (digest) next = `@${digest}`;
+      if (newTag || digest) {
+        next = (newTag ? `:${newTag}` : "") + (digest ? `@${digest}` : "");
+      } else if (tagSuffix) {
+        next = `${version.split("@")[0] || ":"}${tagSuffix}`;
+      }
       container.image = `${newName || current}${next}`;
     });
   }

@@ -286,6 +286,9 @@ spec: { selector: { matchLabels: { app: r } }, template: { spec: { containers: [
     ["{ newTag: 1.27 }", "registry:5000/api:1.27"],
     ["{ newName: mirror/api }", "mirror/api:1"],
     ["{ newName: x, digest: 'sha256:f' }", "x@sha256:f"],
+    ["{ newTag: '2', digest: 'sha256:f' }", "registry:5000/api:2@sha256:f"],
+    ["{ tagSuffix: -rc }", "registry:5000/api:1-rc"],
+    ["{ tagSuffix: -rc, newTag: '2' }", "registry:5000/api:2"],
   ])("replaces an image: %s", async (change, expected) => {
     const { find } = await build({
       "kustomization.yaml": `resources: [d.yaml]
@@ -295,6 +298,33 @@ images:
       "d.yaml": DEPLOY,
     });
     expect(containersOf(find("Deployment"))[0]?.image).toBe(expected);
+  });
+});
+
+describe("kustomize image names", () => {
+  const imageAfter = async (image: string, entry: string) => {
+    const { find } = await build({
+      "kustomization.yaml": `resources: [d.yaml]\nimages: [${entry}]`,
+      "d.yaml": `apiVersion: v1
+kind: Pod
+metadata: { name: api }
+spec: { containers: [{ name: api, image: "${image}" }] }`,
+    });
+    return (find("Pod")?.spec?.containers as { image: string }[])[0].image;
+  };
+
+  it.each([
+    ["org/api:1", "{ name: org/.*, newTag: '9' }", "org/api:9"],
+    ["org/api:1", "{ name: org/.*, newName: x }", "x:1"],
+    ["org/api@sha256:a", "{ name: org/api, newTag: '9' }", "org/api:9"],
+    ["org/api@sha256:a", "{ name: org/api, tagSuffix: -rc }", "org/api:-rc"],
+    ["org/api:1@sha256:a", "{ name: org/api, tagSuffix: -b }", "org/api:1-b"],
+    // The whole name has to match, and a broken expression matches nothing.
+    ["org/api:1", "{ name: api, newTag: '9' }", "org/api:1"],
+    ["org/api:1", "{ name: 'org/[', newTag: '9' }", "org/api:1"],
+    ["org/api:1", "{ newTag: '9' }", "org/api:1"],
+  ])("%s with %s", async (image, entry, expected) => {
+    expect(await imageAfter(image, entry)).toBe(expected);
   });
 });
 
