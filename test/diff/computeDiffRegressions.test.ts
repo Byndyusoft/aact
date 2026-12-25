@@ -249,3 +249,29 @@ describe("computeDiff — repeated tags", () => {
     expect(changes(["x", "x"], ["x"])).toEqual([]);
   });
 });
+
+describe("computeDiff — link and sprite of a relation", () => {
+  it.each(["link", "sprite"] as const)("reports a changed %s", (field) => {
+    const model = (value?: string) =>
+      makeModel({
+        elements: [
+          { name: "a", relations: [{ to: "b", [field]: value }] },
+          { name: "b" },
+        ],
+      });
+    const changesOf = (before?: string, after?: string) =>
+      computeDiff(model(before), model(after), SIDE, SIDE).changes;
+
+    expect(changesOf("v1", "v2")).toMatchObject([
+      {
+        entity: "relation",
+        action: "modified",
+        severity: "cosmetic",
+        fields: [{ field, before: "v1", after: "v2" }],
+      },
+    ]);
+    expect(changesOf(undefined, "v2")).toHaveLength(1);
+    expect(changesOf("v1", "v1")).toEqual([]);
+    expect(changesOf(undefined, "")).toEqual([]);
+  });
+});

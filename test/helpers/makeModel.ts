@@ -30,6 +30,7 @@ export interface RelationSpec {
   readonly description?: string;
   readonly technology?: string;
   readonly tags?: readonly string[];
+  readonly sprite?: string;
   readonly order?: number;
   readonly link?: string;
   readonly properties?: Readonly<Record<string, string>>;
@@ -81,6 +82,7 @@ const makeRelations = (specs: readonly RelationSpec[]): Relation[] =>
     description: r.description,
     technology: r.technology,
     tags: r.tags ?? [],
+    sprite: r.sprite,
     order: r.order,
     properties: r.properties,
     link: r.link,

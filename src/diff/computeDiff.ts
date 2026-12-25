@@ -596,6 +596,16 @@ const diffRelationFields = (
       meaningfulTags(after.tags),
     ),
   );
+  if (!sameOptionalText(before.sprite, after.sprite)) {
+    fields.push({
+      field: "sprite",
+      before: before.sprite,
+      after: after.sprite,
+    });
+  }
+  if (!sameOptionalText(before.link, after.link)) {
+    fields.push({ field: "link", before: before.link, after: after.link });
+  }
   if (before.order !== after.order) {
     fields.push({ field: "order", before: before.order, after: after.order });
   }
