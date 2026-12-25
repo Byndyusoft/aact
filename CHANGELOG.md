@@ -234,6 +234,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   an external system, a person or an `async` relation.
 - `diff` reported the relations of a renamed system or container as
   removed and added.
+- `diff` missed a tag that took the place of a repeated one.
+- A redirect that `--fix` held back still counted towards a cycle and
+  could block another one.
+- `check --fix` stopped on a backslash in PlantUML `$tags` and could not
+  fix a Structurizr source with `\n` in a relation description.
+- PlantUML: a boundary without an alias took the boundaries inside it out
+  of the tree. Its contents now move one level up, with a warning.
+- Structurizr: the `url` of a perspective became a second perspective in
+  generated DSL and in elements made from an archetype; `!identifiers
+Hierarchical` was read as flat.
+- Kubernetes: a blank `aact.element` gave an element without a name.
+- A boundary around a containment cycle was reported as a second cycle.
+- Line breaks and `%` in the message of a custom rule cut its GitHub
+  annotation short.
 - PlantUML: a relation that starts at a boundary was reported as
   starting at an undeclared element.
 - PlantUML: an empty macro argument (`Container(api, "API", )`) and text
