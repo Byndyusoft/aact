@@ -1,0 +1,41 @@
+{
+  "nodes": [
+    {
+      "name": "api",
+      "label": "API",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "orders",
+      "label": "Orders",
+      "technology": "Go",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "props",
+      "label": "Has properties",
+      "tags": [
+        "container"
+      ]
+    },
+    {
+      "name": "round",
+      "label": "Has shapes",
+      "tags": [
+        "container"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "from": "api",
+      "to": "orders",
+      "label": "asks",
+      "tags": []
+    }
+  ]
+}

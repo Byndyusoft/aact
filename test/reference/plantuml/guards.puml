@@ -1,0 +1,24 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+!if %function_exists("$legacyMode")
+Container(legacy, "Legacy API")
+!else
+Container(api, "API")
+!endif
+!if (%not(%function_exists("$svc")))
+!procedure $svc($name, $label)
+Container($name, $label, "Go")
+!endprocedure
+!endif
+$svc("orders", "Orders")
+!if %function_exists("$getProps")
+Container(props, "Has properties")
+!endif
+!if %function_exists("$getNode")
+Container(node, "Has nodes")
+!endif
+!if %function_exists("RoundedBoxShape")
+Container(round, "Has shapes")
+!endif
+Rel(api, orders, "asks")
+@enduml

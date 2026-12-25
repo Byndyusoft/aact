@@ -1,4 +1,4 @@
-import { bindArguments } from "../macros";
+import { bindArguments, C4_HELPERS, C4_VALUE_FUNCTIONS } from "../macros";
 import type { Macro, Node, Statement } from "./blocks";
 import { BUILTINS, PURE_BUILTINS, TEXT_BUILTINS } from "./builtins";
 import type { ExpressionCache, ExpressionHost } from "./expression";
@@ -97,9 +97,15 @@ const C4_FILES: readonly (readonly [macro: RegExp, file: RegExp])[] = [
   [/^Container/u, /C4_(?!Context)/u],
   [/^Component/u, /C4_(?:Component|Dynamic|Sequence)/u],
   [/^RelIndex/u, /C4_Dynamic/u],
-  [/^(?:Deployment_)?Node/u, /C4_Deployment/u],
+  [/^(?:(?:Deployment_)?Node|\$getNode|\$breakNode)/u, /C4_Deployment/u],
+  [/^\$(?:breakNew|breakWith|getParticipant)/u, /C4_Sequence/u],
+  [/^\$(?:clearPersonRestore|getPerson)/u, /C4_/u],
   [/^/u, /C4/u],
 ];
+
+/** An include of the C4 library, whose functions are known by name. */
+const C4_INCLUDE_RE =
+  /(?:^|[/<"'])C4(?:_(?:Context|Container|Component|Deployment|Dynamic|Sequence))?(?:\.puml)?(?=[?#!>"'\s]|$)/u;
 
 /** Whether a value is a declaration (`Rel(a, b)`) rather than part of one. */
 const holdsCall = (value: string): boolean => /(?<=[\p{L}_]\w*)\(/u.test(value);
@@ -458,11 +464,16 @@ export class Preprocessor implements ExpressionHost {
   private functionExists(name: string): boolean {
     if (this.macros.has(name) || BUILTINS.has(name)) return true;
     const { includes, isC4Macro } = this.options;
-    if (isC4Macro(name)) {
+    if (
+      isC4Macro(name) ||
+      C4_HELPERS.has(name) ||
+      C4_VALUE_FUNCTIONS.has(name)
+    ) {
       const file = C4_FILES.find(([macro]) => macro.test(name))![1];
-      return this.c4Macros.has(name) || includes.some((i) => file.test(i));
+      if (this.c4Macros.has(name) || includes.some((i) => file.test(i)))
+        return true;
     }
-    if (name.startsWith("$") && includes.length > 0) {
+    if (name.startsWith("$") && includes.some((i) => !C4_INCLUDE_RE.test(i))) {
       throw new NotComputable(`\`${name}\` may come from an included library`);
     }
     return false;

@@ -754,8 +754,22 @@ describe("PlantUML preprocessor — %function_exists", () => {
     ["RelIndex", [`${C4}Dynamic.puml`], "yes"],
     ["Node", [`${C4}Container.puml`], "no"],
     ["Mine", [`${C4}Container.puml`], "no"],
+    ["$mine", [`${C4}Container.puml`], "no"],
+    ["$mine", ["<C4/C4_Container>", '"$BASE/C4.puml"'], "no"],
+    ["$mine", [], "no"],
+    ["$getProps", [`${C4}Container.puml`], "yes"],
+    ["$getProps", [], "no"],
+    ["$getPerson", ["<C4/C4_Context>"], "yes"],
+    ["$getPerson", ["<C4/C4>"], "no"],
+    ["$getNode_L", [`${C4}Deployment.puml`], "yes"],
+    ["$getNode_L", [`${C4}Container.puml`], "no"],
+    ["$getParticipant", [`${C4}Dynamic.puml`], "no"],
+    ["$getParticipant", [`${C4}Sequence.puml`], "yes"],
+    ["Index", [`${C4}Container.puml`], "yes"],
   ])("%s with %j → %s", (name, unread, expected) => {
-    expect(exists(name, unread).source.text.trim()).toBe(expected);
+    const { source, issues } = exists(name, unread);
+    expect(source.text.trim()).toBe(expected);
+    expect(issues).toEqual([]);
   });
 
   it("reads the includes left in the text and local copies", () => {
@@ -768,11 +782,16 @@ describe("PlantUML preprocessor — %function_exists", () => {
     ).toMatch(/yes/);
   });
 
-  it("notes that an included library may define a function", () => {
-    const { source, issues } = exists("$getProps", [`${C4}Container.puml`]);
+  it.each([
+    "https://example.com/lib/common.puml",
+    "<tupadr3/common>",
+    "https://example.com/C4-PlantUML/helpers.puml",
+    "$BASE/my_C4_Container.puml",
+  ])("notes that %s may define a function", (other) => {
+    const { source, issues } = exists("$mine", [`${C4}Container.puml`, other]);
     expect(source.text.trim()).toBe("yes");
     expect(issues[0].message).toContain(
-      "`$getProps` may come from an included library",
+      "`$mine` may come from an included library",
     );
   });
 });

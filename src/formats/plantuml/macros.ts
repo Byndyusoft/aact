@@ -74,6 +74,34 @@ const PARAMS: ReadonlyMap<string, readonly string[]> = new Map([
 export const macroParams = (name: string): readonly string[] =>
   PARAMS.get(name) ?? [];
 
+/** What a macro argument may call: the counters of `C4_Dynamic` and the
+ *  names of shapes, line styles and legend sizes. */
+export const C4_VALUE_FUNCTIONS: ReadonlySet<string> = new Set(
+  (
+    "Index LastIndex SetIndex RoundedBoxShape EightSidedShape SharpCornerShape " +
+    "DashedLine DottedLine BoldLine SolidLine None Small Normal"
+  ).split(" "),
+);
+
+/** The `$…` functions and procedures the library defines for itself. */
+export const C4_HELPERS: ReadonlySet<string> = new Set(
+  (
+    "addBoundaryPostfix addElementTagInclReuse addMaskFlag addRelTagToLegend addTagToLegend " +
+    "bl breakDescr breakLabel breakNewLineDescr breakNewLineLabel breakNewLineTechn breakNode " +
+    "breakTechn breakText breakWithNewline clearPersonRestore clearRestore colorWithHash " +
+    "colorWithoutHash combineMaskWithTag combineMasks contrastLegend defineRelSkinparams " +
+    "defineSkinparams down elementTagSkinparams fillMissing fixHeaderColumns flatLegend " +
+    "getBoundary getElementBase getElementLine getHiddenLine getHideStereotype getLegendArea " +
+    "getLegendDetailsSize getLegendTable getLink getNode getNode_L getNode_R getParticipant " +
+    "getPerson getPrefix getProps getProps_L getProps_R getRel getSprite l_down l_left " +
+    "l_right l_up left orFlags resetMask restoreEmpty right setTagLegendVariables " +
+    "setTagRelLegendVariables showActiveLegendEntries smallVersionSprite tagLegendMask " +
+    "toElementArg toRelArg toStereos up updatePropColumns updateTechWithElementType"
+  )
+    .split(" ")
+    .map((name) => `$${name}`),
+);
+
 /** Alternatives of a regex; the caller ends the name. */
 const alternatives = (macros: readonly (readonly [string, unknown])[]) =>
   `(?:${macros.map(([name]) => name).join("|")})`;
