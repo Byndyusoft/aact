@@ -99,6 +99,11 @@ const renderPropertyLines = (
         )
     : [];
 
+/** `+` separates tags and has no escape: inside one it is written as `_`. */
+const writtenTag = (tag: string): string => tag.replaceAll("+", "_");
+const renderTags = (tags: readonly string[]): string =>
+  quotePlantumlText(tags.map((tag) => writtenTag(tag)).join("+"));
+
 /**
  * Properties the loader records for macro details the Model has no
  * field for — the `SystemDb` / `SystemQueue` shape and a relation's
@@ -156,8 +161,7 @@ const renderElement = (element: Element, aliasOf: AliasOf): string => {
 
   const named: string[] = [];
   if (element.sprite) named.push(`$sprite=${quotePlantumlArg(element.sprite)}`);
-  if (element.tags.length > 0)
-    named.push(`$tags=${quotePlantumlText(element.tags.join("+"))}`);
+  if (element.tags.length > 0) named.push(`$tags=${renderTags(element.tags)}`);
   if (element.link) named.push(`$link=${quotePlantumlArg(element.link)}`);
   if (isContextKind(element.kind) && element.technology)
     named.push(`$type=${quotePlantumlText(element.technology)}`);
@@ -204,7 +208,7 @@ const renderBoundary = (
   const named: string[] = [];
   if (generic) named.push(`$type="Component"`);
   const tags = [...boundary.tags, ...roleTags(boundary)];
-  if (tags.length > 0) named.push(`$tags=${quotePlantumlText(tags.join("+"))}`);
+  if (tags.length > 0) named.push(`$tags=${renderTags(tags)}`);
   if (boundary.link) named.push(`$link=${quotePlantumlArg(boundary.link)}`);
   if (boundary.description)
     named.push(`$descr=${quotePlantumlText(boundary.description)}`);
@@ -240,7 +244,7 @@ const renderRelation = (
   if (relation.sprite)
     named.push(`$sprite=${quotePlantumlArg(relation.sprite)}`);
   if (relation.tags.length > 0)
-    named.push(`$tags=${quotePlantumlText(relation.tags.join("+"))}`);
+    named.push(`$tags=${renderTags(relation.tags)}`);
   if (relation.link) named.push(`$link=${quotePlantumlArg(relation.link)}`);
 
   return `Rel(${[...parts, ...named].join(", ")})`;
@@ -354,21 +358,56 @@ const stdlibFile = (model: Model): string => {
   return "C4_Context";
 };
 
-/** C4-PlantUML boundaries take no property table — `AddProperty` before
- *  one is printed under the next element instead. */
+/** What the output does not show as it is in the model. C4-PlantUML
+ *  boundaries take no property table — `AddProperty` before one is printed
+ *  under the next element instead. */
 const collectIssues = (model: Model): readonly GenerateIssue[] => {
   const withProperties = Object.values(model.boundaries)
     .filter((b) => Object.keys(b.properties ?? {}).length > 0)
     .map((b) => b.name)
     .toSorted((a, b) => a.localeCompare(b));
-  return withProperties.length > 0
-    ? [
-        {
-          source: "plantuml",
-          code: "boundary-properties-dropped",
-          message: `C4-PlantUML boundaries have no property table; properties not emitted for: ${withProperties.join(", ")}`,
-          subjects: withProperties,
-        },
-      ]
-    : [];
+  const retagged = [
+    ...[
+      ...Object.values(model.elements),
+      ...Object.values(model.boundaries),
+    ].map(({ name, tags }) => ({ subject: name, tags })),
+    ...allRelations(model).map(({ from, relation }) => ({
+      subject: `${from.name} -> ${relation.to}`,
+      tags: relation.tags,
+    })),
+  ]
+    .map(({ subject, tags }) => ({
+      subject,
+      changes: tags
+        .filter((tag) => tag.includes("+"))
+        .map((tag) => `\`${tag}\` as \`${writtenTag(tag)}\``)
+        .join(", "),
+    }))
+    .filter(({ changes }) => changes !== "")
+    .toSorted((a, b) => a.subject.localeCompare(b.subject));
+  const written = retagged.map(
+    ({ subject, changes }) => `${subject} (${changes})`,
+  );
+  return [
+    ...(withProperties.length > 0
+      ? [
+          {
+            source: "plantuml",
+            code: "boundary-properties-dropped",
+            message: `C4-PlantUML boundaries have no property table; properties not emitted for: ${withProperties.join(", ")}`,
+            subjects: withProperties,
+          },
+        ]
+      : []),
+    ...(retagged.length > 0
+      ? [
+          {
+            source: "plantuml",
+            code: "tags-renamed",
+            message: `C4-PlantUML separates tags with \`+\`, so it cannot be part of one; tags written differently for: ${written.join(", ")}`,
+            subjects: retagged.map(({ subject }) => subject),
+          },
+        ]
+      : []),
+  ];
 };

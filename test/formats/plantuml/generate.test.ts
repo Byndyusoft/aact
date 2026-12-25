@@ -403,6 +403,35 @@ describe("plantuml generate — stdlib include and macro fidelity", () => {
     });
   });
 
+  it("writes `+` inside a tag as `_` and says so", () => {
+    const model = makeModel({
+      elements: [
+        {
+          name: "api",
+          tags: ["C++", "core"],
+          relations: [{ to: "db", tags: ["a+b"] }],
+        },
+        { name: "db", tags: ["store"] },
+      ],
+      boundaries: [{ name: "s", tags: ["x+y"], elementNames: ["api"] }],
+    });
+    const { files, issues } = generate(model);
+    expect(files[0].content).toContain(
+      'Container(api, "api", $tags="C__+core")',
+    );
+    expect(files[0].content).toContain('Rel(api, db, "", $tags="a_b")');
+    expect(files[0].content).toContain('$tags="x_y"');
+    expect(issues).toEqual([
+      {
+        source: "plantuml",
+        code: "tags-renamed",
+        message:
+          "C4-PlantUML separates tags with `+`, so it cannot be part of one; tags written differently for: api (`C++` as `C__`), api -> db (`a+b` as `a_b`), s (`x+y` as `x_y`)",
+        subjects: ["api", "api -> db", "s"],
+      },
+    ]);
+  });
+
   it("reports boundary properties it cannot emit", () => {
     const base = makeModel({ boundaries: [{ name: "b" }] });
     const model = {

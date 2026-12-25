@@ -48,6 +48,9 @@
 
 В Compose границ нет.
 
+В тегах PlantUML знак `+` — разделитель: внутри тега `generate` пишет вместо
+него `_` и сообщает об этом.
+
 ## Связь
 
 | Поле                        | PlantUML                        | Structurizr                 | Kubernetes                                            | Compose                                            |
