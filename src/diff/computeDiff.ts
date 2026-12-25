@@ -864,6 +864,19 @@ const diffBoundaries = (
 // Relation diff
 // -----------------------------------------------------------------------------
 
+/** Equal for relations between which `diffRelationFields` finds nothing. */
+const relationContent = (rel: Relation): string =>
+  JSON.stringify([
+    rel.description ?? "",
+    [...new Set(meaningfulTags(rel.tags))].sort(compareCodeUnits),
+    rel.sprite ?? "",
+    rel.link ?? "",
+    rel.order,
+    Object.entries(rel.properties ?? {}).sort(([a], [b]) =>
+      compareCodeUnits(a, b),
+    ),
+  ]);
+
 interface IndexedRelation {
   readonly from: string;
   readonly rel: Relation;
@@ -883,6 +896,26 @@ const indexRelations = (
     return { from, rel, pair, id: `${pair}\0${normTech(rel.technology)}` };
   });
 
+/** The relations of two buckets that have no equal one on the other side. */
+const withoutEqual = (
+  before: readonly IndexedRelation[],
+  after: readonly IndexedRelation[],
+): [IndexedRelation[], IndexedRelation[]] => {
+  if (before.length <= 1 && after.length <= 1) return [[...before], [...after]];
+  const beforeOf = groupBy(before, ({ rel }) => relationContent(rel));
+  const afterOf = groupBy(after, ({ rel }) => relationContent(rel));
+  const paired = new Set<IndexedRelation>();
+  for (const [content, own] of beforeOf) {
+    const other = afterOf.get(content) ?? [];
+    const count = Math.min(own.length, other.length);
+    for (const r of [...own.slice(0, count), ...other.slice(0, count)]) {
+      paired.add(r);
+    }
+  }
+  const isLeft = (r: IndexedRelation): boolean => !paired.has(r);
+  return [before.filter(isLeft), after.filter(isLeft)];
+};
+
 const diffRelations = (
   baseline: Model,
   current: Model,
@@ -891,7 +924,8 @@ const diffRelations = (
   renameMap: ReadonlyMap<string, string>,
 ): RelationChange[] => {
   // Multiset matching: when the same (from, to, technology) triple
-  // appears multiple times on either side, pair them by index so
+  // appears multiple times on either side, pair the equal ones first,
+  // whatever their place in the file, and the rest by index, so
   // duplicates survive instead of getting Map-overwritten. Important
   // for Dynamic-view sequences and any model that legitimately
   // repeats an edge.
@@ -905,10 +939,11 @@ const diffRelations = (
   const added: IndexedRelation[] = [];
   const modified: RelationChange[] = [];
 
-  // Identity match by remapped (from, to, technology); pair by
-  // bucket index so duplicates survive.
-  for (const [id, baseBucket] of baselineById) {
-    const currBucket = currentById.get(id) ?? [];
+  for (const id of new Set([...baselineById.keys(), ...currentById.keys()])) {
+    const [baseBucket, currBucket] = withoutEqual(
+      baselineById.get(id) ?? [],
+      currentById.get(id) ?? [],
+    );
     const matchCount = Math.min(baseBucket.length, currBucket.length);
     for (let i = 0; i < matchCount; i++) {
       const r = baseBucket[i];
@@ -931,13 +966,8 @@ const diffRelations = (
         });
       }
     }
-    for (let i = matchCount; i < baseBucket.length; i++) {
-      removed.push(baseBucket[i]);
-    }
-  }
-  for (const [id, currBucket] of currentById) {
-    const matched = baselineById.get(id)?.length ?? 0;
-    for (let i = matched; i < currBucket.length; i++) added.push(currBucket[i]);
+    removed.push(...baseBucket.slice(matchCount));
+    added.push(...currBucket.slice(matchCount));
   }
 
   // Pair-collapse: same (from, to) with exactly one removed + one

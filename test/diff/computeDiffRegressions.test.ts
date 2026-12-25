@@ -1,4 +1,7 @@
+import { fc, test } from "@fast-check/vitest";
+
 import { computeDiff } from "../../src/diff";
+import type { RelationSpec } from "../helpers/makeModel";
 import { makeModel } from "../helpers/makeModel";
 
 const SIDE = { source: "x", format: "plantuml" } as const;
@@ -274,4 +277,82 @@ describe("computeDiff — link and sprite of a relation", () => {
     expect(changesOf("v1", "v1")).toEqual([]);
     expect(changesOf(undefined, "")).toEqual([]);
   });
+});
+
+describe("computeDiff — several relations between the same elements", () => {
+  const changesOf = (
+    before: readonly RelationSpec[],
+    after: readonly RelationSpec[],
+  ) => {
+    const model = (relations: readonly RelationSpec[]) =>
+      makeModel({ elements: [{ name: "a", relations }, { name: "b" }] });
+    return computeDiff(model(before), model(after), SIDE, SIDE).changes;
+  };
+  const reads = { to: "b", technology: "HTTP", description: "reads" };
+  const creates = { to: "b", technology: "HTTP", description: "creates" };
+  const sends = { ...reads, description: "sends", tags: ["async"] };
+
+  it("finds no change in a reorder", () => {
+    expect(changesOf([reads, creates], [creates, reads])).toEqual([]);
+    expect(changesOf([reads, sends], [sends, reads])).toEqual([]);
+  });
+
+  it("reports the relation that is gone, not its neighbour", () => {
+    expect(changesOf([reads, creates], [creates])).toMatchObject([
+      { action: "removed" },
+    ]);
+    expect(changesOf([creates], [reads, creates])).toMatchObject([
+      { action: "added" },
+    ]);
+  });
+
+  it("pairs what is left by position", () => {
+    expect(
+      changesOf([reads, creates], [creates, { ...reads, description: "x" }]),
+    ).toMatchObject([
+      { action: "modified", fields: [{ before: "reads", after: "x" }] },
+    ]);
+  });
+
+  it("reports swapped steps of an ordered sequence", () => {
+    const steps = (first: RelationSpec, second: RelationSpec) => [
+      { ...first, order: 1 },
+      { ...second, order: 2 },
+    ];
+    expect(
+      changesOf(steps(reads, creates), steps(creates, reads)),
+    ).toHaveLength(2);
+    expect(
+      changesOf(steps(reads, creates), steps(reads, creates).toReversed()),
+    ).toEqual([]);
+  });
+
+  const relations = fc.array(
+    fc.record({
+      to: fc.constant("b"),
+      description: fc.constantFrom("x", "y", "z"),
+      tags: fc.subarray(["p", "q"]),
+      technology: fc.constantFrom("HTTP", "gRPC"),
+      order: fc.option(fc.constantFrom(1, 2), { nil: undefined }),
+    }),
+    { maxLength: 6 },
+  );
+
+  test.prop([relations, relations])(
+    "swapping the sides swaps added and removed",
+    (left, right) => {
+      const flipped = { added: "removed", removed: "added" } as const;
+      const forth = changesOf(left, right).map(({ action, fields }) => ({
+        action: flipped[action as "added"] ?? action,
+        fields: fields.map((f) => [f.field, f.after, f.before]),
+      }));
+      const back = changesOf(right, left).map(({ action, fields }) => ({
+        action,
+        fields: fields.map((f) => [f.field, f.before, f.after]),
+      }));
+      const sorted = (list: readonly unknown[]) =>
+        list.map((item) => JSON.stringify(item)).sort();
+      expect(sorted(forth)).toEqual(sorted(back));
+    },
+  );
 });
