@@ -51,6 +51,7 @@ const SourceLocationSchema = v.object({
   file: v.string(),
   start: SourcePositionSchema,
   end: SourcePositionSchema,
+  generated: v.optional(v.literal(true)),
 });
 
 const PropertiesSchema = v.record(v.string(), v.string());
