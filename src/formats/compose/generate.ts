@@ -22,9 +22,9 @@ import type { FormatOutput, GenerateIssue } from "../types";
  *  - Каждый internal не-Person Element → entry в `services:`
  *  - Каждый external Element с `technology === "AI model"` → entry
  *    в top-level `models:` (Compose Spec 2026)
- *  - Workspace name → top-level `name:` (empty when the Model has none:
- *    Compose then names the project after the directory, as without the
- *    key, while `load` reads the empty name back instead of the
+ *  - Workspace name → top-level `name:` (empty when the Model has none, or
+ *    one Compose cannot use: `workspace-name-dropped`. Compose then names
+ *    the project after the directory, as without the key, while `load` reads the empty name back instead of the
  *    directory's — so generate → load → generate is a fixed point)
  *
  * Not represented — Compose has no counterpart, and inventing one would
@@ -79,7 +79,11 @@ export const generate = (model: Model, options?: unknown): FormatOutput => {
   const services = collectInternalElements(model, fold);
   const models = collectAiModels(model);
 
-  const doc: Record<string, unknown> = { name: model.workspace?.name ?? "" };
+  const workspaceName = model.workspace?.name ?? "";
+  const isNameLost = workspaceName !== "" && !makesProjectName(workspaceName);
+  const doc: Record<string, unknown> = {
+    name: isNameLost ? "" : workspaceName,
+  };
   const serviceKeys = composeKeys(services, "service");
   // A model has no labels to keep its name in, so once loaded it is called
   // by its key, which must not be the name of a service then.
@@ -107,6 +111,7 @@ export const generate = (model: Model, options?: unknown): FormatOutput => {
   const issues = [
     ...collectIssues(model, fold, services, models),
     ...renamedModels(modelKeys),
+    ...(isNameLost ? [nameDropped(workspaceName)] : []),
   ];
   return {
     files: [
@@ -165,6 +170,18 @@ const renamedModels = (
     },
   ];
 };
+
+/** Compose lowercases the name, keeps `[a-z0-9_-]` of it and refuses to
+ *  start when nothing is left. */
+const makesProjectName = (name: string): boolean =>
+  /[a-z0-9]/.test(name.toLowerCase());
+
+const nameDropped = (name: string): GenerateIssue => ({
+  source: "compose",
+  code: "workspace-name-dropped",
+  message: `Compose needs a Latin letter or a digit in a project name; the workspace name is not emitted: ${name}`,
+  subjects: [name],
+});
 
 /** Keys whose value is an image or an AI model: a literal `$` has no
  *  place in one, so there a reference is a variable. */

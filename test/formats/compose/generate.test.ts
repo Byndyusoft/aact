@@ -162,6 +162,33 @@ describe("compose generate — literal $", () => {
   });
 });
 
+describe("compose generate — project name", () => {
+  const generated = (name: string) => {
+    const output = generate({
+      ...makeModel({ elements: [{ name: "a" }] }),
+      workspace: { name },
+    });
+    const parsed = YAML.parse(output.files[0].content) as { name: string };
+    return { name: parsed.name, issues: output.issues };
+  };
+
+  it.each(["Магазин", "_-_", "$"])("drops %s and says so", (name) => {
+    expect(generated(name)).toEqual({
+      name: "",
+      issues: [
+        expect.objectContaining({
+          code: "workspace-name-dropped",
+          subjects: [name],
+        }),
+      ],
+    });
+  });
+
+  it.each(["Shop", "Магазин 2", "_x"])("keeps %s", (name) => {
+    expect(generated(name)).toEqual({ name, issues: undefined });
+  });
+});
+
 describe("compose generate — variables in an image", () => {
   it.each([
     ["reg/api:${TAG}", "reg/api:${TAG}"],
