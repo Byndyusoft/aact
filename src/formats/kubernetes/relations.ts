@@ -26,6 +26,11 @@ import type { ParsedManifest, ResolvedAnnotationKeys } from "./types";
  * автоматически (Set on target name + skip self).
  */
 
+/** The value of `metadata.namespace` when the manifest names none: the
+ *  namespace is the pod's own, whichever that is. No Service or namespace
+ *  can be called so. */
+const OWN_NAMESPACE = "_own_";
+
 interface ServiceAddress {
   readonly name: string;
   readonly namespace?: string;
@@ -134,7 +139,9 @@ const fieldValue = (
   ref: unknown,
 ): string | undefined => {
   const { fieldPath } = asObject(ref);
-  if (fieldPath === "metadata.namespace") return manifest.metadata.namespace;
+  if (fieldPath === "metadata.namespace") {
+    return manifest.metadata.namespace ?? OWN_NAMESPACE;
+  }
   if (fieldPath === "metadata.name" && manifest.kind === "Pod") {
     return manifest.metadata.name;
   }
@@ -216,7 +223,12 @@ const resolveEnvValueTargets = (
     hostsInEnvVar(name, value)
       .flatMap((host) => serviceCandidates(host, serviceMap))
       .flatMap((service) =>
-        resolveService(serviceMap, service.name, service.namespace, from),
+        resolveService(
+          serviceMap,
+          service.name,
+          service.namespace === OWN_NAMESPACE ? undefined : service.namespace,
+          from,
+        ),
       ),
   ),
 ];

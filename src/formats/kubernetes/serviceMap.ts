@@ -41,7 +41,7 @@ export interface ServiceMap {
   readonly statefulSets?: ReadonlySet<string>;
   /** Names of databases and queues run by operators. */
   readonly operated?: ReadonlySet<string>;
-  /** `ORDERS_SERVICE_HOST` and `ORDERS_SERVICE_PORT`, which the kubelet
+  /** `ORDERS_SERVICE_HOST`, `ORDERS_PORT` and the like, which the kubelet
    *  sets for Service `orders`. The host is an address in the cluster;
    *  here it is the name of the Service. */
   readonly variables?: ReadonlyMap<string, readonly ServiceVariable[]>;
@@ -127,25 +127,50 @@ export const resolveServiceVar = (
   return found?.value;
 };
 
+/** The variables of `pkg/kubelet/envvars` in Kubernetes. */
 const serviceVariables = (
   services: readonly ParsedManifest[],
 ): ServiceMap["variables"] => {
   const variables = new Map<string, ServiceVariable[]>();
+  const variableName = (text: string): string =>
+    text.toUpperCase().replaceAll("-", "_");
   for (const { spec, metadata } of services) {
     // Neither has an address of its own.
     if (spec?.type === "ExternalName" || spec?.clusterIP === "None") continue;
     const { name, namespace } = metadata;
-    const prefix = `${name.toUpperCase().replaceAll("-", "_")}_SERVICE`;
+    const prefix = variableName(name);
     const add = (key: string, value: string): void => {
-      variables.set(key, [...(variables.get(key) ?? []), { namespace, value }]);
+      const known = variables.get(prefix + key) ?? [];
+      variables.set(prefix + key, [...known, { namespace, value }]);
     };
-    add(`${prefix}_HOST`, name);
+    add("_SERVICE_HOST", name);
     const ports = Array.isArray(spec?.ports) ? (spec.ports as unknown[]) : [];
-    const [port] = ports as ({ port?: unknown } | null)[];
-    if (typeof port?.port === "number") add(`${prefix}_PORT`, `${port.port}`);
+    for (const [index, item] of ports.entries()) {
+      const { port, name: portName, protocol } = asPort(item);
+      if (typeof port !== "number") continue;
+      const scheme = typeof protocol === "string" ? protocol : "TCP";
+      const url = `${scheme.toLowerCase()}://${name}:${port}`;
+      if (index === 0) {
+        add("_SERVICE_PORT", `${port}`);
+        add("_PORT", url);
+      }
+      if (typeof portName === "string" && portName !== "") {
+        add(`_SERVICE_PORT_${variableName(portName)}`, `${port}`);
+      }
+      const link = `_PORT_${port}_${scheme.toUpperCase()}`;
+      add(link, url);
+      add(`${link}_PROTO`, scheme.toLowerCase());
+      add(`${link}_PORT`, `${port}`);
+      add(`${link}_ADDR`, name);
+    }
   }
   return variables;
 };
+
+const asPort = (
+  item: unknown,
+): { port?: unknown; name?: unknown; protocol?: unknown } =>
+  item && typeof item === "object" ? item : {};
 
 const mayShareNamespace = (a: ParsedManifest, b: ParsedManifest): boolean =>
   a.metadata.namespace === undefined ||

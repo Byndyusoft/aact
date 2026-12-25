@@ -184,6 +184,60 @@ spec: { selector: { app: billing }, ports: [{ port: 80 }]${extra} }
     });
   });
 
+  describe("other variables of a Service", () => {
+    const pay = `apiVersion: v1
+kind: Service
+metadata: { name: pay-api, namespace: shop }
+spec:
+  selector: { app: billing }
+  ports: [{ port: 80, name: http-main }, { port: 53, protocol: UDP }]
+`;
+
+    it.each([
+      "http://$(PAY_API_SERVICE_HOST):$(PAY_API_SERVICE_PORT_HTTP_MAIN)",
+      "$(PAY_API_PORT)",
+      "$(PAY_API_PORT_80_TCP)",
+      "$(PAY_API_PORT_80_TCP_PROTO)://$(PAY_API_PORT_80_TCP_ADDR)",
+      "$(PAY_API_PORT_53_UDP_ADDR):$(PAY_API_PORT_53_UDP_PORT)",
+    ])("%s", async (value) => {
+      const { targets } = await loadDocs(
+        withEnv(`{ name: U, value: "${value}" }`),
+        pay,
+        ...TARGETS,
+      );
+      expect(targets("api")).toEqual(["billing"]);
+    });
+  });
+
+  it("keeps the host when only the port is unknown", async () => {
+    const { targets } = await loadDocs(
+      withEnv(
+        `{ name: P, valueFrom: { secretKeyRef: { name: ext, key: port } } }, { name: U, value: "postgres://db-svc:$(P)/x" }, { name: K, value: "kafka-svc:$(KAFKA_PORT)" }, { name: V, value: "billing-svc:$(TAG)" }`,
+      ),
+      ...TARGETS,
+    );
+    expect(targets("api")).toEqual(["db", "kafka"]);
+  });
+
+  it.each([
+    "db-svc.$(NS)",
+    "db-svc.$(NS).svc.cluster.local",
+    "db-svc.$(NS).svc:5432",
+    "db-0.db-svc.$(SAME).svc:5432",
+    "http://db-svc.$(NS).svc:80",
+  ])("takes %s for its own namespace when none is named", async (host) => {
+    const own = (text: string) => text.replaceAll(", namespace: shop", "");
+    const { targets } = await loadDocs(
+      own(
+        withEnv(
+          `{ name: NS, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }, { name: SAME, value: $(NS) }, { name: DB_HOST, value: "${host}" }`,
+        ),
+      ),
+      ...TARGETS.map((text) => own(text)),
+    );
+    expect(targets("api")).toEqual(["db"]);
+  });
+
   it("lets env win over envFrom and ignores another namespace", async () => {
     const { targets } = await loadDocs(
       workload(
