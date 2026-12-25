@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { executeCheck } from "../../src/cli/commands/check";
+import type { AactConfig } from "../../src/config";
 
 // Found by an independent review of `--fix`: each of these lost a fact,
 // wrote DSL Structurizr rejects, or held back a fix that had nothing to do
@@ -20,14 +21,14 @@ afterEach(async () => {
 
 const fix = async (
   files: Record<string, string>,
-  rules: Record<string, boolean>,
+  rules: AactConfig["rules"],
 ) => {
   for (const [name, text] of Object.entries(files)) {
     await fs.writeFile(path.join(dir, name), text);
   }
   const [entry] = Object.keys(files);
   const type = entry.endsWith(".puml") ? "plantuml" : "structurizr";
-  const { diagnostics } = await executeCheck(
+  const { data, diagnostics } = await executeCheck(
     { source: { type, path: path.join(dir, entry) }, rules },
     { fix: true },
   );
@@ -36,6 +37,7 @@ const fix = async (
   return {
     text: await read(entry),
     read,
+    applied: data.fixesApplied,
     skipped: (diagnostics ?? [])
       .filter((d) => d.kind === "fix.skipped")
       .map((d) => d.message),
@@ -825,4 +827,76 @@ BiRel(ext, web, "Hooks", "HTTPS")
   );
   expect(text).toContain('BiRel(ext, ext_acl, "Hooks", "HTTPS")');
   expect(text).toContain('Rel(web, ext_acl, "Hooks")');
+});
+
+/** `leads` reads the database of `shop`, which holds `inside` as well. */
+const sharedDatabase = (inside: string, more = ""): string => `@startuml
+System_Boundary(shop, "Shop") {
+  ${inside}
+  Container(orders_repo, "Orders Repo", $tags="repo")
+  ContainerDb(orders_db, "Orders DB", "PostgreSQL")
+}
+System_Boundary(crm, "CRM") {
+  Container(leads, "Leads")
+}
+Rel(orders_repo, orders_db, "reads", "SQL")
+Rel(leads, orders_db, "reads orders", "SQL")
+${more}
+@enduml
+`;
+
+describe("--fix routes to our own services only", () => {
+  const outsiders = [
+    'Person(x, "Admin")',
+    'Person_Ext(x, "Auditor")',
+    'Container_Ext(x, "CDN")',
+    'System_Ext(x, "Bank")',
+  ];
+
+  it.each(
+    outsiders.flatMap((o) => [
+      { outsider: o, rule: "crud" },
+      { outsider: o, rule: "dbPerService" },
+    ]),
+  )("$rule never through $outsider", async ({ outsider, rule }) => {
+    const source = sharedDatabase(outsider);
+    const { text, skipped } = await fix({ "w.puml": source }, { [rule]: true });
+    expect(text).toBe(source);
+    expect(skipped).toEqual([
+      expect.stringContaining('boundary "shop" has no public API'),
+    ]);
+  });
+
+  it.each(outsiders)("prefers a real API to %s", async (outsider) => {
+    const { text, applied } = await fix(
+      {
+        "w.puml": sharedDatabase(
+          `${outsider}\n  Container(api, "API")`,
+          'Rel(leads, x, "asks")',
+        ),
+      },
+      { crud: true, dbPerService: true },
+    );
+    expect(text).toContain('Rel(leads, api, "reads orders")');
+    expect(applied).toMatchObject({ introduced: 0, remaining: 0 });
+  });
+
+  it("nor through a Structurizr container tagged External", async () => {
+    const { skipped } = await fix(
+      {
+        "w.dsl": workspace(`    shop = softwareSystem "Shop" {
+      cdn = container "CDN" "" "" "External"
+      repo = container "Repo" "" "" "repo"
+      db = container "DB" "" "PostgreSQL"
+      repo -> db "Reads"
+    }
+    crm = softwareSystem "CRM" {
+      leads = container "Leads"
+      leads -> db "Reads orders"
+    }`),
+      },
+      { crud: true },
+    );
+    expect(skipped).toEqual([expect.stringContaining("no public API")]);
+  });
 });

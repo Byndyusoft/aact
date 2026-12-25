@@ -92,9 +92,9 @@ const looksLikeAcl = (element: Element): boolean =>
  * Candidates are the elements `elementBoundaryMap` places in
  * `targetBoundary` (nested boundaries included with a context map).
  * Prefers containers с highest in-degree (incoming relations from outside).
- * Excludes data stores (DBs, queues) and owners (repos / relays, by the
- * rule's own tag + name logic) and ACLs, which face an external system —
- * none of them is an API another context should call instead of the
+ * Excludes people and external elements, data stores (DBs, queues), owners
+ * (repos / relays, by the rule's own tag + name logic) and ACLs, which face
+ * an external system — none of them is an API another context should call instead of the
  * database. `isEligible` leaves out what a fix can't point at.
  */
 export const findPublicApiCandidate = (
@@ -110,6 +110,7 @@ export const findPublicApiCandidate = (
     .filter((c): c is Element => c !== undefined)
     .filter(
       (c) =>
+        isOwnSoftware(c) &&
         !isDatabaseElement(c) &&
         !isQueueElement(c) &&
         !containerOf(model, c)?.role &&
