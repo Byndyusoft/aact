@@ -623,3 +623,31 @@ describe("PUML toModel — unquoted text with parentheses", () => {
     expect(model.elements.a.relations[0].tags).toEqual([]);
   });
 });
+
+describe("PUML syntax errors", () => {
+  it.each([
+    ["Container(a, %f)", 14, "an argument value", "%f"],
+    ['Container(a, "A", $techn=%f)', 26, "an argument value", "%f"],
+    ["Container(a, =)", 14, "RParen", "="],
+    ["Container(a, $techn==)", 21, "RParen", "="],
+    ["Container(a, f({))", 16, "RParen", "{"],
+    ["Container(a, f(b", 1, "RParen", "@enduml"],
+    ["Container", 1, "LParen", "@enduml"],
+    ["Rel a, b", 5, "LParen", "a"],
+    ["Boundary", 1, "LParen", "@enduml"],
+  ])(
+    "%s: short, with the place and what was found",
+    (line, column, ...parts) => {
+      const { parseErrors } = parseSource(
+        `@startuml\n${line}\n@enduml\n`,
+        FILE,
+      );
+      expect(parseErrors[0]).toMatchObject({ column });
+      for (const { message } of parseErrors) {
+        expect(message.length).toBeLessThan(120);
+      }
+      expect(parseErrors[0].message).toContain(parts[0]);
+      expect(parseErrors[0].message).toContain(`'${parts[1]}'`);
+    },
+  );
+});

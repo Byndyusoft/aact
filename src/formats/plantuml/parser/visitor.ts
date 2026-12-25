@@ -283,10 +283,8 @@ const atomTokens = (cst: CstNode): IToken[] => {
     keywordArgValue?: CstNode[];
     textInParens?: CstNode[];
   };
-  if (textInParens) {
-    return collectTokens(cst).toSorted((a, b) => a.startOffset - b.startOffset);
-  }
-  return [firstChildToken(keyword ? keyword[0] : cst)];
+  if (!textInParens) return [firstChildToken(keyword ? keyword[0] : cst)];
+  return collectTokens(cst).toSorted((a, b) => a.startOffset - b.startOffset);
 };
 
 const atomValue = (t: IToken, file: string): ArgumentValue => {
@@ -470,7 +468,7 @@ class C4PumlAstBuilder extends BaseVisitor {
       RParen?: IToken[];
       LBrace?: IToken[];
       RBrace?: IToken[];
-      argList: CstNode[];
+      argList?: CstNode[];
       statement?: CstNode[];
     };
     const keywordToken = firstChildToken(children.elementKeyword[0]);
@@ -482,7 +480,7 @@ class C4PumlAstBuilder extends BaseVisitor {
         `Unknown element keyword token "${keywordToken.tokenType.name}"`,
       );
     }
-    const args = this.argList(children.argList[0]);
+    const args = this.argList(children.argList?.[0]);
     const endToken = children.RParen?.[0] ?? lastTokenIn(cst, keywordToken);
     return {
       kind: "elementMacro",
@@ -514,7 +512,7 @@ class C4PumlAstBuilder extends BaseVisitor {
       RParen?: IToken[];
       LBrace?: IToken[];
       RBrace?: IToken[];
-      argList: CstNode[];
+      argList?: CstNode[];
       statement?: CstNode[];
     };
     const keywordToken = firstChildToken(children.boundaryKeyword[0]);
@@ -526,7 +524,7 @@ class C4PumlAstBuilder extends BaseVisitor {
         `Unknown boundary keyword token "${keywordToken.tokenType.name}"`,
       );
     }
-    const args = this.argList(children.argList[0]);
+    const args = this.argList(children.argList?.[0]);
     const endToken = children.RBrace?.[0] ?? lastTokenIn(cst, keywordToken);
     return {
       kind: "boundaryMacro",
@@ -545,7 +543,7 @@ class C4PumlAstBuilder extends BaseVisitor {
       relationKeyword: CstNode[];
       LParen?: IToken[];
       RParen?: IToken[];
-      argList: CstNode[];
+      argList?: CstNode[];
     };
     const keywordToken = firstChildToken(children.relationKeyword[0]);
     const macroName = RELATION_TOKEN_TO_MACRO_NAME.get(
@@ -556,7 +554,7 @@ class C4PumlAstBuilder extends BaseVisitor {
         `Unknown relation keyword token "${keywordToken.tokenType.name}"`,
       );
     }
-    const args = this.argList(children.argList[0]);
+    const args = this.argList(children.argList?.[0]);
     // `RelIndex*` first positional is `$e_index` — split it out so
     // toModel doesn't have to re-derive variant flavour. Unless it is
     // given by name.
@@ -591,10 +589,10 @@ class C4PumlAstBuilder extends BaseVisitor {
     const children = cst.children as {
       layoutKeyword: CstNode[];
       RParen?: IToken[];
-      argList: CstNode[];
+      argList?: CstNode[];
     };
     const keywordToken = firstChildToken(children.layoutKeyword[0]);
-    const args = this.argList(children.argList[0]);
+    const args = this.argList(children.argList?.[0]);
     const endToken = children.RParen?.[0] ?? lastTokenIn(cst, keywordToken);
     return {
       kind: "layoutMacro",
@@ -616,7 +614,8 @@ class C4PumlAstBuilder extends BaseVisitor {
    * the order written by the user. We preserve order WITHIN each
    * bucket but not across buckets: `bindArguments` does not need it.
    */
-  argList(cst: CstNode): {
+  /** `cst` is absent when the call has no `(`. */
+  argList(cst: CstNode | undefined): {
     positionals: ArgumentValue[];
     knownNamed: NamedArg[];
     unknownNamed: NamedArg[];
@@ -624,7 +623,7 @@ class C4PumlAstBuilder extends BaseVisitor {
     const positionals: ArgumentValue[] = [];
     const knownNamed: NamedArg[] = [];
     const unknownNamed: NamedArg[] = [];
-    const { argument = [], Comma: commas = [] } = cst.children as {
+    const { argument = [], Comma: commas = [] } = (cst?.children ?? {}) as {
       argument?: CstNode[];
       Comma?: IToken[];
     };
@@ -698,7 +697,9 @@ class C4PumlAstBuilder extends BaseVisitor {
     if (children.functionCallValue) {
       return this.functionCallValue(children.functionCallValue[0]);
     }
-    const atoms = (children.argAtom ?? []).flatMap((a) => atomTokens(a));
+    const [first, ...others] = children.argAtom ?? [];
+    const atoms = first ? atomTokens(first) : [];
+    for (const atom of others) atoms.push(...atomTokens(atom));
     if (atoms.length === 0) {
       return { kind: "bareToken", range: cstRange(cst, file), value: "" };
     }
@@ -726,12 +727,12 @@ class C4PumlAstBuilder extends BaseVisitor {
       Identifier?: IToken[];
       PercentIdentifier?: IToken[];
       LParen: IToken[];
-      RParen: IToken[];
-      argList: CstNode[];
+      RParen?: IToken[];
+      argList?: CstNode[];
     };
     const nameToken =
       children.Identifier?.[0] ?? children.PercentIdentifier![0];
-    const args = this.argList(children.argList[0]);
+    const args = this.argList(children.argList?.[0]);
     // Inline function-call values rarely use named args, but the
     // grammar permits them — flatten knownNamed+unknownNamed back
     // into `args` order-preserved is more work than it's worth.
@@ -739,7 +740,11 @@ class C4PumlAstBuilder extends BaseVisitor {
     // for `Index()` we don't even read positionals).
     return {
       kind: "functionCallValue",
-      range: rangeOf(nameToken, children.RParen[0], file),
+      range: rangeOf(
+        nameToken,
+        children.RParen?.[0] ?? lastTokenIn(cst, nameToken),
+        file,
+      ),
       functionName: nameToken.image,
       args: args.positionals,
     };

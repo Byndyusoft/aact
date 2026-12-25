@@ -98,9 +98,10 @@ export const bindArguments = <T>(
   namedArgs: Iterable<readonly [name: string, value: T]>,
 ): Map<string, T> => {
   const bound = new Map(namedArgs);
-  const free = params.filter((name) => !bound.has(name));
-  for (const [i, value] of positionals.slice(0, free.length).entries()) {
-    bound.set(free[i], value);
+  let next = 0;
+  for (const name of params) {
+    if (next === positionals.length) break;
+    if (!bound.has(name)) bound.set(name, positionals[next++]);
   }
   return bound;
 };

@@ -19,8 +19,12 @@
  * pass can report several errors, not only the first.
  */
 
-import type { TokenType } from "chevrotain";
-import { CstParser, EOF } from "chevrotain";
+import type {
+  IParserErrorMessageProvider,
+  IToken,
+  TokenType,
+} from "chevrotain";
+import { CstParser, defaultParserErrorProvider, EOF } from "chevrotain";
 
 import { skipGrammarValidations } from "../../_shared/grammarValidation";
 import {
@@ -114,6 +118,20 @@ import {
   SystemQueueExt,
 } from "./tokens";
 
+/** Gates tell the alternatives of a value apart: working out longer
+ *  lookaheads for them would cost most of the start-up time. */
+const ONE_TOKEN = { MAX_LOOKAHEAD: 1, IGNORE_AMBIGUITIES: true } as const;
+
+/** Chevrotain lists every token that could follow, and any macro name can
+ *  be a value: these messages would be a hundred lines long. */
+const errorMessageProvider: IParserErrorMessageProvider = {
+  ...defaultParserErrorProvider,
+  buildNoViableAltMessage: ({ actual }) => expectingValue(actual),
+  buildEarlyExitMessage: ({ actual }) => expectingValue(actual),
+};
+const expectingValue = ([found]: readonly IToken[]): string =>
+  `Expecting an argument value (a string, a number, a name or a call) but found --> '${found.image}' <--`;
+
 /** Functions of the C4 library that take arguments. */
 const C4_FUNCTIONS: ReadonlySet<string> = new Set([
   "Index",
@@ -132,6 +150,7 @@ class C4PumlParser extends CstParser {
     super(allTokens, {
       recoveryEnabled: true,
       maxLookahead: 4,
+      errorMessageProvider,
       skipValidations: skipGrammarValidations,
     });
     this.performSelfAnalysis();
@@ -362,13 +381,16 @@ class C4PumlParser extends CstParser {
    * positional ones (string / bare token / inline function call).
    */
   private argument = this.RULE("argument", () => {
-    this.OR([
-      {
-        GATE: () => this.LA(2).tokenType === Equals,
-        ALT: () => this.SUBRULE(this.namedArg),
-      },
-      { ALT: () => this.SUBRULE(this.argValue) },
-    ]);
+    this.OR({
+      ...ONE_TOKEN,
+      DEF: [
+        {
+          GATE: () => this.LA(2).tokenType === Equals,
+          ALT: () => this.SUBRULE(this.namedArg),
+        },
+        { ALT: () => this.SUBRULE(this.argValue) },
+      ],
+    });
   });
 
   private namedArg = this.RULE("namedArg", () => {
@@ -385,34 +407,43 @@ class C4PumlParser extends CstParser {
    * lets `Container(c2, Container 2 (new), Node.js)` go without quotes.
    */
   private argValue = this.RULE("argValue", () => {
-    this.OR([
-      {
-        // `Identifier(...)` — inline function call value (e.g.
-        // `$index=Index()`, `$sprite=img:logo.png`, `RoundedBoxShape()`).
-        GATE: () => this.LA(2).tokenType === LParen && this.isWholeCall(),
-        ALT: () => this.SUBRULE(this.functionCallValue),
-      },
-      {
-        ALT: () =>
-          this.AT_LEAST_ONE({
-            GATE: () => this.isSameText(),
-            DEF: () => this.SUBRULE(this.argAtom),
-          }),
-      },
-    ]);
+    this.OR({
+      ...ONE_TOKEN,
+      DEF: [
+        {
+          // `Identifier(...)` — inline function call value (e.g.
+          // `$index=Index()`, `$sprite=img:logo.png`, `RoundedBoxShape()`).
+          GATE: () => this.LA(2).tokenType === LParen && this.isWholeCall(),
+          ALT: () => this.SUBRULE(this.functionCallValue),
+        },
+        {
+          ALT: () =>
+            this.AT_LEAST_ONE({
+              MAX_LOOKAHEAD: 1,
+              GATE: () => this.isSameText(),
+              DEF: () => this.SUBRULE(this.argAtom),
+            }),
+        },
+      ],
+    });
   });
 
   /** `(v2)` in an unquoted text: parentheses and commas are part of it. */
   private textInParens = this.RULE("textInParens", () => {
     this.CONSUME(LParen);
-    this.MANY(() =>
-      this.OR([
-        { ALT: () => this.SUBRULE(this.argAtom) },
-        { ALT: () => this.CONSUME(PercentIdentifier) },
-        { ALT: () => this.CONSUME(Comma) },
-        { ALT: () => this.CONSUME(Equals) },
-      ]),
-    );
+    this.MANY({
+      MAX_LOOKAHEAD: 1,
+      DEF: () =>
+        this.OR({
+          MAX_LOOKAHEAD: 1,
+          DEF: [
+            { ALT: () => this.SUBRULE(this.argAtom) },
+            { ALT: () => this.CONSUME(PercentIdentifier) },
+            { ALT: () => this.CONSUME(Comma) },
+            { ALT: () => this.CONSUME(Equals) },
+          ],
+        }),
+    });
     this.CONSUME(RParen);
   });
 
