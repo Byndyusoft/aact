@@ -329,6 +329,8 @@ interface ExpandContext {
   /** Same, inside an `!if`: raised only when the branch is taken. Keyed
    *  by the blanked piece standing in for the include line. */
   readonly pending: Map<IncludePiece, readonly ModelIssue[]>;
+  /** Targets that were not read: URLs and computed paths. */
+  readonly unread: string[];
 }
 
 const cached = <T>(
@@ -473,11 +475,13 @@ const expandPlantumlIncludes = async (
       );
       const remote = remoteIncludeTarget(includeLine);
       if (remote !== undefined) {
+        ctx.unread.push(remote);
         skipLine(remoteIncludeIssues(remote, `${absPath}:${index + 1}`));
         continue;
       }
 
       if (computed !== undefined) {
+        ctx.unread.push(computed);
         const blanked = blankPiece(piece);
         out.push(blanked);
         if (!REMOTE_LIBRARY_RE.test(computed)) {
@@ -638,12 +642,13 @@ export const load = async (
     defines: new Map(),
     issues: [],
     pending: new Map(),
+    unread: [],
   };
   const included = joinPieces(
     filepath,
     await expandPlantumlIncludes(filepath, ctx),
   );
-  const run = preprocess(included, filepath);
+  const run = preprocess(included, filepath, ctx.unread);
   const expanded = run.source;
   const result = parseSource(expanded.text, filepath, run.unexpanded);
   if (result.parseErrors.length > 0) {

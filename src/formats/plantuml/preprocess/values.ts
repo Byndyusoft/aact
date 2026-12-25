@@ -39,6 +39,8 @@ export const member = (value: Value, key: Value): Value => {
     ? (value as readonly (Value | undefined)[])[Number(key)]
     : (value as Record<string, Value | undefined>)[stringify(key)];
   if (found === undefined) {
+    // PlantUML: an absent key is empty, an index past the end an error.
+    if (!Array.isArray(value)) return "";
     throw new NotComputable(`no "${stringify(key)}" in the JSON value`);
   }
   return found;

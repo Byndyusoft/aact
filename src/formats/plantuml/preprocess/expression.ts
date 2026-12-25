@@ -13,6 +13,8 @@ import {
 export interface ExpressionHost {
   /** Value of a variable or `!define`; `undefined` when not set. */
   readonly lookup: (name: string) => Value | undefined;
+  /** Why an assigned variable has no value. */
+  readonly failure: (name: string) => string | undefined;
   /** Call a user function or a `%builtin`; arguments are source text. */
   readonly call: (name: string, args: readonly string[]) => Value;
 }
@@ -78,8 +80,14 @@ const LEVELS: readonly (readonly (readonly [string, Operator])[])[] = [
   ],
 ];
 
+const INTEGER_RE = /\d+(?![\w.])/uy;
+/** PlantUML knows fractions and exponents in JSON only. */
+const JSON_NUMBER_RE = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])/uy;
+
 class Parser {
   private at = 0;
+  /** Open `[` / `{` literals around the current position. */
+  private jsonDepth = 0;
 
   constructor(private readonly text: string) {}
 
@@ -111,6 +119,8 @@ class Parser {
   }
 
   private unary(): Thunk {
+    const number = this.number();
+    if (number) return number;
     if (this.take("!")) {
       const operand = this.unary();
       return (h) => (isTrue(operand(h)) ? 0 : 1);
@@ -159,15 +169,19 @@ class Parser {
       const literal = this.text.slice(start + 1, end - 1);
       return () => literal;
     }
-    const digits = /\d+(?![\w.])/uy;
-    digits.lastIndex = start;
-    const number = digits.exec(this.text);
-    if (number) {
-      this.at = start + number[0].length;
-      const literal = Number(number[0]);
-      return () => literal;
-    }
     return this.reference(start);
+  }
+
+  private number(): Thunk | undefined {
+    const pattern = this.jsonDepth > 0 ? JSON_NUMBER_RE : INTEGER_RE;
+    pattern.lastIndex = skipSpace(this.text, this.at);
+    const match = pattern.exec(this.text);
+    if (!match) return undefined;
+    this.at = pattern.lastIndex;
+    const [source] = match;
+    // Anything but an integer is only ever printed, as it is written.
+    const literal = /^-?\d+$/u.test(source) ? Number(source) : source;
+    return () => literal;
   }
 
   private reference(start: number): Thunk {
@@ -185,7 +199,12 @@ class Parser {
       const value = h.lookup(name);
       if (value !== undefined) return value;
       if (name.startsWith("$")) {
-        throw new NotComputable(`\`${name}\` is not set`);
+        const failure = h.failure(name);
+        throw new NotComputable(
+          failure === undefined
+            ? `\`${name}\` is not set`
+            : `\`${name}\` has no value: ${failure}`,
+        );
       }
       return name;
     };
@@ -193,11 +212,13 @@ class Parser {
 
   private list(close: string, item: () => Thunk): Thunk {
     const items: Thunk[] = [];
+    this.jsonDepth++;
     if (!this.take(close)) {
       do items.push(item());
       while (this.take(","));
       if (!this.take(close)) this.fail();
     }
+    this.jsonDepth--;
     return (h) => items.map((thunk) => thunk(h));
   }
 

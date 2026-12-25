@@ -1,6 +1,6 @@
 import { bindArguments } from "../macros";
 import type { Macro, Node, Statement } from "./blocks";
-import { PURE_BUILTINS, TEXT_BUILTINS } from "./builtins";
+import { BUILTINS, PURE_BUILTINS, TEXT_BUILTINS } from "./builtins";
 import type { ExpressionCache, ExpressionHost } from "./expression";
 import { evaluate } from "./expression";
 import type { RawArg } from "./scan";
@@ -47,6 +47,8 @@ export interface RunOptions {
   readonly sink: Sink;
   /** C4 macros stay calls: the C4 parser reads them. */
   readonly isC4Macro: (name: string) => boolean;
+  /** Targets of the `!include`s whose content is not in the source. */
+  readonly includes: readonly string[];
   readonly note: (message: string, statement: Statement) => void;
   /** Called for every statement that is executed. */
   readonly reached: (statement: Statement) => void;
@@ -89,6 +91,15 @@ const asC4Arg = (value: string, wasBare: boolean): string => {
   return `"${escaped}"`;
 };
 
+/** Which file of the C4 library has a macro; any of them the others. */
+const C4_FILES: readonly (readonly [macro: RegExp, file: RegExp])[] = [
+  [/^Container/u, /C4_(?!Context)/u],
+  [/^Component/u, /C4_(?:Component|Dynamic|Sequence)/u],
+  [/^RelIndex/u, /C4_Dynamic/u],
+  [/^(?:Deployment_)?Node/u, /C4_Deployment/u],
+  [/^/u, /C4/u],
+];
+
 /** Whether a value is a declaration (`Rel(a, b)`) rather than part of one. */
 const holdsCall = (value: string): boolean => /(?<=[\p{L}_]\w*)\(/u.test(value);
 
@@ -98,6 +109,10 @@ export class Preprocessor implements ExpressionHost {
   private readonly constants = new Map<string, string>();
   private readonly expanding = new Set<string>();
   private readonly macros = new Map<string, Macro[]>();
+  /** C4 macros defined in the source, i.e. by a local copy of the library. */
+  private readonly c4Macros = new Set<string>();
+  /** Why the last assignment to a variable failed. */
+  private readonly failures = new Map<string, string>();
   private readonly frames: Frame[] = [];
   private readonly expressions: ExpressionCache = new Map();
   private steps = 0;
@@ -128,6 +143,8 @@ export class Preprocessor implements ExpressionHost {
       this.expanding.delete(name);
     }
   };
+
+  failure = (name: string): string | undefined => this.failures.get(name);
 
   private assign(name: string, value: Value, scope?: "global" | "local"): void {
     const local = this.frames.at(-1)?.vars;
@@ -255,11 +272,15 @@ export class Preprocessor implements ExpressionHost {
       if (!(error instanceof NotComputable)) throw error;
       // Uses of the variable stay as written instead of an old value.
       this.forget(node.name);
+      this.failures.set(node.name, error.message);
     }
   }
 
   private define(macro: Macro): void {
-    if (this.options.isC4Macro(macro.name)) return;
+    if (this.options.isC4Macro(macro.name)) {
+      this.c4Macros.add(macro.name);
+      return;
+    }
     const same = this.macros.get(macro.name) ?? [];
     this.macros.set(macro.name, [
       ...same.filter((m) => m.params.length !== macro.params.length),
@@ -433,6 +454,19 @@ export class Preprocessor implements ExpressionHost {
     return result;
   };
 
+  private functionExists(name: string): boolean {
+    if (this.macros.has(name) || BUILTINS.has(name)) return true;
+    const { includes, isC4Macro } = this.options;
+    if (isC4Macro(name)) {
+      const file = C4_FILES.find(([macro]) => macro.test(name))![1];
+      return this.c4Macros.has(name) || includes.some((i) => file.test(i));
+    }
+    if (name.startsWith("$") && includes.length > 0) {
+      throw new NotComputable(`\`${name}\` may come from an included library`);
+    }
+    return false;
+  }
+
   private builtin(name: string, args: readonly string[]): Value {
     const pure = Object.hasOwn(PURE_BUILTINS, name)
       ? PURE_BUILTINS[name]
@@ -449,7 +483,7 @@ export class Preprocessor implements ExpressionHost {
         return this.exists(stringify(value(0))) ? 1 : 0;
       }
       case "%function_exists": {
-        return this.macros.has(stringify(value(0))) ? 1 : 0;
+        return this.functionExists(stringify(value(0))) ? 1 : 0;
       }
       case "%get_variable_value": {
         const found = this.lookup(stringify(value(0)));
@@ -625,13 +659,18 @@ export class Preprocessor implements ExpressionHost {
   ): { readonly value: Value; readonly end: number } {
     let current = value;
     let end = from;
-    while (isJson(current)) {
-      const step = /^(?:\.([\p{L}_][\p{L}\p{N}_]*)|\[(\d+)\])/u.exec(
-        text.slice(end, end + 200),
+    const stepAt = (index: number): RegExpExecArray | null =>
+      /^(?:\.([\p{L}_][\p{L}\p{N}_]*)|\[(\d+)\])/u.exec(
+        text.slice(index, index + 200),
       );
+    while (isJson(current)) {
+      const step = stepAt(end);
       if (!step) break;
+      const key = step[1] ?? Number(step[2]);
+      // Nothing can be read out of an absent key.
+      if (!Object.hasOwn(current, key) && stepAt(end + step[0].length)) break;
       try {
-        current = member(current, step[1] ?? Number(step[2]));
+        current = member(current, key);
       } catch (error) {
         if (!(error instanceof NotComputable)) throw error;
         break;

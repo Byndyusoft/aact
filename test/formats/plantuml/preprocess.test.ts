@@ -226,6 +226,49 @@ describe("PlantUML preprocessor — JSON", () => {
     ).toEqual([expect.stringMatching(/^a two q \{.*\}\.zz\.top 5$/), "v qx"]);
   });
 
+  it("reads fractions and exponents, printed as written", () => {
+    expect(
+      expand(
+        '!$o = {"n": "a", "w": 1.50, "e": 1e3, "m": -0.5, "i": -7}',
+        "$o.n $o.w $o.e $o.m $o.i",
+        '!foreach $s in [{"n": "x", "cpu": 0.5}, {"n": "y", "cpu": 2}]',
+        "$s.n",
+        "!endfor",
+      ),
+    ).toEqual(["a 1.50 1e3 -0.5 -7", "x", "y"]);
+  });
+
+  it("reads an absent key as empty", () => {
+    expect(
+      expand(
+        '!$o = {"n": "a", "l": [1]}',
+        "x[$o.db]y",
+        "!$v = $o.db",
+        "[$v]",
+        '!if ($o.db != "")',
+        "yes",
+        "!elseif ($o.db)",
+        "yes",
+        "!else",
+        "no",
+        "!endif",
+      ),
+    ).toEqual(["x[]y", "[]", "no"]);
+    expect(expand('!$o = {"l": [1]}', "!$v = $o.l[4]", "$v")).toEqual(["$v"]);
+  });
+
+  it("says why a variable has no value", () => {
+    const { issues } = preprocess(
+      sourceOf("!$l = %get_all_theme()\n!foreach $i in $l\nx\n!endfor\n"),
+      "x.puml",
+    );
+    expect(issues.map((i) => i.message)).toEqual([
+      expect.stringContaining(
+        "(`$l` has no value: `%get_all_theme()` is not supported)",
+      ),
+    ]);
+  });
+
   it("iterates lists and object keys", () => {
     expect(
       expand(
@@ -561,6 +604,65 @@ Rel(cdn_$env, orders, "x")
     );
     expect(Object.keys(model.elements)).toEqual(["one"]);
     expect(issues).toHaveLength(1);
+  });
+});
+
+describe("PlantUML preprocessor — %splitstr", () => {
+  it.each([
+    ['"orders, billing;pay", ",; "', "orders billing pay"],
+    ['"a::b:c", "::"', "a b c"],
+    ['"a,,b", ","', "a b"],
+  ])("(%s)", (args, parts) => {
+    expect(
+      expand(`!foreach $s in %splitstr(${args})`, "$s", "!endfor").join(" "),
+    ).toBe(parts);
+  });
+});
+
+describe("PlantUML preprocessor — %function_exists", () => {
+  const C4 = "https://raw.githubusercontent.com/x/C4-PlantUML/master/C4_";
+  const exists = (name: string, unread: readonly string[] = [], before = "") =>
+    preprocess(
+      sourceOf(
+        `${before}!if %function_exists("${name}")\nyes\n!else\nno\n!endif\n`,
+      ),
+      "x.puml",
+      unread,
+    );
+
+  it.each([
+    ["%strlen", [], "yes"],
+    ["%nosuch", [], "no"],
+    ["Container", [], "no"],
+    ["Container", [`${C4}Container.puml`], "yes"],
+    ["Container", [`${C4}Context.puml`], "no"],
+    ["System", [`${C4}Context.puml`], "yes"],
+    ["LAYOUT_WITH_LEGEND", [`${C4}Context.puml`], "yes"],
+    ["Container_Boundary", [`${C4}Dynamic.puml`], "yes"],
+    ["Component", [`${C4}Container.puml`], "no"],
+    ["RelIndex", [`${C4}Dynamic.puml`], "yes"],
+    ["Node", [`${C4}Container.puml`], "no"],
+    ["Mine", [`${C4}Container.puml`], "no"],
+  ])("%s with %j → %s", (name, unread, expected) => {
+    expect(exists(name, unread).source.text.trim()).toBe(expected);
+  });
+
+  it("reads the includes left in the text and local copies", () => {
+    expect(
+      exists("Container", [], "!include <C4/C4_Container>\n").source.text,
+    ).toMatch(/yes/);
+    expect(
+      exists("Container", [], "!procedure Container($a)\n!endprocedure\n")
+        .source.text,
+    ).toMatch(/yes/);
+  });
+
+  it("notes that an included library may define a function", () => {
+    const { source, issues } = exists("$getProps", [`${C4}Container.puml`]);
+    expect(source.text.trim()).toBe("yes");
+    expect(issues[0].message).toContain(
+      "`$getProps` may come from an included library",
+    );
   });
 });
 

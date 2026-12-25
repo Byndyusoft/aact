@@ -118,6 +118,8 @@ export interface PreprocessResult {
 export const preprocess = (
   source: ExpandedSource,
   file: string,
+  /** Targets of `!include` lines that are not in the text any more. */
+  unread: readonly string[] = [],
 ): PreprocessResult => {
   const untouched = (issues: readonly PreParseIssue[]): PreprocessResult => ({
     source,
@@ -169,6 +171,12 @@ export const preprocess = (
   const runner = new Preprocessor({
     sink,
     isC4Macro: isC4MacroName,
+    includes: [
+      ...unread,
+      ...[
+        ...masked.slice(0, cut).matchAll(/^[ \t]*!include\w*[ \t]+(\S.*)$/gmu),
+      ].map((match) => match[1]),
+    ],
     reached: (statement) => reached.add(statement.at),
     note: (message, statement) => {
       issues.push(noteAt(message, statement, file));
