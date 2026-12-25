@@ -117,6 +117,16 @@ export const collectConfigSources = (
 
 const NO_SOURCES: ConfigSources = new Map();
 
+/** `$(NAME)` in an `env` value, as the kubelet expands it: `$$` is a `$`,
+ *  a name that is not known stays as written. */
+const expandVars = (
+  value: string,
+  vars: ReadonlyMap<string, string | undefined>,
+): string =>
+  value.replaceAll(/\$\$|\$\(([^)]*)\)/gu, (raw, name: string | undefined) =>
+    name === undefined ? "$" : (vars.get(name) ?? raw),
+  );
+
 const getContainerEnvVars = (
   manifest: ParsedManifest,
   sources: ConfigSources,
@@ -133,7 +143,8 @@ const getContainerEnvVars = (
   return containers.flatMap((container) => {
     const { env, envFrom } = asObject(container);
     // `env` wins over `envFrom` on the same name, as in Kubernetes.
-    const vars = new Map<string, string>();
+    // `undefined`: the value is not in the manifests.
+    const vars = new Map<string, string | undefined>();
     for (const item of Array.isArray(envFrom) ? envFrom : []) {
       const { prefix, configMapRef, secretRef } = asObject(item);
       const values = {
@@ -154,9 +165,13 @@ const getContainerEnvVars = (
           ? (source("ConfigMap", configMapKeyRef)[key] ??
             source("Secret", secretKeyRef)[key])
           : undefined;
-      vars.set(name, typeof value === "string" ? value : (referenced ?? ""));
+      vars.set(
+        name,
+        // Variables further down the list are not known yet.
+        typeof value === "string" ? expandVars(value, vars) : referenced,
+      );
     }
-    return [...vars];
+    return [...vars].map(([name, value]) => [name, value ?? ""] as const);
   });
 };
 

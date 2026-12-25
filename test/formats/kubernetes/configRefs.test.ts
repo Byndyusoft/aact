@@ -79,6 +79,31 @@ describe("kubernetes relations through ConfigMap and Secret", () => {
     expect(targets("api")).toEqual(["db", "kafka"]);
   });
 
+  it("expands $(NAME) from the variables before it", async () => {
+    const env = [
+      `{ name: NS, value: shop }`,
+      `{ name: DB_URL, value: "postgres://db-svc.$(NS).svc:$(PORT)/x" }`,
+      `{ name: Q, valueFrom: { configMapKeyRef: { name: cfg, key: q } } }`,
+      `{ name: BROKERS, value: "$(Q):9092" }`,
+      // Escaped, further down the list, not in the manifests.
+      `{ name: A_URL, value: "http://$$(BILL)" }`,
+      `{ name: B_URL, value: "http://$(BILL)" }`,
+      `{ name: BILL, value: billing-svc }`,
+      `{ name: GONE, valueFrom: { fieldRef: { fieldPath: x } } }`,
+      `{ name: C_URL, value: "http://billing-svc$(GONE)" }`,
+    ].join(", ");
+    const { targets, issues } = await loadDocs(
+      workload(
+        "api",
+        `{ name: c, image: app, envFrom: [{ configMapRef: { name: cfg } }], env: [${env}] }`,
+      ),
+      config("ConfigMap", "cfg", 'data: { q: kafka-svc, PORT: "5432" }'),
+      ...TARGETS,
+    );
+    expect(issues).toEqual([]);
+    expect(targets("api")).toEqual(["db", "kafka"]);
+  });
+
   it("lets env win over envFrom and ignores another namespace", async () => {
     const { targets } = await loadDocs(
       workload(
