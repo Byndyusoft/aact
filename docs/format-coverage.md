@@ -59,6 +59,11 @@
 | `properties`                | ✓                               | ✓                           | —                                                     | —                                                  |
 | `order`                     | читается (`$index`, `RelIndex`) | — (порядок живёт в `views`) | —                                                     | —                                                  |
 
+Что в Kubernetes и Compose не записать, `aact generate` перечисляет в `issues`:
+описание, технологию, теги и ссылку связи (`relation-details-dropped`), имя
+workspace без латинских букв и цифр в Compose (`workspace-name-dropped`).
+Запятая внутри тега заменяется на `_` (`tags-renamed`).
+
 ## Что не раскрывается
 
 Обо всём перечисленном aact предупреждает, кроме того, где сказано обратное.
