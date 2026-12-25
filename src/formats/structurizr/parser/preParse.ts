@@ -287,6 +287,26 @@ const findOpeningBraceOnLine = (
   return -1;
 };
 
+/**
+ * Last token of `!plugin <class>` or `!script <file>`, whose block of
+ * parameters is optional. Its arguments end with the line, so the next
+ * statement never lends it a block; a `{` alone on the next line opens one.
+ */
+const endOfRunnable = (tokens: readonly IToken[], start: number): number => {
+  const line = tokens[start].startLine;
+  let i = start + 1;
+  while (
+    i < tokens.length &&
+    tokens[i].startLine === line &&
+    tokenMatcher(tokens[i], Value)
+  ) {
+    i++;
+  }
+  return tokens[i]?.tokenType === LBrace
+    ? findMatchingBrace(tokens, i, tokens.length)
+    : i - 1;
+};
+
 const SELECTOR_KEYWORDS = new Set<TokenType>([
   BangElementSelector,
   BangElementsSelector,
@@ -393,15 +413,15 @@ export const stripOpaqueBlocks = (
       i++;
       continue;
     }
-    const braceIdx = findOpeningBrace(tokens, i);
-    if (braceIdx < 0) {
-      out.push(t);
-      i++;
-      continue;
+    let j: number;
+    if (tokenMatcher(t, BangPlugin) || tokenMatcher(t, BangScript)) {
+      j = endOfRunnable(tokens, i);
+    } else {
+      const brace = findOpeningBrace(tokens, i);
+      j = brace < 0 ? -1 : findMatchingBrace(tokens, brace, tokens.length);
     }
-    const j = findMatchingBrace(tokens, braceIdx, tokens.length);
     if (j < 0) {
-      // Unbalanced — fall back to passing tokens through so the parser
+      // No block, or an unbalanced one — fall back to passing tokens through so the parser
       // surfaces a real error rather than us silently swallowing the
       // tail of the file.
       out.push(t);

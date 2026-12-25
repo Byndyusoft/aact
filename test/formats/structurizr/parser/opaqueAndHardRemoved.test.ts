@@ -141,6 +141,45 @@ describe("Structurizr parser — auxiliary directives (!docs / !script / etc)", 
     expect(opaqueBlocks.some((b) => b.name.startsWith("!script"))).toBe(true);
   });
 
+  it("skips `!plugin` and `!script` without a block", () => {
+    const { model, parseErrors } = parse(`workspace {
+      !plugin com.example.Plugin
+      !script "scripts/a b.groovy"
+      !Script test.kts
+      model {
+        s = softwareSystem "S" {
+          !script test.rb
+          a = container "A"
+        }
+        !script test.groovy
+        s {
+          description "Reopened"
+        }
+        !plugin com.example.Plugin {
+          name Java
+        }
+        p = person "P" {
+          !script test.groovy
+        }
+        p -> a {
+          !script test.groovy
+          tags "x"
+        }
+        !plugin com.example.Plugin
+      }
+      views {
+        !script test.groovy
+      }
+      !script test.groovy
+    }`);
+    expect(parseErrors).toEqual([]);
+    expect(model.boundaries.s).toMatchObject({
+      description: "Reopened",
+      elementNames: ["a"],
+    });
+    expect(model.elements.p?.relations[0]?.tags).toEqual(["x"]);
+  });
+
   it("strips `archetypes { ... }` block (declaration parses cleanly)", () => {
     // Reference fixture `archetypes.dsl` declares alias→base-kind
     // mappings; aact does not yet support alias usages in the model
